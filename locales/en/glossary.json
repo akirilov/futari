@@ -1,0 +1,80 @@
+{
+  "shanten": {
+    "romaji": "Shanten",
+    "english": "Tiles Away from Ready",
+    "kanji": "向聴",
+    "definition": "The minimum number of tile replacements needed to reach Tenpai (ready). 0-shanten means Tenpai; -1 means a complete winning hand."
+  },
+  "tenpai": {
+    "romaji": "Tenpai",
+    "english": "Ready Hand",
+    "kanji": "聴牌",
+    "definition": "A 13-tile hand that is just one winning tile away from completing a valid Mahjong hand (0-shanten)."
+  },
+  "ukeire": {
+    "romaji": "Ukeire",
+    "english": "Tile Acceptance",
+    "kanji": "受け入れ",
+    "definition": "The unseen tiles remaining in the wall that decrease your Shanten number (moving your hand closer to winning)."
+  },
+  "riichi": {
+    "romaji": "Riichi",
+    "english": "Ready Declaration",
+    "kanji": "立直",
+    "definition": "Declaring a closed ready hand. Locks your hand shape (auto-tsumogiri) in exchange for +1 Han, Ippatsu eligibility, and Uradora."
+  },
+  "dama": {
+    "romaji": "Dama",
+    "english": "Silent Ready",
+    "kanji": "ダマ",
+    "definition": "Staying in Tenpai without declaring Riichi, keeping your hand flexible for Tegawari (shape or value upgrades)."
+  },
+  "tegawari": {
+    "romaji": "Tegawari",
+    "english": "Hand Improvement",
+    "kanji": "手変わり",
+    "definition": "Swapping tiles at the same Shanten to achieve better waits, higher value Yaku, or extra Dora."
+  },
+  "tsumogiri": {
+    "romaji": "Tsumogiri",
+    "english": "Discard Drawn Tile",
+    "kanji": "ツモ切り",
+    "definition": "Immediately discarding the tile you just drew without changing the rest of your hand."
+  },
+  "dora": {
+    "romaji": "Dora",
+    "english": "Bonus Tile",
+    "kanji": "ドラ",
+    "definition": "Bonus value tile (+1 Han each) determined as the next tile in sequence after the visible Dora Indicator."
+  },
+  "uradora": {
+    "romaji": "Uradora",
+    "english": "Hidden Bonus Tile",
+    "kanji": "裏ドラ",
+    "definition": "Extra bonus indicator flipped beneath the Dora Indicator when winning with a declared Riichi."
+  },
+  "akadora": {
+    "romaji": "Akadora",
+    "english": "Red Five",
+    "kanji": "赤ドラ",
+    "definition": "Red-colored 5 tiles (0m, 0p, 0s) that each grant +1 bonus Han automatically."
+  },
+  "pinfu": {
+    "romaji": "Pinfu",
+    "english": "All Sequences (No Fu)",
+    "kanji": "平和",
+    "definition": "A closed hand with 4 sequences, a non-value pair, and a two-sided (Ryanmen) wait. Scores 20 Fu on closed Tsumo."
+  },
+  "tanyao": {
+    "romaji": "Tanyao",
+    "english": "All Simples",
+    "kanji": "断么九",
+    "definition": "A hand containing only numbered tiles from 2 through 8 (no 1s, 9s, or honors)."
+  },
+  "ev": {
+    "romaji": "Expected Value (EV)",
+    "english": "Expected Score",
+    "kanji": "期待値",
+    "definition": "The exact mathematical average points earned per hand from this position under optimal future play."
+  }
+}

@@ -1,0 +1,377 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Play, Share2, Trash2, Upload } from 'lucide-react';
+import { getEngine } from '../engine/adapter';
+import {
+  encodeQuizUrl,
+  kindToMpsz,
+  sortTiles,
+  type CustomScenario,
+  type Tile,
+} from '../engine/types';
+import type { AppSettings } from '../storage/db';
+import { TileView } from '../components/TileView';
+
+interface HandEditorViewProps {
+  settings: AppSettings;
+  onLoadScenario: (scenario: CustomScenario, quizMode: boolean) => void;
+  onNotify: (msg: string) => void;
+}
+
+type EditTarget = 'hand' | 'dora' | 'discards';
+
+const PALETTE_ROWS: Tile[][] = [
+  [0, 1, 2, 3, 4, -1, 5, 6, 7, 8].map((k) =>
+    k === -1 ? { kind: 4, is_red: true } : { kind: k, is_red: false },
+  ),
+  [9, 10, 11, 12, 13, -1, 14, 15, 16, 17].map((k) =>
+    k === -1 ? { kind: 13, is_red: true } : { kind: k, is_red: false },
+  ),
+  [18, 19, 20, 21, 22, -1, 23, 24, 25, 26].map((k) =>
+    k === -1 ? { kind: 22, is_red: true } : { kind: k, is_red: false },
+  ),
+  [27, 28, 29, 30, 31, 32, 33].map((k) => ({ kind: k, is_red: false })),
+];
+
+export const HandEditorView: React.FC<HandEditorViewProps> = ({
+  settings,
+  onLoadScenario,
+  onNotify,
+}) => {
+  const { t } = useTranslation(['mahjong', 'common']);
+  const engine = useMemo(() => getEngine(), []);
+
+  const [target, setTarget] = useState<EditTarget>('hand');
+  const [hand, setHand] = useState<Tile[]>([
+    { kind: 1, is_red: false },
+    { kind: 2, is_red: false },
+    { kind: 3, is_red: false },
+    { kind: 12, is_red: false },
+    { kind: 13, is_red: true },
+    { kind: 14, is_red: false },
+    { kind: 19, is_red: false },
+    { kind: 20, is_red: false },
+    { kind: 22, is_red: false },
+    { kind: 23, is_red: false },
+    { kind: 24, is_red: false },
+    { kind: 25, is_red: false },
+    { kind: 27, is_red: false },
+    { kind: 27, is_red: false },
+  ]);
+  const [doraIndicator, setDoraIndicator] = useState<Tile>({ kind: 3, is_red: false });
+  const [discards, setDiscards] = useState<Tile[]>([]);
+  const [turn, setTurn] = useState<number>(6);
+  const [textInput, setTextInput] = useState<string>('234m406p235678s11z');
+
+  // Count all tiles currently used across hand + dora + discards
+  const usedCounts = useMemo(() => {
+    const counts = new Array<number>(34).fill(0);
+    let redUsed = 0;
+    for (const tile of [...hand, doraIndicator, ...discards]) {
+      counts[tile.kind] += 1;
+      if (tile.is_red) {
+        if (tile.kind === 4) redUsed |= 1;
+        if (tile.kind === 13) redUsed |= 2;
+        if (tile.kind === 22) redUsed |= 4;
+      }
+    }
+    return { counts, redUsed };
+  }, [discards, doraIndicator, hand]);
+
+  // DEL clears discards (classic HMR parity)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return;
+      if (e.key === 'Delete') {
+        e.preventDefault();
+        setDiscards([]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const canAddTile = (tile: Tile): boolean => {
+    if (usedCounts.counts[tile.kind] >= 4) return false;
+    if (tile.is_red) {
+      if (tile.kind === 4 && (usedCounts.redUsed & 1) !== 0) return false;
+      if (tile.kind === 13 && (usedCounts.redUsed & 2) !== 0) return false;
+      if (tile.kind === 22 && (usedCounts.redUsed & 4) !== 0) return false;
+    }
+    return true;
+  };
+
+  const addPaletteTile = (tile: Tile) => {
+    if (target === 'dora') {
+      setDoraIndicator(tile);
+      return;
+    }
+    if (!canAddTile(tile)) {
+      onNotify('All 4 copies (or red 5) of this tile are already placed.');
+      return;
+    }
+    if (target === 'hand') {
+      if (hand.length >= 14) {
+        onNotify('Hand already has 14 tiles. Click a tile in the hand to remove it.');
+        return;
+      }
+      setHand((prev) => sortTiles([...prev, tile]));
+    } else {
+      if (discards.length >= 17) return;
+      const next = [...discards, tile];
+      setDiscards(next);
+      setTurn(Math.min(18, Math.max(turn, next.length + 1)));
+    }
+  };
+
+  const handleParseText = async () => {
+    try {
+      const sc = await engine.parseScenario(textInput);
+      setHand(sortTiles(sc.hand.slice(0, 14)));
+      if (sc.dora_indicators.length > 0) setDoraIndicator(sc.dora_indicators[0]);
+      setDiscards(sc.discards);
+      setTurn(sc.turn);
+      onNotify('Loaded scenario from text!');
+    } catch (err) {
+      onNotify(`Parse error: ${String(err)}`);
+    }
+  };
+
+  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const content = await file.text();
+    setTextInput(content);
+    try {
+      const sc = await engine.parseScenario(content);
+      setHand(sortTiles(sc.hand.slice(0, 14)));
+      if (sc.dora_indicators.length > 0) setDoraIndicator(sc.dora_indicators[0]);
+      setDiscards(sc.discards);
+      setTurn(sc.turn);
+      onNotify(`Imported ${file.name}`);
+    } catch (err) {
+      onNotify(`Could not parse ${file.name}: ${String(err)}`);
+    }
+    e.target.value = '';
+  };
+
+  const handleLaunch = (quizMode: boolean) => {
+    if (hand.length < 13 || hand.length > 14) {
+      onNotify('Please place 13 or 14 tiles in the hand.');
+      return;
+    }
+    onLoadScenario(
+      {
+        hand,
+        dora_indicators: [doraIndicator],
+        discards,
+        turn,
+      },
+      quizMode,
+    );
+  };
+
+  const handleCopyQuizUrl = async () => {
+    if (hand.length !== 14) {
+      onNotify('Place 14 tiles to generate a What-to-Discard quiz link.');
+      return;
+    }
+    const handMpsz = await engine.formatMpsz(hand);
+    const doraMpsz = kindToMpsz(doraIndicator.kind, doraIndicator.is_red);
+    const url = encodeQuizUrl({
+      handMpsz,
+      doraMpsz,
+      turn,
+      preset: settings.rules.preset,
+      quiz: true,
+    });
+    await navigator.clipboard.writeText(url);
+    onNotify('Copied spoiler-free Quiz link!');
+  };
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-4">
+      <div className="futari-panel p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold">{t('mahjong:editor_title')}</h2>
+          <div className="flex flex-wrap gap-2">
+            <label className="futari-btn-secondary inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs">
+              <Upload className="h-3.5 w-3.5" />
+              Import .hmr / .txt
+              <input
+                type="file"
+                accept=".hmr,.txt"
+                className="hidden"
+                onChange={(e) => void handleFileImport(e)}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleCopyQuizUrl()}
+              className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              {t('common:btn_share_quiz')}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLaunch(false)}
+              className="futari-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-xs"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {t('mahjong:editor_load_to_table')}
+            </button>
+          </div>
+        </div>
+
+        {/* MPSZ / .hmr Paste Input */}
+        <div className="mb-5 flex flex-wrap gap-2">
+          <input
+            type="text"
+            dir="ltr"
+            value={textInput}
+            onChange={(e) => setTextInput(e.target.value)}
+            placeholder={t('mahjong:editor_mpsz_placeholder')}
+            className="futari-input flex-1 font-mono text-sm"
+          />
+          <button
+            type="button"
+            onClick={() => void handleParseText()}
+            className="futari-btn-secondary px-4 py-2 text-xs font-semibold"
+          >
+            Load MPSZ / .hmr
+          </button>
+        </div>
+
+        {/* Target Switcher & Turn Spinner */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            {(['hand', 'dora', 'discards'] as EditTarget[]).map((tg) => (
+              <button
+                key={tg}
+                type="button"
+                onClick={() => setTarget(tg)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  target === tg ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 hover:bg-white/20'
+                }`}
+              >
+                {t(`mahjong:editor_target_${tg}`)}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-3 text-xs">
+            <label className="inline-flex items-center gap-2">
+              <span className="opacity-75">Turn:</span>
+              <input
+                type="number"
+                min={1}
+                max={18}
+                value={turn}
+                onChange={(e) => setTurn(Math.max(1, Math.min(18, Number(e.target.value) || 1)))}
+                className="futari-input w-16 py-1 text-center tabular-nums"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => setDiscards([])}
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t('mahjong:editor_clear_discards')}
+            </button>
+          </div>
+        </div>
+
+        {/* Current Position Preview */}
+        <div className="futari-table mb-5 space-y-4 rounded-xl border border-white/10 p-4" dir="ltr">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <div className="mb-1 text-xs font-semibold opacity-75">
+                Hand ({hand.length} / 14 — click tile to remove)
+              </div>
+              <div className="flex min-h-[72px] flex-wrap items-center gap-1">
+                {hand.map((tile, idx) => (
+                  <TileView
+                    key={`h-${idx}-${tile.kind}-${tile.is_red}`}
+                    tile={tile}
+                    size="md"
+                    theme={settings.theme}
+                    indicesMode={settings.tileIndices}
+                    colorblindMarkers={settings.colorblindMarkers}
+                    interactive
+                    onClick={() => setHand((prev) => prev.filter((_, i) => i !== idx))}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1 text-xs font-semibold opacity-75">
+                {t('mahjong:dora_indicator')}
+              </div>
+              <TileView
+                tile={doraIndicator}
+                size="md"
+                theme={settings.theme}
+                indicesMode={settings.tileIndices}
+                colorblindMarkers={settings.colorblindMarkers}
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-1 text-xs font-semibold opacity-75">
+              Visible Discards ({discards.length} — click tile to remove)
+            </div>
+            <div className="flex min-h-[48px] flex-wrap items-center gap-1">
+              {discards.map((tile, idx) => (
+                <TileView
+                  key={`d-${idx}-${tile.kind}-${tile.is_red}`}
+                  tile={tile}
+                  size="sm"
+                  theme={settings.theme}
+                  indicesMode={settings.tileIndices}
+                  colorblindMarkers={settings.colorblindMarkers}
+                  interactive
+                  onClick={() => setDiscards((prev) => prev.filter((_, i) => i !== idx))}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 37-Tile Visual Picker Palette */}
+        <div className="space-y-2 rounded-xl bg-black/20 p-3" dir="ltr">
+          <div className="text-xs font-semibold opacity-75">
+            Click tiles below to add to {target.toUpperCase()}
+          </div>
+          {PALETTE_ROWS.map((row, rIdx) => (
+            <div key={rIdx} className="flex flex-wrap items-center gap-1.5">
+              {row.map((tile, cIdx) => {
+                const disabled = target !== 'dora' && !canAddTile(tile);
+                return (
+                  <div
+                    key={`${rIdx}-${cIdx}`}
+                    className={disabled ? 'opacity-25 pointer-events-none' : ''}
+                  >
+                    <TileView
+                      tile={tile}
+                      size="sm"
+                      theme={settings.theme}
+                      indicesMode={settings.tileIndices}
+                      colorblindMarkers={settings.colorblindMarkers}
+                      interactive={!disabled}
+                      onClick={() => addPaletteTile(tile)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

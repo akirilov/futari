@@ -1,0 +1,161 @@
+import * as Comlink from 'comlink';
+import initWasm, {
+  analyze_discards_js,
+  compute_detailed_analysis_js,
+  compute_shanten_js,
+  compute_ukeire_js,
+  deal_hand_js,
+  evaluate_riichi_js,
+  find_isolated_honor_js,
+  format_mpsz_js,
+  init_engine,
+  parse_mpsz_js,
+  parse_scenario_js,
+  score_hand_js,
+  simulate_chunk_js,
+} from '../wasm/mahjong_wasm.js';
+import type {
+  AnalysisFilter,
+  CustomScenario,
+  DealtHand,
+  DetailedAnalysisReport,
+  EvOptions,
+  HandAnalysisResult,
+  HandRecord,
+  RiichiDecisionResult,
+  Rules,
+  ScoreResult,
+  Tile,
+} from './types';
+
+let initPromise: Promise<void> | null = null;
+
+async function ensureReady(): Promise<void> {
+  if (!initPromise) {
+    initPromise = (async () => {
+      await initWasm();
+      init_engine();
+    })();
+  }
+  await initPromise;
+}
+
+const workerApi = {
+  async init(): Promise<void> {
+    await ensureReady();
+  },
+
+  async dealHand(rules: Rules, seed: number): Promise<DealtHand> {
+    await ensureReady();
+    return deal_hand_js(rules, seed) as DealtHand;
+  },
+
+  async computeShanten(tiles: Tile[]): Promise<number> {
+    await ensureReady();
+    return compute_shanten_js(tiles);
+  },
+
+  async computeUkeire(
+    tiles: Tile[],
+    visibleOutside: number[],
+  ): Promise<{ shanten: number; tiles: { kind: number; remaining: number }[]; total_count: number }> {
+    await ensureReady();
+    return compute_ukeire_js(tiles, visibleOutside) as {
+      shanten: number;
+      tiles: { kind: number; remaining: number }[];
+      total_count: number;
+    };
+  },
+
+  async analyzeDiscards(params: {
+    hand14: Tile[];
+    dora_indicators: number[];
+    visible_outside: number[];
+    visible_akadora: number;
+    turn: number;
+    rules: Rules;
+    options: EvOptions;
+  }): Promise<HandAnalysisResult> {
+    await ensureReady();
+    return analyze_discards_js(params) as HandAnalysisResult;
+  },
+
+  async evaluateRiichi(params: {
+    hand13: Tile[];
+    dora_indicators: number[];
+    visible_outside: number[];
+    visible_akadora: number;
+    turn: number;
+    rules: Rules;
+  }): Promise<RiichiDecisionResult> {
+    await ensureReady();
+    return evaluate_riichi_js(params) as RiichiDecisionResult;
+  },
+
+  async scoreHand(params: {
+    hand14: Tile[];
+    win_tile: number;
+    dora_indicators: number[];
+    uradora_indicators: number[];
+    is_riichi: boolean;
+    is_double_riichi: boolean;
+    is_ippatsu: boolean;
+    is_haitei: boolean;
+    is_tenhou: boolean;
+    rules: Rules;
+  }): Promise<ScoreResult | null> {
+    await ensureReady();
+    const res = score_hand_js(params);
+    return (res ?? null) as ScoreResult | null;
+  },
+
+  async findIsolatedHonor(hand14: Tile[], doraIndicators: number[]): Promise<Tile | null> {
+    await ensureReady();
+    const res = find_isolated_honor_js(hand14, doraIndicators);
+    return (res ?? null) as Tile | null;
+  },
+
+  async parseMpsz(input: string): Promise<Tile[]> {
+    await ensureReady();
+    return parse_mpsz_js(input) as Tile[];
+  },
+
+  async formatMpsz(tiles: Tile[]): Promise<string> {
+    await ensureReady();
+    return format_mpsz_js(tiles);
+  },
+
+  async parseScenario(text: string): Promise<CustomScenario> {
+    await ensureReady();
+    return parse_scenario_js(text) as CustomScenario;
+  },
+
+  async simulateChunk(
+    rules: Rules,
+    evShantenThreshold: number,
+    startIndex: number,
+    count: number,
+    baseSeed: number,
+  ): Promise<HandRecord[]> {
+    await ensureReady();
+    return simulate_chunk_js(
+      rules,
+      evShantenThreshold,
+      startIndex,
+      count,
+      baseSeed,
+    ) as HandRecord[];
+  },
+
+  async computeDetailedAnalysis(
+    records: HandRecord[],
+    filter: AnalysisFilter,
+  ): Promise<DetailedAnalysisReport> {
+    await ensureReady();
+    return compute_detailed_analysis_js(records, filter) as DetailedAnalysisReport;
+  },
+};
+
+export type FutariWorkerApi = typeof workerApi;
+
+Comlink.expose(workerApi);

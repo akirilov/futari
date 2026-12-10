@@ -1,0 +1,10 @@
+{
+  "id": "en",
+  "bcp47": "en",
+  "nativeName": "English",
+  "englishName": "English",
+  "dir": "ltr",
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "authors": ["Futari Contributors"]
+}

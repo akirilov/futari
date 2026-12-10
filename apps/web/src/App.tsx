@@ -1,0 +1,312 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { BarChart3, Cpu, Edit3, Gamepad2, Keyboard, Settings } from 'lucide-react';
+import { getEngine } from './engine/adapter';
+import {
+  parseQuizHash,
+  RULES_PRESETS,
+  type CustomScenario,
+} from './engine/types';
+import {
+  DEFAULT_SETTINGS,
+  loadOrCreateSettings,
+  saveSettings,
+  type AppSettings,
+} from './storage/db';
+import { initI18n } from './i18n/i18n';
+import { PlayView } from './features/PlayView';
+import { HandEditorView } from './features/HandEditorView';
+import { DetailedAnalysisView } from './features/DetailedAnalysisView';
+import { SimulationView } from './features/SimulationView';
+import { SettingsView } from './features/SettingsView';
+
+type ActiveRoute = 'play' | 'editor' | 'analysis' | 'simulation' | 'settings';
+
+export const App: React.FC = () => {
+  const { t } = useTranslation(['common', 'mahjong']);
+  const engine = useMemo(() => getEngine(), []);
+
+  const [booted, setBooted] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [route, setRoute] = useState<ActiveRoute>('play');
+  const [analysisSource, setAnalysisSource] = useState<'player' | 'com'>('player');
+  const [externalScenario, setExternalScenario] = useState<{
+    scenario: CustomScenario;
+    quizMode: boolean;
+    nonce: number;
+  } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [statsRefreshToken, setStatsRefreshToken] = useState(0);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 3200);
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next: AppSettings = { ...prev, ...patch };
+      void saveSettings(next);
+      return next;
+    });
+  }, []);
+
+  // Apply visual theme attribute to root
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme;
+  }, [settings.theme]);
+
+  // Boot IndexedDB settings, i18next, WASM engine, and optional Quiz URL hash
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        const loaded = await loadOrCreateSettings();
+        await initI18n(loaded.language, loaded.terminology);
+        await engine.init();
+
+        const hashQuiz = parseQuizHash(window.location.hash);
+        if (hashQuiz) {
+          const [handTiles, doraTiles] = await Promise.all([
+            engine.parseMpsz(hashQuiz.handMpsz),
+            engine.parseMpsz(hashQuiz.doraMpsz),
+          ]);
+          const nextRules =
+            hashQuiz.preset !== 'custom'
+              ? { ...RULES_PRESETS[hashQuiz.preset], mode: 'normal' as const }
+              : loaded.rules;
+          const merged = { ...loaded, rules: nextRules };
+          if (mounted) {
+            setSettings(merged);
+            setExternalScenario({
+              scenario: {
+                hand: handTiles,
+                dora_indicators: doraTiles,
+                discards: [],
+                turn: hashQuiz.turn,
+              },
+              quizMode: hashQuiz.quiz,
+              nonce: Date.now(),
+            });
+          }
+        } else if (mounted) {
+          setSettings(loaded);
+        }
+
+        if (mounted) setBooted(true);
+      } catch (err) {
+        if (mounted) setBootError(String(err));
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [engine]);
+
+  // Global navigation shortcuts (F10 Player Analysis, Ctrl+F10 COM Analysis, ? Shortcuts)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+
+      if (e.key === 'F10') {
+        e.preventDefault();
+        setAnalysisSource(e.ctrlKey ? 'com' : 'player');
+        setRoute('analysis');
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      } else if (e.key === 'Escape' && showShortcuts) {
+        setShowShortcuts(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showShortcuts]);
+
+  if (bootError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-6">
+        <div className="futari-panel max-w-lg p-6 text-center">
+          <h1 className="text-lg font-bold text-rose-400">Engine Initialization Error</h1>
+          <p className="mt-2 font-mono text-xs opacity-80">{bootError}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!booted) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 p-6">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-emerald-400 border-t-transparent" />
+        <div className="text-sm font-semibold opacity-85">{t('mahjong:engine_loading')}</div>
+      </div>
+    );
+  }
+
+  const navItems: { id: ActiveRoute; label: string; icon: React.ReactNode }[] = [
+    { id: 'play', label: t('common:nav_play'), icon: <Gamepad2 className="h-4 w-4" /> },
+    { id: 'editor', label: t('common:nav_editor'), icon: <Edit3 className="h-4 w-4" /> },
+    { id: 'analysis', label: t('common:nav_analysis'), icon: <BarChart3 className="h-4 w-4" /> },
+    { id: 'simulation', label: t('common:nav_simulation'), icon: <Cpu className="h-4 w-4" /> },
+    { id: 'settings', label: t('common:nav_settings'), icon: <Settings className="h-4 w-4" /> },
+  ];
+
+  return (
+    <div className="min-h-screen pb-10">
+      {/* Top Header Bar */}
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-black/45 backdrop-blur-md">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500 font-black text-slate-950 shadow">
+              二
+            </div>
+            <div>
+              <h1 className="text-base font-black tracking-tight leading-none">
+                {t('common:app_name')}
+              </h1>
+              <p className="text-[10px] opacity-65">{t('common:app_tagline')}</p>
+            </div>
+          </div>
+
+          <nav className="flex flex-wrap items-center gap-1">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setRoute(item.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  route === item.id
+                    ? 'bg-emerald-500 text-slate-950 shadow'
+                    : 'hover:bg-white/10 opacity-85 hover:opacity-100'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => setShowShortcuts(true)}
+              title="Keyboard Shortcuts (?)"
+              className="ms-1 inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+              <span>?</span>
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto max-w-[1440px] px-4 pt-4">
+        {route === 'play' && (
+          <PlayView
+            settings={settings}
+            onUpdateSettings={updateSettings}
+            externalScenario={externalScenario}
+            onNotify={notify}
+            onHandSaved={() => setStatsRefreshToken((n) => n + 1)}
+          />
+        )}
+        {route === 'editor' && (
+          <HandEditorView
+            settings={settings}
+            onNotify={notify}
+            onLoadScenario={(scenario, quizMode) => {
+              setExternalScenario({ scenario, quizMode, nonce: Date.now() });
+              setRoute('play');
+            }}
+          />
+        )}
+        {route === 'analysis' && (
+          <DetailedAnalysisView
+            settings={settings}
+            initialSource={analysisSource}
+            refreshToken={statsRefreshToken}
+            onNotify={notify}
+            onReplayHand={(scenario) => {
+              setExternalScenario({ scenario, quizMode: false, nonce: Date.now() });
+              setRoute('play');
+            }}
+          />
+        )}
+        {route === 'simulation' && (
+          <SimulationView
+            settings={settings}
+            onNotify={notify}
+            onBenchmarkSaved={() => setStatsRefreshToken((n) => n + 1)}
+          />
+        )}
+        {route === 'settings' && (
+          <SettingsView
+            settings={settings}
+            onUpdateSettings={updateSettings}
+            onNotify={notify}
+          />
+        )}
+      </main>
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-5 end-5 z-50 rounded-xl border border-emerald-400/40 bg-slate-950/95 px-4 py-2.5 text-xs font-semibold text-emerald-200 shadow-2xl">
+          {toast}
+        </div>
+      )}
+
+      {/* Keyboard Shortcuts Modal (?) */}
+      {showShortcuts && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={() => setShowShortcuts(false)}
+        >
+          <div
+            className="futari-panel w-full max-w-md p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-base font-bold">{t('common:shortcuts_title')}</h3>
+              <button
+                type="button"
+                onClick={() => setShowShortcuts(false)}
+                className="futari-btn-secondary px-2.5 py-1 text-xs"
+              >
+                {t('common:btn_close')}
+              </button>
+            </div>
+            <div className="space-y-2 text-xs">
+              {[
+                ['← / →', t('common:shortcut_arrows')],
+                ['↓ / Enter / 1–9,0,-,=', t('common:shortcut_discard')],
+                ['↑ / Right-click', t('common:shortcut_riichi')],
+                ['Space', t('common:shortcut_tsumogiri')],
+                ['Z', t('common:shortcut_honor')],
+                ['F2 / Middle-click', t('common:shortcut_next')],
+                ['Ctrl+Z / Ctrl+Shift+Z', t('common:shortcut_undo')],
+                ['F5 / Ctrl / Shift / Ctrl+Shift+F5', t('common:shortcut_modes')],
+                ['F10 / Ctrl+F10', t('common:shortcut_analysis')],
+                ['H', 'Toggle EV analysis panel'],
+                ['?', t('common:shortcut_help')],
+              ].map(([key, desc]) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between gap-2 border-b border-white/5 pb-1.5"
+                >
+                  <kbd className="rounded bg-white/10 px-2 py-0.5 font-mono text-[11px]">{key}</kbd>
+                  <span className="opacity-85 text-right">{desc}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;

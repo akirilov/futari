@@ -1,0 +1,16 @@
+{
+  "name": "futari-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Futari — Modern Cleanroom Solo Riichi Mahjong Trainer",
+  "scripts": {
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "dev": "npm --prefix apps/web run dev",
+    "build": "npm run build:wasm && npm --prefix apps/web run build",
+    "test:rust": "cargo test --release",
+    "test:web": "npm --prefix apps/web run test",
+    "test:diff": "node scripts/diff-test-scoring.mjs",
+    "validate:i18n": "node scripts/validate-i18n.mjs",
+    "download:tiles": "node scripts/download-tiles.mjs"
+  }
+}

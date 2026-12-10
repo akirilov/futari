@@ -1,0 +1,195 @@
+import i18n from 'i18next';
+import ICU from 'i18next-icu';
+import { initReactI18next } from 'react-i18next';
+
+import enManifest from '@locales/en/manifest.json';
+import enCommon from '@locales/en/common.json';
+import enMahjong from '@locales/en/mahjong.json';
+import enYaku from '@locales/en/yaku.json';
+import enGlossary from '@locales/en/glossary.json';
+import enTermsRomaji from '@locales/en/terms/romaji.json';
+import enTermsTranslated from '@locales/en/terms/translated.json';
+import enTermsJpKanji from '@locales/en/terms/jp_kanji.json';
+
+import type { TerminologyPreset } from '../engine/types';
+import { db } from '../storage/db';
+import {
+  computePackCompletion,
+  createMissingKeysTemplate,
+  parseAndValidateLanguagePack,
+  type GlossaryEntry,
+  type LanguagePack,
+  type LanguagePackManifest,
+  type PackCompletionStats,
+} from './schema';
+
+export const EN_BASE_RESOURCES = {
+  common: enCommon as Record<string, string>,
+  mahjong: enMahjong as Record<string, string>,
+  yaku: enYaku as Record<string, string>,
+};
+
+const EN_TERMS_BY_PRESET: Record<TerminologyPreset, Record<string, string>> = {
+  romaji: enTermsRomaji as Record<string, string>,
+  translated: enTermsTranslated as Record<string, string>,
+  jp_kanji: enTermsJpKanji as Record<string, string>,
+};
+
+const registry = new Map<string, LanguagePack>();
+
+registry.set('en', {
+  manifest: enManifest as LanguagePackManifest,
+  namespaces: {
+    common: EN_BASE_RESOURCES.common,
+    mahjong: EN_BASE_RESOURCES.mahjong,
+    yaku: EN_BASE_RESOURCES.yaku,
+    glossary: enGlossary as Record<string, GlossaryEntry>,
+  },
+  terms: EN_TERMS_BY_PRESET,
+});
+
+let initialized = false;
+
+export async function initI18n(
+  initialLanguage: string,
+  initialTerminology: TerminologyPreset,
+): Promise<void> {
+  if (!initialized) {
+    await i18n
+      .use(ICU)
+      .use(initReactI18next)
+      .init({
+        lng: 'en',
+        fallbackLng: 'en',
+        defaultNS: 'common',
+        ns: ['common', 'mahjong', 'yaku', 'terms'],
+        interpolation: {
+          escapeValue: false,
+        },
+        resources: {
+          en: {
+            common: EN_BASE_RESOURCES.common,
+            mahjong: EN_BASE_RESOURCES.mahjong,
+            yaku: EN_BASE_RESOURCES.yaku,
+            terms: EN_TERMS_BY_PRESET[initialTerminology],
+          },
+        },
+      });
+    initialized = true;
+  }
+
+  // Load any user-imported external packs persisted in IndexedDB
+  const stored = await db.languagePacks.toArray();
+  for (const item of stored) {
+    try {
+      const pack = parseAndValidateLanguagePack(item.rawJson);
+      registerPackInMemory(pack, initialTerminology);
+    } catch {
+      // Ignore corrupted persisted pack
+    }
+  }
+
+  await applyLanguageAndTerminology(initialLanguage, initialTerminology);
+}
+
+function registerPackInMemory(pack: LanguagePack, terminology: TerminologyPreset): void {
+  const id = pack.manifest.id;
+  registry.set(id, pack);
+  if (pack.namespaces.common) {
+    i18n.addResourceBundle(id, 'common', pack.namespaces.common, true, true);
+  }
+  if (pack.namespaces.mahjong) {
+    i18n.addResourceBundle(id, 'mahjong', pack.namespaces.mahjong, true, true);
+  }
+  if (pack.namespaces.yaku) {
+    i18n.addResourceBundle(id, 'yaku', pack.namespaces.yaku, true, true);
+  }
+  const termMap = pack.terms?.[terminology] ?? EN_TERMS_BY_PRESET[terminology];
+  i18n.addResourceBundle(id, 'terms', termMap, true, true);
+}
+
+export async function applyLanguageAndTerminology(
+  languageId: string,
+  terminology: TerminologyPreset,
+): Promise<void> {
+  const activeId = registry.has(languageId) ? languageId : 'en';
+  const pack = registry.get(activeId)!;
+
+  // Update active terminology bundle for both en fallback and active language
+  i18n.addResourceBundle('en', 'terms', EN_TERMS_BY_PRESET[terminology], true, true);
+  const packTerms = pack.terms?.[terminology] ?? EN_TERMS_BY_PRESET[terminology];
+  i18n.addResourceBundle(activeId, 'terms', packTerms, true, true);
+
+  await i18n.changeLanguage(activeId);
+
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = pack.manifest.bcp47;
+    document.documentElement.dir = pack.manifest.dir;
+  }
+}
+
+export async function importExternalLanguagePack(
+  rawJson: string,
+  terminology: TerminologyPreset,
+): Promise<LanguagePack> {
+  const pack = parseAndValidateLanguagePack(rawJson);
+  if (pack.manifest.id === 'en') {
+    throw new Error('Cannot overwrite built-in "en" pack; use a distinct manifest.id.');
+  }
+  await db.languagePacks.put({
+    id: pack.manifest.id,
+    manifest: pack.manifest,
+    rawJson,
+    importedAt: Date.now(),
+  });
+  registerPackInMemory(pack, terminology);
+  await applyLanguageAndTerminology(pack.manifest.id, terminology);
+  return pack;
+}
+
+export async function removeExternalLanguagePack(
+  id: string,
+  terminology: TerminologyPreset,
+): Promise<void> {
+  if (id === 'en') return;
+  await db.languagePacks.delete(id);
+  registry.delete(id);
+  if (i18n.language === id) {
+    await applyLanguageAndTerminology('en', terminology);
+  }
+}
+
+export function listInstalledPacks(): LanguagePackManifest[] {
+  return Array.from(registry.values()).map((p) => p.manifest);
+}
+
+export function getPackCompletion(languageId: string): PackCompletionStats {
+  const pack = registry.get(languageId);
+  if (!pack || languageId === 'en') {
+    return computePackCompletion(EN_BASE_RESOURCES, EN_BASE_RESOURCES);
+  }
+  return computePackCompletion(EN_BASE_RESOURCES, pack.namespaces);
+}
+
+export function getMissingKeysTemplateJson(languageId: string): string {
+  const pack = languageId === 'en' ? undefined : registry.get(languageId);
+  const template = createMissingKeysTemplate(EN_BASE_RESOURCES, pack);
+  return JSON.stringify(template, null, 2);
+}
+
+export function getGlossaryEntry(termId: string, languageId: string): GlossaryEntry | undefined {
+  const pack = registry.get(languageId);
+  return (
+    pack?.namespaces.glossary?.[termId] ??
+    registry.get('en')?.namespaces.glossary?.[termId]
+  );
+}
+
+export function isKeyMissingInPack(ns: 'common' | 'mahjong' | 'yaku', key: string, languageId: string): boolean {
+  if (languageId === 'en') return false;
+  const pack = registry.get(languageId);
+  const val = pack?.namespaces[ns]?.[key];
+  return typeof val !== 'string' || val.trim().length === 0;
+}
+
+export default i18n;

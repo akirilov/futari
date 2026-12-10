@@ -1,0 +1,1348 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Copy,
+  Flame,
+  HelpCircle,
+  RotateCcw,
+  RotateCw,
+  Share2,
+  SkipForward,
+  Sparkles,
+  Trophy,
+} from 'lucide-react';
+import { getEngine } from '../engine/adapter';
+import {
+  encodeQuizUrl,
+  GRADE_SYMBOLS,
+  kindToMpsz,
+  sortTiles,
+  tileAkadoraBit,
+  tileKey,
+  type CustomScenario,
+  type DealtHand,
+  type DiscardAnalysis,
+  type HandAnalysisResult,
+  type HandRecord,
+  type PracticeMode,
+  type RiichiDecisionResult,
+  type ScoreResult,
+  type Tile,
+} from '../engine/types';
+import type { AppSettings } from '../storage/db';
+import { saveHandRecord } from '../storage/db';
+import { TileView } from '../components/TileView';
+import { playRiichiSound, playTileDiscardSound, playTsumoWinSound } from '../components/sound';
+import { Term } from '../i18n/Term';
+
+interface DiscardEntry {
+  tile: Tile;
+  isRiichi: boolean;
+  turn: number;
+}
+
+interface GameSnapshot {
+  hand13: Tile[];
+  drawn: Tile | null;
+  turn: number;
+  discards: DiscardEntry[];
+  riichi: boolean;
+  riichiTurn: number | null;
+  tenpaiTurn: number | null;
+  shantenByTurn: number[];
+  totalEvLoss: number;
+  finished: 'playing' | 'win' | 'draw';
+  scoreResult: ScoreResult | null;
+}
+
+interface PlayViewProps {
+  settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  externalScenario: { scenario: CustomScenario; quizMode: boolean; nonce: number } | null;
+  onNotify: (msg: string) => void;
+  onHandSaved: () => void;
+}
+
+const SHORTCUT_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '⌫', '↵'];
+
+export const PlayView: React.FC<PlayViewProps> = ({
+  settings,
+  onUpdateSettings,
+  externalScenario,
+  onNotify,
+  onHandSaved,
+}) => {
+  const { t } = useTranslation(['mahjong', 'common', 'yaku']);
+  const engine = useMemo(() => getEngine(), []);
+
+  const [dealt, setDealt] = useState<DealtHand | null>(null);
+  const [startingShanten, setStartingShanten] = useState<number>(3);
+  const [initialMpsz, setInitialMpsz] = useState<string>('');
+  const [game, setGame] = useState<GameSnapshot | null>(null);
+  const [undoStack, setUndoStack] = useState<GameSnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<GameSnapshot[]>([]);
+  const [cursorIdx, setCursorIdx] = useState<number>(13);
+
+  const [analysis, setAnalysis] = useState<HandAnalysisResult | null>(null);
+  const [analyzing, setAnalyzing] = useState<boolean>(false);
+  const [showEvPanel, setShowEvPanel] = useState<boolean>(true);
+  const [riichiModal, setRiichiModal] = useState<RiichiDecisionResult | null>(null);
+  const [quizLocked, setQuizLocked] = useState<boolean>(false);
+  const [quizFeedback, setQuizFeedback] = useState<DiscardAnalysis | null>(null);
+  const [currentShanten, setCurrentShanten] = useState<number>(3);
+
+  const analysisReqId = useRef<number>(0);
+  const autoTimerRef = useRef<number | null>(null);
+  const savedHandRef = useRef<boolean>(false);
+
+  const clearAutoTimer = () => {
+    if (autoTimerRef.current !== null) {
+      window.clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+  };
+
+  const buildVisibleStats = useCallback(
+    (doraInd: Tile, discards: DiscardEntry[]) => {
+      const vis = new Array<number>(34).fill(0);
+      let visAka = 0;
+      vis[doraInd.kind] += 1;
+      visAka |= tileAkadoraBit(doraInd);
+      for (const d of discards) {
+        vis[d.tile.kind] += 1;
+        visAka |= tileAkadoraBit(d.tile);
+      }
+      return { vis, visAka };
+    },
+    [],
+  );
+
+  const startNewHand = useCallback(
+    async (custom?: { scenario: CustomScenario; quizMode: boolean }) => {
+      clearAutoTimer();
+      savedHandRef.current = false;
+      setAnalysis(null);
+      setRiichiModal(null);
+      setUndoStack([]);
+      setRedoStack([]);
+      setQuizFeedback(null);
+
+      const seed = Math.floor(Math.random() * 2_000_000_000) + 1;
+      const d = await engine.dealHand(settings.rules, seed);
+
+      if (custom) {
+        const sc = custom.scenario;
+        const handTiles = sc.hand.slice(0, 14);
+        const h13 = sortTiles(handTiles.slice(0, 13));
+        const drawn = handTiles.length >= 14 ? handTiles[13] : d.draws[0] ?? null;
+        const doraInd = sc.dora_indicators[0] ?? d.dora_indicator;
+        const customDealt: DealtHand = {
+          ...d,
+          hand13: h13,
+          dora_indicator: doraInd,
+          draws: drawn ? [drawn, ...d.draws.slice(1)] : d.draws,
+        };
+        const all14 = drawn ? [...h13, drawn] : h13;
+        const sh = await engine.computeShanten(all14);
+        const mpsz = await engine.formatMpsz(h13);
+
+        setDealt(customDealt);
+        setStartingShanten(sh);
+        setCurrentShanten(sh);
+        setInitialMpsz(mpsz);
+        setQuizLocked(custom.quizMode);
+        setShowEvPanel(!custom.quizMode);
+        setCursorIdx(drawn ? 13 : 0);
+        setGame({
+          hand13: h13,
+          drawn,
+          turn: sc.turn,
+          discards: sc.discards.map((tile, idx) => ({ tile, isRiichi: false, turn: idx + 1 })),
+          riichi: false,
+          riichiTurn: null,
+          tenpaiTurn: sh <= 0 ? sc.turn : null,
+          shantenByTurn: [],
+          totalEvLoss: 0,
+          finished: sh === -1 ? 'win' : 'playing',
+          scoreResult: null,
+        });
+        return;
+      }
+
+      const h13 = sortTiles(d.hand13);
+      const firstDraw = d.draws[0] ?? null;
+      const all14 = firstDraw ? [...h13, firstDraw] : h13;
+      const sh = await engine.computeShanten(all14);
+      const mpsz = await engine.formatMpsz(h13);
+
+      let scoreResult: ScoreResult | null = null;
+      let finished: 'playing' | 'win' | 'draw' = 'playing';
+      if (sh === -1 && firstDraw) {
+        scoreResult = await engine.scoreHand({
+          hand14: all14,
+          win_tile: firstDraw.kind,
+          dora_indicators: [d.dora_indicator.kind],
+          uradora_indicators: [d.uradora_indicator.kind],
+          is_riichi: false,
+          is_double_riichi: false,
+          is_ippatsu: false,
+          is_haitei: false,
+          is_tenhou: true,
+          rules: settings.rules,
+        });
+        finished = 'win';
+        playTsumoWinSound(settings.soundEnabled);
+      }
+
+      setDealt(d);
+      setStartingShanten(sh);
+      setCurrentShanten(sh);
+      setInitialMpsz(mpsz);
+      setQuizLocked(false);
+      setCursorIdx(13);
+      setGame({
+        hand13: h13,
+        drawn: firstDraw,
+        turn: 1,
+        discards: [],
+        riichi: false,
+        riichiTurn: null,
+        tenpaiTurn: sh <= 0 ? 1 : null,
+        shantenByTurn: [],
+        totalEvLoss: 0,
+        finished,
+        scoreResult,
+      });
+    },
+    [engine, settings.rules, settings.soundEnabled],
+  );
+
+  // Boot first hand or reload when rule preset / practice mode changes
+  useEffect(() => {
+    void startNewHand();
+    return clearAutoTimer;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.rules.mode, settings.rules.preset, settings.rules.akadora]);
+
+  // Load external custom scenario (from Hand Editor or Quiz URL)
+  useEffect(() => {
+    if (externalScenario) {
+      void startNewHand({
+        scenario: externalScenario.scenario,
+        quizMode: externalScenario.quizMode,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalScenario?.nonce]);
+
+  const hand14 = useMemo(() => {
+    if (!game) return [];
+    return game.drawn ? [...game.hand13, game.drawn] : [...game.hand13];
+  }, [game]);
+
+  // Run analysis automatically when Assist Mode or EV panel is active (unless quiz-locked)
+  const runAnalysis = useCallback(
+    async (forceDeep = false) => {
+      if (!game || !dealt || game.finished !== 'playing' || !game.drawn) return;
+      const reqId = ++analysisReqId.current;
+      setAnalyzing(true);
+      try {
+        const all14 = [...game.hand13, game.drawn];
+        const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
+        const maxEvShanten = forceDeep
+          ? 3
+          : settings.assistEnabled
+            ? settings.assistShantenThreshold
+            : 3;
+        const res = await engine.analyzeDiscards({
+          hand14: all14,
+          dora_indicators: [dealt.dora_indicator.kind],
+          visible_outside: vis,
+          visible_akadora: visAka,
+          turn: game.turn,
+          rules: settings.rules,
+          options: {
+            evaluate_backtrack_at_root: true,
+            allow_tegawari: settings.deepTegawari,
+            max_ev_shanten: maxEvShanten,
+            max_cache_states: 300_000,
+          },
+        });
+        if (analysisReqId.current === reqId) {
+          setAnalysis(res);
+          setCurrentShanten(res.current_shanten);
+        }
+      } finally {
+        if (analysisReqId.current === reqId) {
+          setAnalyzing(false);
+        }
+      }
+    },
+    [
+      buildVisibleStats,
+      dealt,
+      engine,
+      game,
+      settings.assistEnabled,
+      settings.assistShantenThreshold,
+      settings.deepTegawari,
+      settings.rules,
+    ],
+  );
+
+  useEffect(() => {
+    if (!game || !dealt || game.finished !== 'playing' || !game.drawn) return;
+    if (game.riichi) return;
+    if (settings.assistEnabled || showEvPanel || quizLocked) {
+      void runAnalysis(false);
+    }
+  }, [
+    game?.turn,
+    game?.finished,
+    game?.riichi,
+    dealt?.seed,
+    settings.assistEnabled,
+    settings.assistShantenThreshold,
+    settings.deepTegawari,
+    showEvPanel,
+    quizLocked,
+    runAnalysis,
+  ]);
+
+  // Persist completed hand to IndexedDB once
+  useEffect(() => {
+    if (!game || !dealt || game.finished === 'playing' || savedHandRef.current) return;
+    if (quizLocked || quizFeedback) return; // Don't pollute player stats with single-shot quiz puzzles
+    savedHandRef.current = true;
+
+    const counts = new Array<number>(34).fill(0);
+    for (const t of hand14) counts[t.kind] += 1;
+    const endingShanten =
+      game.finished === 'win'
+        ? -1
+        : game.shantenByTurn.length > 0
+          ? game.shantenByTurn[game.shantenByTurn.length - 1]
+          : startingShanten;
+
+    const record: HandRecord = {
+      timestamp_ms: Date.now(),
+      profile_id: settings.activeProfileId,
+      mode: settings.rules.mode,
+      preset_name: settings.rules.preset,
+      starting_shanten: startingShanten,
+      ending_shanten: endingShanten,
+      shanten_by_turn: game.shantenByTurn,
+      won: game.finished === 'win',
+      tenpai: game.finished === 'win' || endingShanten === 0,
+      riichi: game.riichi,
+      riichi_turn: game.riichiTurn,
+      tenpai_turn: game.tenpaiTurn,
+      win_turn: game.finished === 'win' ? game.turn : null,
+      score: game.scoreResult?.points ?? 0,
+      han: game.scoreResult?.han ?? 0,
+      fu: game.scoreResult?.fu ?? 0,
+      yaku: game.scoreResult?.yaku.map((y) => y.yaku) ?? [],
+      dora: game.scoreResult?.dora ?? 0,
+      akadora: game.scoreResult?.akadora ?? 0,
+      uradora: game.scoreResult?.uradora ?? 0,
+      final_hand_counts: counts,
+      winning_tile: game.finished === 'win' ? (game.drawn?.kind ?? null) : null,
+      dora_indicator: dealt.dora_indicator.kind,
+      total_ev_loss: game.totalEvLoss,
+      initial_mpsz: initialMpsz,
+    };
+
+    void saveHandRecord(record).then(() => {
+      onHandSaved();
+    });
+  }, [
+    dealt,
+    game,
+    hand14,
+    initialMpsz,
+    onHandSaved,
+    quizFeedback,
+    quizLocked,
+    settings.activeProfileId,
+    settings.rules.mode,
+    settings.rules.preset,
+    startingShanten,
+  ]);
+
+  const performDiscard = useCallback(
+    async (indexIn14: number, declareRiichi = false) => {
+      if (!game || !dealt || game.finished !== 'playing' || !game.drawn) return;
+      const all14 = [...game.hand13, game.drawn];
+      if (indexIn14 < 0 || indexIn14 >= all14.length) return;
+      const discarded = all14[indexIn14];
+
+      // Spoiler-Free Quiz Mode reveal on first discard
+      if (quizLocked) {
+        let res = analysis;
+        if (!res) {
+          const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
+          res = await engine.analyzeDiscards({
+            hand14: all14,
+            dora_indicators: [dealt.dora_indicator.kind],
+            visible_outside: vis,
+            visible_akadora: visAka,
+            turn: game.turn,
+            rules: settings.rules,
+            options: {
+              evaluate_backtrack_at_root: true,
+              allow_tegawari: settings.deepTegawari,
+              max_ev_shanten: 3,
+              max_cache_states: 300_000,
+            },
+          });
+          setAnalysis(res);
+        }
+        const match = res.candidates.find(
+          (c) => c.discard.kind === discarded.kind && c.discard.is_red === discarded.is_red,
+        );
+        setQuizLocked(false);
+        setShowEvPanel(true);
+        setQuizFeedback(match ?? null);
+        playTileDiscardSound(settings.soundEnabled);
+        return;
+      }
+
+      const remaining13 = sortTiles(all14.filter((_, idx) => idx !== indexIn14));
+      const postShanten = await engine.computeShanten(remaining13);
+
+      // Cannot declare Riichi if post-discard hand is not Tenpai
+      const canRiichi = declareRiichi && !game.riichi && postShanten === 0 && game.turn < dealt.draws.length;
+      if (declareRiichi && !canRiichi && !game.riichi) {
+        onNotify('Cannot declare Riichi: hand is not Tenpai after this discard.');
+        return;
+      }
+
+      // Track EV loss if analysis was computed for this turn
+      let evLossDelta = 0;
+      if (analysis && analysis.turn === game.turn && !game.riichi) {
+        const cand = analysis.candidates.find(
+          (c) => c.discard.kind === discarded.kind && c.discard.is_red === discarded.is_red,
+        );
+        if (cand && cand.ev_computed) {
+          evLossDelta = cand.ev_loss;
+        }
+      }
+
+      setUndoStack((prev) => [...prev, game]);
+      setRedoStack([]);
+      setRiichiModal(null);
+
+      if (canRiichi) {
+        playRiichiSound(settings.soundEnabled);
+      } else {
+        playTileDiscardSound(settings.soundEnabled);
+      }
+
+      const nextDiscards: DiscardEntry[] = [
+        ...game.discards,
+        { tile: discarded, isRiichi: canRiichi, turn: game.turn },
+      ];
+      const nextShantenByTurn = [...game.shantenByTurn, postShanten];
+      const nextRiichi = game.riichi || canRiichi;
+      const nextRiichiTurn = canRiichi ? game.turn : game.riichiTurn;
+      const nextTenpaiTurn =
+        game.tenpaiTurn ?? (postShanten === 0 ? game.turn : null);
+
+      const nextTurn = game.turn + 1;
+      const maxDraws = dealt.draws.length;
+
+      // Exhaustive draw after final turn's discard
+      if (nextTurn > maxDraws) {
+        setCurrentShanten(postShanten);
+        setGame({
+          hand13: remaining13,
+          drawn: null,
+          turn: game.turn,
+          discards: nextDiscards,
+          riichi: nextRiichi,
+          riichiTurn: nextRiichiTurn,
+          tenpaiTurn: nextTenpaiTurn,
+          shantenByTurn: nextShantenByTurn,
+          totalEvLoss: game.totalEvLoss + evLossDelta,
+          finished: 'draw',
+          scoreResult: null,
+        });
+        return;
+      }
+
+      const nextDraw = dealt.draws[nextTurn - 1];
+      const nextAll14 = [...remaining13, nextDraw];
+      const nextSh = await engine.computeShanten(nextAll14);
+      setCurrentShanten(nextSh);
+
+      if (nextSh === -1) {
+        const isIppatsu =
+          nextRiichi && nextRiichiTurn !== null && nextTurn === nextRiichiTurn + 1;
+        const scoreResult = await engine.scoreHand({
+          hand14: nextAll14,
+          win_tile: nextDraw.kind,
+          dora_indicators: [dealt.dora_indicator.kind],
+          uradora_indicators: [dealt.uradora_indicator.kind],
+          is_riichi: nextRiichi,
+          is_double_riichi: nextRiichi && nextRiichiTurn === 1,
+          is_ippatsu: isIppatsu,
+          is_haitei: nextTurn === maxDraws,
+          is_tenhou: false,
+          rules: settings.rules,
+        });
+        playTsumoWinSound(settings.soundEnabled);
+        setGame({
+          hand13: remaining13,
+          drawn: nextDraw,
+          turn: nextTurn,
+          discards: nextDiscards,
+          riichi: nextRiichi,
+          riichiTurn: nextRiichiTurn,
+          tenpaiTurn: nextTenpaiTurn ?? nextTurn,
+          shantenByTurn: [...nextShantenByTurn, -1],
+          totalEvLoss: game.totalEvLoss + evLossDelta,
+          finished: 'win',
+          scoreResult,
+        });
+        return;
+      }
+
+      setCursorIdx(13);
+      setGame({
+        hand13: remaining13,
+        drawn: nextDraw,
+        turn: nextTurn,
+        discards: nextDiscards,
+        riichi: nextRiichi,
+        riichiTurn: nextRiichiTurn,
+        tenpaiTurn: nextTenpaiTurn,
+        shantenByTurn: nextShantenByTurn,
+        totalEvLoss: game.totalEvLoss + evLossDelta,
+        finished: 'playing',
+        scoreResult: null,
+      });
+    },
+    [
+      analysis,
+      buildVisibleStats,
+      dealt,
+      engine,
+      game,
+      onNotify,
+      quizLocked,
+      settings.deepTegawari,
+      settings.rules,
+      settings.soundEnabled,
+    ],
+  );
+
+  // Auto-tsumogiri loop after Riichi is declared
+  useEffect(() => {
+    clearAutoTimer();
+    if (!game || !dealt || game.finished !== 'playing' || !game.riichi || !game.drawn) return;
+    autoTimerRef.current = window.setTimeout(() => {
+      void performDiscard(13, false);
+    }, 170);
+    return clearAutoTimer;
+  }, [game, dealt, performDiscard]);
+
+  const handleUndo = useCallback(() => {
+    clearAutoTimer();
+    if (undoStack.length === 0 || !game) return;
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack((s) => s.slice(0, -1));
+    setRedoStack((s) => [...s, game]);
+    savedHandRef.current = false;
+    setGame(prev);
+  }, [game, undoStack]);
+
+  const handleRedo = useCallback(() => {
+    clearAutoTimer();
+    if (redoStack.length === 0 || !game) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((s) => s.slice(0, -1));
+    setUndoStack((s) => [...s, game]);
+    setGame(next);
+  }, [game, redoStack]);
+
+  const handleRiichiJudgment = useCallback(async () => {
+    if (!game || !dealt || !game.drawn) return;
+    const all14 = [...game.hand13, game.drawn];
+    // Evaluate the selected tile's post-discard 13-tile hand if tenpai, or best tenpai discard
+    let targetIdx = cursorIdx;
+    let candidate13 = sortTiles(all14.filter((_, idx) => idx !== targetIdx));
+    let sh = await engine.computeShanten(candidate13);
+    if (sh !== 0) {
+      // Find first tenpai discard (prefer top EV candidate)
+      const bestTenpai = analysis?.candidates.find((c) => c.shanten === 0);
+      if (bestTenpai) {
+        targetIdx = all14.findIndex(
+          (t) => t.kind === bestTenpai.discard.kind && t.is_red === bestTenpai.discard.is_red,
+        );
+        if (targetIdx >= 0) {
+          candidate13 = sortTiles(all14.filter((_, idx) => idx !== targetIdx));
+          sh = 0;
+        }
+      }
+    }
+    if (sh !== 0) {
+      onNotify('Select a discard that leaves your hand in Tenpai to compare Riichi vs. Dama.');
+      return;
+    }
+    const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
+    const res = await engine.evaluateRiichi({
+      hand13: candidate13,
+      dora_indicators: [dealt.dora_indicator.kind],
+      visible_outside: vis,
+      visible_akadora: visAka,
+      turn: game.turn,
+      rules: settings.rules,
+    });
+    setRiichiModal(res);
+  }, [analysis, buildVisibleStats, cursorIdx, dealt, engine, game, onNotify, settings.rules]);
+
+  // Keyboard shortcuts matching classic HMR + modern single-key discards
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+
+      if (e.key === 'F2') {
+        e.preventDefault();
+        void startNewHand();
+        return;
+      }
+      if (e.key === 'F5') {
+        e.preventDefault();
+        const mode: PracticeMode =
+          e.ctrlKey && e.shiftKey
+            ? 'kokushi'
+            : e.ctrlKey
+              ? 'chinitsu'
+              : e.shiftKey
+                ? 'honitsu'
+                : 'normal';
+        onUpdateSettings({ rules: { ...settings.rules, mode } });
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (!game || game.finished !== 'playing' || game.riichi) {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (game && game.finished !== 'playing') {
+            e.preventDefault();
+            void startNewHand();
+          }
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setCursorIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setCursorIdx((i) => Math.min(hand14.length - 1, i + 1));
+      } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
+        e.preventDefault();
+        void performDiscard(cursorIdx, false);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        void performDiscard(cursorIdx, true);
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        void performDiscard(hand14.length - 1, false);
+      } else if (e.key.toLowerCase() === 'z' && !e.ctrlKey && !e.metaKey && dealt) {
+        e.preventDefault();
+        void engine
+          .findIsolatedHonor(hand14, [dealt.dora_indicator.kind])
+          .then((honorTile) => {
+            if (!honorTile) {
+              onNotify('No isolated non-dora honor tile to auto-discard.');
+              return;
+            }
+            const idx = hand14.findIndex((t) => t.kind === honorTile.kind);
+            if (idx >= 0) void performDiscard(idx, false);
+          });
+      } else if (e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        setShowEvPanel((v) => !v);
+      } else {
+        // Number row quick discards: 1..9 -> 0..8, 0 -> 9, - -> 10, = -> 11, Backspace -> 12
+        const map: Record<string, number> = {
+          '1': 0, '2': 1, '3': 2, '4': 3, '5': 4, '6': 5, '7': 6, '8': 7, '9': 8,
+          '0': 9, '-': 10, '=': 11, Backspace: 12,
+        };
+        if (e.key in map && map[e.key] < hand14.length) {
+          e.preventDefault();
+          void performDiscard(map[e.key], e.shiftKey);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    cursorIdx,
+    dealt,
+    engine,
+    game,
+    hand14,
+    handleRedo,
+    handleUndo,
+    onNotify,
+    onUpdateSettings,
+    performDiscard,
+    settings.rules,
+    startNewHand,
+  ]);
+
+  // Build quick lookup map from tileKey -> DiscardAnalysis for Assist Badges
+  const assistByTile = useMemo(() => {
+    const map = new Map<string, DiscardAnalysis>();
+    if (!analysis || !settings.assistEnabled || quizLocked) return map;
+    if (analysis.current_shanten > settings.assistShantenThreshold) return map;
+    for (const c of analysis.candidates) {
+      if (c.ev_computed) {
+        map.set(tileKey(c.discard), c);
+      }
+    }
+    return map;
+  }, [analysis, quizLocked, settings.assistEnabled, settings.assistShantenThreshold]);
+
+  const handleCopyMpsz = async () => {
+    if (hand14.length === 0) return;
+    const str = await engine.formatMpsz(hand14);
+    await navigator.clipboard.writeText(str);
+    onNotify(`${t('common:copied_toast')} (${str})`);
+  };
+
+  const handleShareQuiz = async () => {
+    if (!dealt || !game || hand14.length === 0) return;
+    const handMpsz = await engine.formatMpsz(hand14);
+    const doraMpsz = kindToMpsz(dealt.dora_indicator.kind, dealt.dora_indicator.is_red);
+    const url = encodeQuizUrl({
+      handMpsz,
+      doraMpsz,
+      turn: game.turn,
+      preset: settings.rules.preset,
+      quiz: true,
+    });
+    await navigator.clipboard.writeText(url);
+    onNotify('Copied spoiler-free Quiz link to clipboard!');
+  };
+
+  const canCheckRiichi =
+    game?.finished === 'playing' &&
+    !game.riichi &&
+    (currentShanten <= 0 || analysis?.candidates.some((c) => c.shanten === 0));
+
+  return (
+    <div
+      className="grid grid-cols-1 gap-4 xl:grid-cols-12"
+      onMouseDown={(e) => {
+        // Middle-click anywhere on play surface advances to next hand (HMR parity)
+        if (e.button === 1) {
+          e.preventDefault();
+          void startNewHand();
+        }
+      }}
+    >
+      {/* Left / Primary Solo Table */}
+      <div className="space-y-4 xl:col-span-7">
+        {/* Top Toolbar: Mode Pills + Controls */}
+        <div className="futari-panel flex flex-wrap items-center justify-between gap-2 p-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(['normal', 'chinitsu', 'honitsu', 'kokushi'] as PracticeMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onUpdateSettings({ rules: { ...settings.rules, mode } })}
+                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                  settings.rules.mode === mode
+                    ? 'bg-emerald-500 text-slate-950 shadow'
+                    : 'bg-white/5 hover:bg-white/15'
+                }`}
+              >
+                {t(`mahjong:mode_${mode}`)}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              title="Undo (Ctrl+Z)"
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs disabled:opacity-40"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {t('common:btn_undo')}
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              title="Redo (Ctrl+Shift+Z)"
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs disabled:opacity-40"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyMpsz()}
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              {t('common:btn_copy_mpsz')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleShareQuiz()}
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              {t('common:btn_share_quiz')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void startNewHand()}
+              className="futari-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs"
+            >
+              <SkipForward className="h-3.5 w-3.5" />
+              {t('common:btn_new_hand')} (F2)
+            </button>
+          </div>
+        </div>
+
+        {/* Spoiler-Free Quiz Banner */}
+        {quizLocked && (
+          <div className="flex items-center justify-between rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2.5 text-sm font-medium text-amber-200">
+            <span>{t('mahjong:editor_quiz_banner')}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setQuizLocked(false);
+                setShowEvPanel(true);
+              }}
+              className="rounded bg-amber-400 px-2.5 py-1 text-xs font-bold text-slate-950"
+            >
+              Reveal Answer
+            </button>
+          </div>
+        )}
+
+        {quizFeedback && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-2.5 text-sm">
+            <div>
+              <span className="font-bold">Your pick: </span>
+              <span className="font-mono font-bold">
+                {kindToMpsz(quizFeedback.discard.kind, quizFeedback.discard.is_red)}
+              </span>{' '}
+              — Grade <span className="font-bold">{GRADE_SYMBOLS[quizFeedback.grade]}</span>{' '}
+              (EV {Math.round(quizFeedback.expected_score)} pts, Loss{' '}
+              <span className="tabular-nums font-semibold">-{Math.round(quizFeedback.ev_loss)}</span>)
+            </div>
+            <button
+              type="button"
+              onClick={() => setQuizFeedback(null)}
+              className="text-xs underline opacity-80 hover:opacity-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Felt Table Surface */}
+        <div className="futari-table relative rounded-2xl border border-white/15 p-4 sm:p-5 shadow-2xl">
+          {/* Status Header: Turn, Shanten, Dora / Uradora */}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="rounded-full bg-black/35 px-3 py-1 text-xs font-bold tracking-wide tabular-nums">
+                {t('mahjong:turn_counter', {
+                  turn: game?.turn ?? 1,
+                  max: dealt?.draws.length ?? settings.rules.max_turns,
+                })}
+              </span>
+              <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-3 py-1 text-xs font-semibold text-emerald-200">
+                {currentShanten === -1
+                  ? t('mahjong:status_agari')
+                  : currentShanten === 0
+                    ? t('mahjong:status_tenpai')
+                    : t('mahjong:status_shanten', { count: currentShanten })}
+              </span>
+              {game?.riichi && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 border border-rose-400/40 px-3 py-1 text-xs font-bold text-rose-200">
+                  <Flame className="h-3.5 w-3.5" />
+                  {t('mahjong:status_riichi_locked')}
+                </span>
+              )}
+              <span className="rounded bg-black/25 px-2 py-0.5 text-[11px] opacity-80">
+                {t(`mahjong:preset_${settings.rules.preset}`)} ·{' '}
+                {t(`mahjong:wind_${settings.rules.round_wind}`)} /{' '}
+                {t(`mahjong:wind_${settings.rules.seat_wind}`)}
+              </span>
+            </div>
+
+            {/* Dora + Uradora Indicators */}
+            <div className="flex items-center gap-3 rounded-xl bg-black/30 px-3 py-1.5" dir="ltr">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-medium opacity-75">
+                  <Term id="dora" showTooltip={settings.glossaryTooltips} />:
+                </span>
+                {dealt && (
+                  <TileView
+                    tile={dealt.dora_indicator}
+                    size="sm"
+                    theme={settings.theme}
+                    indicesMode={settings.tileIndices}
+                    colorblindMarkers={settings.colorblindMarkers}
+                  />
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-medium opacity-75">
+                  <Term id="uradora" showTooltip={settings.glossaryTooltips} />:
+                </span>
+                {dealt && (
+                  <TileView
+                    tile={dealt.uradora_indicator}
+                    faceDown={!(game?.finished === 'win' && game.riichi && settings.rules.uradora)}
+                    size="sm"
+                    theme={settings.theme}
+                    indicesMode={settings.tileIndices}
+                    colorblindMarkers={settings.colorblindMarkers}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 6-Tile-Per-Row Discard River */}
+          <div className="mb-6 min-h-[136px] rounded-xl bg-black/20 p-3" dir="ltr">
+            <div className="mb-1.5 flex items-center justify-between text-[11px] opacity-60">
+              <span>Discards (River)</span>
+              <span>Left-click / ↓: Discard · Right-click / ↑: Riichi · Z: Auto-Honor</span>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {[0, 6, 12].map((rowStart) => {
+                const slice = game?.discards.slice(rowStart, rowStart + 6) ?? [];
+                if (slice.length === 0 && rowStart > 0) return null;
+                return (
+                  <div key={rowStart} className="flex flex-wrap items-center gap-1">
+                    {slice.map((entry, idx) => (
+                      <TileView
+                        key={`${rowStart}-${idx}-${entry.tile.kind}`}
+                        tile={entry.tile}
+                        size="sm"
+                        theme={settings.theme}
+                        indicesMode={settings.tileIndices}
+                        colorblindMarkers={settings.colorblindMarkers}
+                        rotated={entry.isRiichi}
+                      />
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Hand Completion Overlay (Win or Draw) */}
+          {game && game.finished !== 'playing' && (
+            <div className="mb-5 rounded-xl border border-amber-400/40 bg-slate-950/85 p-4 text-slate-100 shadow-lg backdrop-blur">
+              {game.finished === 'win' && game.scoreResult ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-lg font-extrabold text-amber-300">
+                      <Trophy className="h-5 w-5" />
+                      <span>{t('mahjong:status_agari')}</span>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-2xl font-black text-emerald-300 tabular-nums">
+                        {game.scoreResult.points.toLocaleString()} pts
+                      </div>
+                      <div className="text-xs text-slate-300 tabular-nums">
+                        {game.scoreResult.han} Han {game.scoreResult.fu} Fu ·{' '}
+                        {game.scoreResult.tier.replace('_', ' ').toUpperCase()}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {game.scoreResult.yaku.map((y, idx) => (
+                      <span
+                        key={idx}
+                        className="rounded-md bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-xs font-medium text-emerald-200"
+                      >
+                        {t(`yaku:${y.yaku}`, { defaultValue: y.yaku })} ({y.han})
+                      </span>
+                    ))}
+                    {game.scoreResult.dora > 0 && (
+                      <span className="rounded-md bg-amber-500/20 border border-amber-400/30 px-2 py-0.5 text-xs font-medium text-amber-200">
+                        {t('yaku:dora')} ({game.scoreResult.dora})
+                      </span>
+                    )}
+                    {game.scoreResult.akadora > 0 && (
+                      <span className="rounded-md bg-rose-500/20 border border-rose-400/30 px-2 py-0.5 text-xs font-medium text-rose-200">
+                        {t('yaku:akadora')} ({game.scoreResult.akadora})
+                      </span>
+                    )}
+                    {game.scoreResult.uradora > 0 && (
+                      <span className="rounded-md bg-purple-500/20 border border-purple-400/30 px-2 py-0.5 text-xs font-medium text-purple-200">
+                        {t('yaku:uradora')} ({game.scoreResult.uradora})
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between">
+                  <span className="text-base font-bold text-slate-200">
+                    {currentShanten === 0
+                      ? t('mahjong:status_ryuukyoku_tenpai')
+                      : t('mahjong:status_ryuukyoku_noten')}
+                  </span>
+                  <span className="text-xs text-slate-400 tabular-nums">
+                    Total EV Loss: -{Math.round(game.totalEvLoss)} pts
+                  </span>
+                </div>
+              )}
+
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void startNewHand()}
+                  className="futari-btn-primary px-4 py-1.5 text-sm"
+                >
+                  {t('common:btn_new_hand')} (Enter / F2)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Player 13 + 1 Hand Rack */}
+          <div className="pb-4 pt-3" dir="ltr">
+            <div className="flex flex-wrap items-end justify-center gap-0.5 sm:gap-1">
+              {hand14.map((tile, idx) => {
+                const assistInfo = assistByTile.get(tileKey(tile));
+                return (
+                  <TileView
+                    key={`${idx}-${tile.kind}-${tile.is_red}`}
+                    tile={tile}
+                    size="lg"
+                    theme={settings.theme}
+                    indicesMode={settings.tileIndices}
+                    colorblindMarkers={settings.colorblindMarkers}
+                    selected={game?.finished === 'playing' && !game.riichi && cursorIdx === idx}
+                    isDrawnGap={idx === 13}
+                    interactive={game?.finished === 'playing' && !game.riichi}
+                    assistGrade={assistInfo?.grade}
+                    assistEvLoss={assistInfo?.ev_loss}
+                    assistBadgeStyle={settings.assistBadgeStyle}
+                    shortcutLabel={SHORTCUT_KEYS[idx]}
+                    onClick={() => {
+                      setCursorIdx(idx);
+                      void performDiscard(idx, false);
+                    }}
+                    onContextMenu={() => {
+                      setCursorIdx(idx);
+                      void performDiscard(idx, true);
+                    }}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Action Bar below Hand */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEvPanel(true);
+                  void runAnalysis(true);
+                }}
+                disabled={game?.finished !== 'playing' || quizLocked}
+                className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-40"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {t('mahjong:btn_what_to_discard')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRiichiJudgment()}
+                disabled={!canCheckRiichi || quizLocked}
+                className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-40"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+                {t('mahjong:btn_riichi_check')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void performDiscard(cursorIdx, true)}
+                disabled={!canCheckRiichi || quizLocked}
+                className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white shadow hover:bg-rose-500 disabled:opacity-35"
+              >
+                {t('mahjong:btn_declare_riichi')} (↑)
+              </button>
+            </div>
+
+            {/* Assist Controls */}
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={settings.assistEnabled}
+                  onChange={(e) => onUpdateSettings({ assistEnabled: e.target.checked })}
+                  className="rounded accent-emerald-500"
+                />
+                <span>{t('mahjong:assist_toggle')}</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5">
+                <span className="opacity-75">≤</span>
+                <select
+                  value={settings.assistShantenThreshold}
+                  onChange={(e) =>
+                    onUpdateSettings({ assistShantenThreshold: Number(e.target.value) })
+                  }
+                  className="futari-select text-xs"
+                  aria-label={t('mahjong:assist_threshold')}
+                >
+                  <option value={0}>0-shanten</option>
+                  <option value={1}>1-shanten</option>
+                  <option value={2}>2-shanten</option>
+                  <option value={3}>3-shanten</option>
+                </select>
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={settings.deepTegawari}
+                  onChange={(e) => onUpdateSettings({ deepTegawari: e.target.checked })}
+                  className="rounded accent-emerald-500"
+                />
+                <span>{t('mahjong:tegawari_toggle')}</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Right Column: Live Exact Analytical EV Table ("What to Discard?") */}
+      <div className="futari-panel flex flex-col p-4 xl:col-span-5">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold tracking-wide">
+              {t('mahjong:btn_what_to_discard')} —{' '}
+              <Term id="ev" showTooltip={settings.glossaryTooltips} />
+            </h2>
+            <p className="text-[11px] opacity-70">
+              {analyzing
+                ? t('mahjong:engine_computing')
+                : analysis
+                  ? `${analysis.states_visited.toLocaleString()} DP states · ${
+                      analysis.candidates.some((c) => c.ev_computed)
+                        ? `Best EV: ${Math.round(analysis.best_ev).toLocaleString()} pts`
+                        : 'Ukeire mode (click "What to Discard?" for deep EV)'
+                    }`
+                  : 'Click "What to Discard?" or enable Assist Mode'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowEvPanel((v) => !v)}
+            className="futari-btn-secondary px-2 py-1 text-xs"
+          >
+            {showEvPanel ? 'Hide (H)' : 'Show (H)'}
+          </button>
+        </div>
+
+        {quizLocked ? (
+          <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-sm opacity-75">
+            {t('mahjong:editor_quiz_banner')}
+          </div>
+        ) : !showEvPanel ? (
+          <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-sm opacity-60">
+            EV table hidden. Press <kbd className="mx-1 rounded bg-white/10 px-1.5 py-0.5">H</kbd> to
+            reveal.
+          </div>
+        ) : (
+          <div className="overflow-x-auto" dir="ltr">
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead>
+                <tr className="border-b border-white/10 text-[11px] opacity-70">
+                  <th className="py-1.5 pe-2">{t('mahjong:col_discard')}</th>
+                  <th className="py-1.5 pe-2">{t('mahjong:col_grade')}</th>
+                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_ev')}</th>
+                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
+                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_tenpai_prob')}</th>
+                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_avg_score')}</th>
+                  <th className="py-1.5">
+                    <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {analysis?.candidates.map((cand, idx) => (
+                  <tr
+                    key={`${tileKey(cand.discard)}-${idx}`}
+                    onClick={() => {
+                      const tileIdx = hand14.findIndex(
+                        (t) =>
+                          t.kind === cand.discard.kind && t.is_red === cand.discard.is_red,
+                      );
+                      if (tileIdx >= 0 && game?.finished === 'playing' && !game.riichi) {
+                        void performDiscard(tileIdx, false);
+                      }
+                    }}
+                    className={`cursor-pointer transition hover:bg-white/10 ${
+                      idx === 0 && cand.ev_computed ? 'bg-emerald-500/10' : ''
+                    }`}
+                  >
+                    <td className="py-1.5 pe-2">
+                      <TileView
+                        tile={cand.discard}
+                        size="xs"
+                        theme={settings.theme}
+                        indicesMode={settings.tileIndices}
+                        colorblindMarkers={settings.colorblindMarkers}
+                      />
+                    </td>
+                    <td className="py-1.5 pe-2 font-bold">
+                      {cand.ev_computed ? GRADE_SYMBOLS[cand.grade] : `S${cand.shanten}`}
+                    </td>
+                    <td className="py-1.5 pe-2 text-right font-semibold">
+                      {cand.ev_computed ? (
+                        <div>
+                          <div>{Math.round(cand.expected_score).toLocaleString()}</div>
+                          {cand.ev_loss >= 1 && (
+                            <div className="text-[10px] text-rose-300">
+                              -{Math.round(cand.ev_loss)}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="opacity-45">—</span>
+                      )}
+                    </td>
+                    <td className="py-1.5 pe-2 text-right">
+                      {cand.ev_computed ? `${(cand.win_prob * 100).toFixed(1)}%` : '—'}
+                    </td>
+                    <td className="py-1.5 pe-2 text-right">
+                      {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                    </td>
+                    <td className="py-1.5 pe-2 text-right">
+                      {cand.ev_computed && cand.avg_win_score > 0
+                        ? Math.round(cand.avg_win_score).toLocaleString()
+                        : '—'}
+                    </td>
+                    <td className="py-1.5">
+                      <div className="flex flex-wrap items-center gap-0.5">
+                        <span className="me-1 font-bold text-emerald-300">
+                          {cand.ukeire_count}
+                        </span>
+                        {cand.ukeire_tiles.slice(0, 6).map((ukKind) => (
+                          <TileView
+                            key={ukKind}
+                            tile={{ kind: ukKind, is_red: false }}
+                            size="xs"
+                            theme={settings.theme}
+                          />
+                        ))}
+                        {cand.ukeire_tiles.length > 6 && (
+                          <span className="text-[10px] opacity-60">
+                            +{cand.ukeire_tiles.length - 6}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Riichi vs Dama Judgment Modal */}
+      {riichiModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={() => setRiichiModal(null)}
+        >
+          <div
+            className="futari-panel w-full max-w-lg p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-base font-bold">{t('mahjong:riichi_modal_title')}</h3>
+              <button
+                type="button"
+                onClick={() => setRiichiModal(null)}
+                className="futari-btn-secondary px-2 py-1 text-xs"
+              >
+                {t('common:btn_close')}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 tabular-nums">
+              <div
+                className={`rounded-xl border p-3.5 ${
+                  riichiModal.recommend_riichi
+                    ? 'border-emerald-400 bg-emerald-500/15'
+                    : 'border-white/10 bg-white/5'
+                }`}
+              >
+                <div className="text-xs font-bold uppercase opacity-75">
+                  {t('mahjong:riichi_option_riichi')}
+                </div>
+                <div className="mt-1 text-2xl font-black text-emerald-300">
+                  {Math.round(riichiModal.riichi_ev).toLocaleString()} pts
+                </div>
+                <div className="mt-2 space-y-1 text-xs opacity-85">
+                  <div>Win %: {(riichiModal.riichi_win_prob * 100).toFixed(2)}%</div>
+                  <div>Avg Win: {Math.round(riichiModal.riichi_avg_win_score).toLocaleString()}</div>
+                </div>
+              </div>
+
+              <div
+                className={`rounded-xl border p-3.5 ${
+                  !riichiModal.recommend_riichi
+                    ? 'border-emerald-400 bg-emerald-500/15'
+                    : 'border-white/10 bg-white/5'
+                }`}
+              >
+                <div className="text-xs font-bold uppercase opacity-75">
+                  {t('mahjong:riichi_option_dama')}
+                </div>
+                <div className="mt-1 text-2xl font-black text-sky-300">
+                  {Math.round(riichiModal.dama_ev).toLocaleString()} pts
+                </div>
+                <div className="mt-2 space-y-1 text-xs opacity-85">
+                  <div>Win %: {(riichiModal.dama_win_prob * 100).toFixed(2)}%</div>
+                  <div>Avg Win: {Math.round(riichiModal.dama_avg_win_score).toLocaleString()}</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-lg bg-white/10 px-3 py-2 text-center text-sm font-bold text-amber-200">
+              {riichiModal.recommend_riichi
+                ? t('mahjong:riichi_recommend_riichi', {
+                    diff: Math.round(Math.abs(riichiModal.ev_diff)),
+                  })
+                : t('mahjong:riichi_recommend_dama', {
+                    diff: Math.round(Math.abs(riichiModal.ev_diff)),
+                  })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

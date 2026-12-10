@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://futari.app/schemas/language-pack.v1.schema.json",
+  "title": "Futari Language Pack",
+  "description": "Schema for Futari community and runtime-loadable language packs",
+  "type": "object",
+  "required": ["manifest", "namespaces"],
+  "properties": {
+    "manifest": {
+      "type": "object",
+      "required": ["id", "bcp47", "nativeName", "englishName", "dir", "schemaVersion"],
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "bcp47": { "type": "string", "pattern": "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$" },
+        "nativeName": { "type": "string", "minLength": 1 },
+        "englishName": { "type": "string", "minLength": 1 },
+        "dir": { "type": "string", "enum": ["ltr", "rtl"] },
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "authors": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "version": { "type": "string" }
+      }
+    },
+    "namespaces": {
+      "type": "object",
+      "properties": {
+        "common": { "type": "object", "additionalProperties": { "type": "string" } },
+        "mahjong": { "type": "object", "additionalProperties": { "type": "string" } },
+        "yaku": { "type": "object", "additionalProperties": { "type": "string" } },
+        "glossary": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["definition"],
+            "properties": {
+              "romaji": { "type": "string" },
+              "english": { "type": "string" },
+              "kanji": { "type": "string" },
+              "definition": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "terms": {
+      "type": "object",
+      "properties": {
+        "romaji": { "type": "object", "additionalProperties": { "type": "string" } },
+        "translated": { "type": "object", "additionalProperties": { "type": "string" } },
+        "jp_kanji": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    }
+  }
+}

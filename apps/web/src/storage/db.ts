@@ -1,0 +1,216 @@
+import Dexie, { type Table } from 'dexie';
+import type {
+  AssistBadgeStyle,
+  HandRecord,
+  Rules,
+  TerminologyPreset,
+  ThemeId,
+  TileIndicesMode,
+} from '../engine/types';
+import { RULES_PRESETS } from '../engine/types';
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
+export interface StoredLanguagePack {
+  id: string;
+  manifest: {
+    id: string;
+    bcp47: string;
+    nativeName: string;
+    englishName: string;
+    dir: 'ltr' | 'rtl';
+    schemaVersion: number;
+    authors?: string[];
+    version?: string;
+  };
+  rawJson: string;
+  importedAt: number;
+}
+
+export interface StoredComBenchmark {
+  key: string; // `${preset}:${mode}`
+  preset: string;
+  mode: string;
+  updatedAt: number;
+  records: HandRecord[];
+}
+
+export interface AppSettings {
+  id: 'singleton';
+  activeProfileId: string;
+  rules: Rules;
+  theme: ThemeId;
+  tileIndices: TileIndicesMode;
+  colorblindMarkers: boolean;
+  soundEnabled: boolean;
+  language: string;
+  terminology: TerminologyPreset;
+  glossaryTooltips: boolean;
+  translatorMode: boolean;
+  assistEnabled: boolean;
+  assistShantenThreshold: number;
+  assistBadgeStyle: AssistBadgeStyle;
+  deepTegawari: boolean;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  id: 'singleton',
+  activeProfileId: 'default',
+  rules: RULES_PRESETS.mahjong_soul,
+  theme: 'felt',
+  tileIndices: 'manzu_honors',
+  colorblindMarkers: false,
+  soundEnabled: true,
+  language: 'en',
+  terminology: 'romaji',
+  glossaryTooltips: true,
+  translatorMode: false,
+  assistEnabled: true,
+  assistShantenThreshold: 2,
+  assistBadgeStyle: 'classic',
+  deepTegawari: false,
+};
+
+class FutariDB extends Dexie {
+  profiles!: Table<UserProfile, string>;
+  hands!: Table<HandRecord, number>;
+  comBenchmarks!: Table<StoredComBenchmark, string>;
+  languagePacks!: Table<StoredLanguagePack, string>;
+  settings!: Table<AppSettings, string>;
+
+  constructor() {
+    super('FutariMahjongDB');
+    this.version(1).stores({
+      profiles: 'id, name',
+      hands: '++id, profile_id, mode, timestamp_ms, total_ev_loss',
+      comBenchmarks: 'key, preset, mode',
+      languagePacks: 'id',
+      settings: 'id',
+    });
+  }
+}
+
+export const db = new FutariDB();
+
+export async function loadOrCreateSettings(): Promise<AppSettings> {
+  const existing = await db.settings.get('singleton');
+  if (existing) {
+    return { ...DEFAULT_SETTINGS, ...existing, rules: { ...DEFAULT_SETTINGS.rules, ...existing.rules } };
+  }
+  await db.profiles.put({
+    id: 'default',
+    name: 'Default Player',
+    createdAt: Date.now(),
+  });
+  await db.settings.put(DEFAULT_SETTINGS);
+  return DEFAULT_SETTINGS;
+}
+
+export async function saveSettings(next: AppSettings): Promise<void> {
+  await db.settings.put(next);
+}
+
+export async function listProfiles(): Promise<UserProfile[]> {
+  const rows = await db.profiles.toArray();
+  if (rows.length === 0) {
+    const def = { id: 'default', name: 'Default Player', createdAt: Date.now() };
+    await db.profiles.put(def);
+    return [def];
+  }
+  return rows;
+}
+
+export async function saveHandRecord(record: HandRecord): Promise<number> {
+  const copy = { ...record };
+  delete copy.id;
+  return db.hands.add(copy);
+}
+
+export async function loadProfileHands(profileId: string): Promise<HandRecord[]> {
+  return db.hands.where('profile_id').equals(profileId).sortBy('timestamp_ms');
+}
+
+export async function clearProfileHands(profileId: string): Promise<void> {
+  await db.hands.where('profile_id').equals(profileId).delete();
+}
+
+export async function saveComBenchmark(
+  preset: string,
+  mode: string,
+  records: HandRecord[],
+): Promise<void> {
+  const key = `${preset}:${mode}`;
+  await db.comBenchmarks.put({
+    key,
+    preset,
+    mode,
+    updatedAt: Date.now(),
+    records,
+  });
+}
+
+export async function loadComBenchmark(
+  preset: string,
+  mode: string,
+): Promise<StoredComBenchmark | undefined> {
+  return db.comBenchmarks.get(`${preset}:${mode}`);
+}
+
+export function exportHandsToCsv(records: HandRecord[]): string {
+  const header = [
+    'id',
+    'timestamp',
+    'profile',
+    'mode',
+    'preset',
+    'start_shanten',
+    'end_shanten',
+    'won',
+    'tenpai',
+    'riichi',
+    'riichi_turn',
+    'tenpai_turn',
+    'win_turn',
+    'score',
+    'han',
+    'fu',
+    'yaku',
+    'dora',
+    'akadora',
+    'uradora',
+    'total_ev_loss',
+    'initial_mpsz',
+  ].join(',');
+
+  const lines = records.map((r) =>
+    [
+      r.id ?? '',
+      new Date(r.timestamp_ms).toISOString(),
+      JSON.stringify(r.profile_id),
+      r.mode,
+      r.preset_name,
+      r.starting_shanten,
+      r.ending_shanten,
+      r.won,
+      r.tenpai,
+      r.riichi,
+      r.riichi_turn ?? '',
+      r.tenpai_turn ?? '',
+      r.win_turn ?? '',
+      r.score,
+      r.han,
+      r.fu,
+      JSON.stringify(r.yaku.join(';')),
+      r.dora,
+      r.akadora,
+      r.uradora,
+      r.total_ev_loss.toFixed(1),
+      JSON.stringify(r.initial_mpsz),
+    ].join(','),
+  );
+  return [header, ...lines].join('\n');
+}

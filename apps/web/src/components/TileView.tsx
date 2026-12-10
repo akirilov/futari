@@ -1,0 +1,184 @@
+import React from 'react';
+import {
+  GRADE_SYMBOLS,
+  tileAccessibleName,
+  tileShortIndex,
+  tileSvgFilename,
+  type AssistBadgeStyle,
+  type AssistGrade,
+  type ThemeId,
+  type Tile,
+  type TileIndicesMode,
+} from '../engine/types';
+
+export interface TileViewProps {
+  tile?: Tile;
+  faceDown?: boolean;
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  theme?: ThemeId;
+  indicesMode?: TileIndicesMode;
+  colorblindMarkers?: boolean;
+  selected?: boolean;
+  isDrawnGap?: boolean;
+  rotated?: boolean;
+  interactive?: boolean;
+  assistGrade?: AssistGrade;
+  assistEvLoss?: number;
+  assistBadgeStyle?: AssistBadgeStyle;
+  onClick?: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
+  shortcutLabel?: string;
+}
+
+const SIZE_CLASSES: Record<NonNullable<TileViewProps['size']>, string> = {
+  xs: 'w-7 h-9',
+  sm: 'w-9 h-12',
+  md: 'w-11 h-15 sm:w-12 sm:h-16',
+  lg: 'w-12 h-16 sm:w-14 sm:h-20',
+};
+
+const GRADE_COLORS: Record<AssistGrade, string> = {
+  optimal: 'bg-emerald-500 text-slate-950 border-emerald-300',
+  excellent: 'bg-teal-500 text-slate-950 border-teal-300',
+  good: 'bg-sky-500 text-slate-950 border-sky-300',
+  fair: 'bg-amber-400 text-slate-950 border-amber-200',
+  poor: 'bg-orange-500 text-white border-orange-300',
+  blunder: 'bg-rose-600 text-white border-rose-300',
+};
+
+export const TileView: React.FC<TileViewProps> = ({
+  tile,
+  faceDown = false,
+  size = 'md',
+  theme = 'felt',
+  indicesMode = 'off',
+  colorblindMarkers = false,
+  selected = false,
+  isDrawnGap = false,
+  rotated = false,
+  interactive = false,
+  assistGrade,
+  assistEvLoss,
+  assistBadgeStyle = 'classic',
+  onClick,
+  onContextMenu,
+  shortcutLabel,
+}) => {
+  const variant = theme === 'dark' ? 'black' : 'regular';
+  const file = faceDown || !tile ? 'Back.svg' : tileSvgFilename(tile);
+  const frontFile = 'Front.svg';
+
+  const showIndex =
+    !faceDown &&
+    tile &&
+    (indicesMode === 'all' ||
+      (indicesMode === 'manzu_honors' && (tile.kind < 9 || tile.kind >= 27)));
+
+  const badgeText =
+    assistGrade != null
+      ? assistBadgeStyle === 'classic'
+        ? GRADE_SYMBOLS[assistGrade]
+        : assistEvLoss !== undefined && assistEvLoss < 1
+          ? '★'
+          : `-${Math.round(assistEvLoss ?? 0)}`
+      : null;
+
+  const tileBody = (
+    <div
+      dir="ltr"
+      className={[
+        'relative inline-flex select-none items-center justify-center rounded-md transition-transform duration-100',
+        SIZE_CLASSES[size],
+        rotated ? 'rotate-90 mx-2' : '',
+        selected ? '-translate-y-2.5 ring-2 ring-amber-400 shadow-lg shadow-amber-500/30' : '',
+        interactive ? 'hover:-translate-y-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300' : '',
+        colorblindMarkers && tile?.is_red ? 'ring-2 ring-fuchsia-400' : '',
+      ].join(' ')}
+    >
+      {/* Tile Base */}
+      {!faceDown && tile && (
+        <img
+          src={`/tiles/${variant}/${frontFile}`}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className="pointer-events-none absolute inset-0 h-full w-full object-contain drop-shadow"
+        />
+      )}
+      <img
+        src={`/tiles/${variant}/${file}`}
+        alt={faceDown || !tile ? 'Tile back' : tileAccessibleName(tile)}
+        draggable={false}
+        className="pointer-events-none relative h-[88%] w-[88%] object-contain"
+      />
+
+      {/* Optional Beginner Corner Index */}
+      {showIndex && tile && (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-0.5 left-0.5 rounded px-0.5 text-[9px] font-bold leading-none ${
+            theme === 'dark'
+              ? 'bg-slate-900/90 text-amber-200'
+              : 'bg-white/90 text-slate-800 shadow-xs'
+          }`}
+        >
+          {tileShortIndex(tile.kind)}
+        </span>
+      )}
+
+      {/* Colorblind Red-Five Geometric Marker */}
+      {colorblindMarkers && !faceDown && tile?.is_red && (
+        <span
+          aria-hidden="true"
+          title="Red Five (Akadora)"
+          className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-3 w-3 items-center justify-center rounded-full bg-fuchsia-600 text-[8px] font-black text-white shadow"
+        >
+          ◆
+        </span>
+      )}
+
+      {/* Assist EV Badge */}
+      {badgeText && assistGrade && (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[10px] font-extrabold leading-none shadow-md tabular-nums ${GRADE_COLORS[assistGrade]}`}
+        >
+          {badgeText}
+        </span>
+      )}
+
+      {/* Keyboard shortcut hint */}
+      {shortcutLabel && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-4 left-1/2 hidden -translate-x-1/2 text-[9px] font-mono text-current/45 sm:block"
+        >
+          {shortcutLabel}
+        </span>
+      )}
+    </div>
+  );
+
+  const wrapperClass = isDrawnGap ? 'ms-3 sm:ms-4 inline-flex' : 'inline-flex';
+
+  if (interactive) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        onContextMenu={(e) => {
+          if (onContextMenu) {
+            e.preventDefault();
+            onContextMenu(e);
+          }
+        }}
+        aria-label={faceDown || !tile ? 'Tile back' : tileAccessibleName(tile)}
+        className={`${wrapperClass} bg-transparent p-0 border-0`}
+      >
+        {tileBody}
+      </button>
+    );
+  }
+
+  return <span className={wrapperClass}>{tileBody}</span>;
+};

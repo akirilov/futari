@@ -1,0 +1,706 @@
+use crate::ev::{analyze_discards, EvOptions};
+use crate::rules::{PracticeMode, Rules};
+use crate::scoring::{count_dora, score_hand, ScoreResult, WinContext, Yaku};
+use crate::shanten::shanten;
+use crate::tile::{
+    indicator_to_dora, is_honor, kind_akadora_bit, HandCounts, Tile, AKA_MAN, AKA_PIN, AKA_SOU,
+    NUM_TILES, TILE_5M, TILE_5P, TILE_5S,
+};
+use rand::rngs::SmallRng;
+use rand::seq::SliceRandom;
+use rand::SeedableRng;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Full wall + starting hand dealt for a solo session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DealtHand {
+    pub hand13: Vec<Tile>,
+    pub draws: Vec<Tile>,
+    pub dora_indicator: Tile,
+    pub uradora_indicator: Tile,
+    pub seed: u64,
+}
+
+/// Generates a shuffled wall for the active `PracticeMode` and `Rules`, returning a `DealtHand`.
+pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
+    let mut rng = SmallRng::seed_from_u64(seed);
+    let mut wall = Vec::with_capacity(rules.mode.wall_tile_count());
+
+    for k in 0..NUM_TILES {
+        if !rules.mode.allows_kind(k) {
+            continue;
+        }
+        let has_red = rules.akadora
+            && rules.mode.allows_akadora(k)
+            && matches!(k, TILE_5M | TILE_5P | TILE_5S);
+        if has_red {
+            wall.push(Tile::new(k as u8, true));
+            for _ in 0..3 {
+                wall.push(Tile::normal(k as u8));
+            }
+        } else {
+            for _ in 0..4 {
+                wall.push(Tile::normal(k as u8));
+            }
+        }
+    }
+
+    wall.shuffle(&mut rng);
+
+    let dora_indicator = wall.pop().unwrap();
+    let uradora_indicator = wall.pop().unwrap();
+    let mut hand13: Vec<Tile> = wall.drain(0..13).collect();
+    hand13.sort_by_key(|t| (t.kind, !t.is_red));
+
+    let max_draws = rules.effective_max_turns() as usize;
+    let draws: Vec<Tile> = wall.into_iter().take(max_draws).collect();
+
+    DealtHand {
+        hand13,
+        draws,
+        dora_indicator,
+        uradora_indicator,
+        seed,
+    }
+}
+
+/// Classic HMR `Z` hotkey helper: finds the first isolated honor tile in a 14-tile hand
+/// that is NOT a dora tile (neither dora indicator's dora nor paired/tripled).
+pub fn find_isolated_non_dora_honor(hand14: &HandCounts, dora_indicators: &[u8]) -> Option<Tile> {
+    let mut is_dora = [false; NUM_TILES];
+    for &ind in dora_indicators {
+        is_dora[indicator_to_dora(ind as usize)] = true;
+    }
+    for k in 27..NUM_TILES {
+        if is_honor(k) && hand14.counts[k] == 1 && !is_dora[k] {
+            return Some(Tile::normal(k as u8));
+        }
+    }
+    None
+}
+
+/// Complete record of a finished solo hand (persisted in IndexedDB / SQLite and used by 6-tab Detailed Analysis).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandRecord {
+    pub id: u64,
+    pub timestamp_ms: u64,
+    pub profile_id: String,
+    pub mode: PracticeMode,
+    pub preset_name: String,
+    pub starting_shanten: i8,
+    pub ending_shanten: i8,
+    /// Shanten after each turn 1..=turns_played (indexed 0..18)
+    pub shanten_by_turn: Vec<i8>,
+    pub won: bool,
+    pub tenpai: bool,
+    pub riichi: bool,
+    pub riichi_turn: Option<u8>,
+    pub tenpai_turn: Option<u8>,
+    pub win_turn: Option<u8>,
+    pub score: u32,
+    pub han: u8,
+    pub fu: u8,
+    pub yaku: Vec<Yaku>,
+    pub dora: u8,
+    pub akadora: u8,
+    pub uradora: u8,
+    #[serde(with = "crate::tile::serde_counts")]
+    pub final_hand_counts: [u8; NUM_TILES],
+    pub winning_tile: Option<u8>,
+    pub dora_indicator: u8,
+    /// Cumulative EV loss across player's decisions in this hand (for Blunder Review)
+    pub total_ev_loss: f64,
+    /// Starting 13-tile hand in MPSZ for replay
+    pub initial_mpsz: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YakuFilterLogic {
+    And,
+    Or,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AnalysisFilter {
+    pub recent_n: Option<usize>,
+    pub mode: Option<PracticeMode>,
+    pub min_start_shanten: Option<i8>,
+    pub max_start_shanten: Option<i8>,
+    pub min_end_shanten: Option<i8>,
+    pub max_end_shanten: Option<i8>,
+    pub riichi: Option<bool>,
+    pub required_yaku: Vec<Yaku>,
+    pub yaku_logic: Option<YakuFilterLogic>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YakuStatRow {
+    pub yaku: Yaku,
+    pub count: usize,
+    pub pct_of_wins: f64,
+    pub pct_of_all_hands: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TileStatRow {
+    pub kind: u8,
+    pub in_tenpai_count: usize,
+    pub in_win_count: usize,
+    pub winning_tile_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScoreBucket {
+    pub label: String,
+    pub min_score: u32,
+    pub max_score: u32,
+    pub count: usize,
+    pub pct_of_wins: f64,
+}
+
+/// Complete 6-tab Detailed Analysis output matching Ara's `詳細解析` dialog.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetailedAnalysisReport {
+    // Tab 1: Overview
+    pub hands_played: usize,
+    pub expected_value: f64,
+    pub avg_win_score: f64,
+    pub win_count: usize,
+    pub tenpai_count: usize,
+    pub noten_count: usize,
+    pub win_rate: f64,
+    pub tenpai_rate: f64,
+    pub noten_rate: f64,
+    pub riichi_count: usize,
+    pub riichi_rate: f64,
+    pub riichi_win_count: usize,
+    pub riichi_success_rate: f64,
+    pub avg_riichi_turn: f64,
+    pub avg_tenpai_turn: f64,
+    pub avg_win_turn: f64,
+    pub avg_ev_loss_per_hand: f64,
+
+    // Tab 2: Shanten
+    pub avg_shanten_by_turn: Vec<f64>,
+    pub start_shanten_dist: BTreeMap<i8, usize>,
+    pub end_shanten_dist: BTreeMap<i8, usize>,
+
+    // Tab 3 & Tab 6: Winning Yaku & Detailed Yaku Analysis
+    pub yaku_stats: Vec<YakuStatRow>,
+
+    // Tab 4: Winning Score Distribution
+    pub score_buckets: Vec<ScoreBucket>,
+
+    // Tab 5: Tile Analysis
+    pub tile_stats: Vec<TileStatRow>,
+}
+
+pub fn compute_detailed_analysis(
+    records: &[HandRecord],
+    filter: &AnalysisFilter,
+) -> DetailedAnalysisReport {
+    let mut filtered: Vec<&HandRecord> = records
+        .iter()
+        .filter(|r| {
+            if let Some(m) = filter.mode {
+                if r.mode != m {
+                    return false;
+                }
+            }
+            if let Some(min_s) = filter.min_start_shanten {
+                if r.starting_shanten < min_s {
+                    return false;
+                }
+            }
+            if let Some(max_s) = filter.max_start_shanten {
+                if r.starting_shanten > max_s {
+                    return false;
+                }
+            }
+            if let Some(min_e) = filter.min_end_shanten {
+                if r.ending_shanten < min_e {
+                    return false;
+                }
+            }
+            if let Some(max_e) = filter.max_end_shanten {
+                if r.ending_shanten > max_e {
+                    return false;
+                }
+            }
+            if let Some(req_r) = filter.riichi {
+                if r.riichi != req_r {
+                    return false;
+                }
+            }
+            if !filter.required_yaku.is_empty() {
+                let logic = filter.yaku_logic.unwrap_or(YakuFilterLogic::And);
+                let matched = match logic {
+                    YakuFilterLogic::And => filter.required_yaku.iter().all(|y| r.yaku.contains(y)),
+                    YakuFilterLogic::Or => filter.required_yaku.iter().any(|y| r.yaku.contains(y)),
+                };
+                if !matched {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    if let Some(n) = filter.recent_n {
+        if filtered.len() > n {
+            filtered = filtered[filtered.len() - n..].to_vec();
+        }
+    }
+
+    let n = filtered.len();
+    let mut win_count = 0usize;
+    let mut tenpai_count = 0usize;
+    let mut riichi_count = 0usize;
+    let mut riichi_win_count = 0usize;
+    let mut total_score = 0u64;
+    let mut sum_riichi_turn = 0u64;
+    let mut sum_tenpai_turn = 0u64;
+    let mut sum_win_turn = 0u64;
+    let mut sum_ev_loss = 0.0f64;
+
+    let mut shanten_sum_turn = [0i64; 18];
+    let mut shanten_cnt_turn = [0usize; 18];
+    let mut start_shanten_dist: BTreeMap<i8, usize> = BTreeMap::new();
+    let mut end_shanten_dist: BTreeMap<i8, usize> = BTreeMap::new();
+    let mut yaku_counts: BTreeMap<String, (Yaku, usize)> = BTreeMap::new();
+
+    let mut tile_tenpai = [0usize; NUM_TILES];
+    let mut tile_win = [0usize; NUM_TILES];
+    let mut tile_winning = [0usize; NUM_TILES];
+
+    let bucket_defs: [(&str, u32, u32); 8] = [
+        ("1,000 - 2,900", 1, 2_999),
+        ("3,000 - 5,900", 3_000, 5_999),
+        ("6,000 - 7,900", 6_000, 7_999),
+        ("8,000 - 11,900", 8_000, 11_999),
+        ("12,000 - 17,900 (Mangan)", 12_000, 17_999),
+        ("18,000 - 23,900 (Haneman)", 18_000, 23_999),
+        ("24,000 - 35,900 (Baiman)", 24_000, 35_999),
+        ("36,000+ (Sanbaiman / Yakuman)", 36_000, u32::MAX),
+    ];
+    let mut bucket_counts = [0usize; 8];
+
+    for r in &filtered {
+        *start_shanten_dist.entry(r.starting_shanten).or_insert(0) += 1;
+        *end_shanten_dist.entry(r.ending_shanten).or_insert(0) += 1;
+        sum_ev_loss += r.total_ev_loss;
+
+        for (t_idx, &sh) in r.shanten_by_turn.iter().take(18).enumerate() {
+            shanten_sum_turn[t_idx] += sh as i64;
+            shanten_cnt_turn[t_idx] += 1;
+        }
+
+        if r.tenpai || r.won {
+            tenpai_count += 1;
+            if let Some(tt) = r.tenpai_turn {
+                sum_tenpai_turn += tt as u64;
+            }
+            for k in 0..NUM_TILES {
+                if r.final_hand_counts[k] > 0 {
+                    tile_tenpai[k] += 1;
+                }
+            }
+        }
+        if r.riichi {
+            riichi_count += 1;
+            if let Some(rt) = r.riichi_turn {
+                sum_riichi_turn += rt as u64;
+            }
+            if r.won {
+                riichi_win_count += 1;
+            }
+        }
+        if r.won {
+            win_count += 1;
+            total_score += r.score as u64;
+            if let Some(wt) = r.win_turn {
+                sum_win_turn += wt as u64;
+            }
+            for &y in &r.yaku {
+                let key = format!("{:?}", y);
+                let entry = yaku_counts.entry(key).or_insert((y, 0));
+                entry.1 += 1;
+            }
+            for k in 0..NUM_TILES {
+                if r.final_hand_counts[k] > 0 {
+                    tile_win[k] += 1;
+                }
+            }
+            if let Some(wk) = r.winning_tile {
+                if (wk as usize) < NUM_TILES {
+                    tile_winning[wk as usize] += 1;
+                }
+            }
+            for (bi, &(_, lo, hi)) in bucket_defs.iter().enumerate() {
+                if r.score >= lo && r.score <= hi {
+                    bucket_counts[bi] += 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    let n_f = n.max(1) as f64;
+    let w_f = win_count.max(1) as f64;
+    let noten_count = n.saturating_sub(tenpai_count);
+
+    let avg_shanten_by_turn: Vec<f64> = (0..18)
+        .map(|i| {
+            if shanten_cnt_turn[i] > 0 {
+                (shanten_sum_turn[i] as f64) / (shanten_cnt_turn[i] as f64)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+
+    let mut yaku_stats: Vec<YakuStatRow> = yaku_counts
+        .into_values()
+        .map(|(yaku, count)| YakuStatRow {
+            yaku,
+            count,
+            pct_of_wins: if win_count > 0 {
+                (count as f64) * 100.0 / w_f
+            } else {
+                0.0
+            },
+            pct_of_all_hands: if n > 0 {
+                (count as f64) * 100.0 / n_f
+            } else {
+                0.0
+            },
+        })
+        .collect();
+    yaku_stats.sort_by(|a, b| b.count.cmp(&a.count));
+
+    let score_buckets: Vec<ScoreBucket> = bucket_defs
+        .iter()
+        .enumerate()
+        .map(|(i, &(label, min_score, max_score))| ScoreBucket {
+            label: label.to_string(),
+            min_score,
+            max_score,
+            count: bucket_counts[i],
+            pct_of_wins: if win_count > 0 {
+                (bucket_counts[i] as f64) * 100.0 / w_f
+            } else {
+                0.0
+            },
+        })
+        .collect();
+
+    let tile_stats: Vec<TileStatRow> = (0..NUM_TILES)
+        .map(|k| TileStatRow {
+            kind: k as u8,
+            in_tenpai_count: tile_tenpai[k],
+            in_win_count: tile_win[k],
+            winning_tile_count: tile_winning[k],
+        })
+        .collect();
+
+    DetailedAnalysisReport {
+        hands_played: n,
+        expected_value: if n > 0 { (total_score as f64) / n_f } else { 0.0 },
+        avg_win_score: if win_count > 0 {
+            (total_score as f64) / w_f
+        } else {
+            0.0
+        },
+        win_count,
+        tenpai_count,
+        noten_count,
+        win_rate: if n > 0 { (win_count as f64) / n_f } else { 0.0 },
+        tenpai_rate: if n > 0 {
+            (tenpai_count as f64) / n_f
+        } else {
+            0.0
+        },
+        noten_rate: if n > 0 {
+            (noten_count as f64) / n_f
+        } else {
+            0.0
+        },
+        riichi_count,
+        riichi_rate: if n > 0 {
+            (riichi_count as f64) / n_f
+        } else {
+            0.0
+        },
+        riichi_win_count,
+        riichi_success_rate: if riichi_count > 0 {
+            (riichi_win_count as f64) / (riichi_count as f64)
+        } else {
+            0.0
+        },
+        avg_riichi_turn: if riichi_count > 0 {
+            (sum_riichi_turn as f64) / (riichi_count as f64)
+        } else {
+            0.0
+        },
+        avg_tenpai_turn: if tenpai_count > 0 {
+            (sum_tenpai_turn as f64) / (tenpai_count as f64)
+        } else {
+            0.0
+        },
+        avg_win_turn: if win_count > 0 {
+            (sum_win_turn as f64) / w_f
+        } else {
+            0.0
+        },
+        avg_ev_loss_per_hand: if n > 0 { sum_ev_loss / n_f } else { 0.0 },
+        avg_shanten_by_turn,
+        start_shanten_dist,
+        end_shanten_dist,
+        yaku_stats,
+        score_buckets,
+        tile_stats,
+    }
+}
+
+/// Configuration for COM Batch Simulation (parity with HMR's `SimShan` & batch simulator).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationConfig {
+    pub num_hands: usize,
+    /// Maximum shanten to run exact EV during AI play (HMR default = 1, i.e. SimShan=2 -> 1-shanten & tenpai).
+    /// Higher shanten uses instant max-ukeire discard for high throughput.
+    pub ev_shanten_threshold: i8,
+    pub seed: u64,
+}
+
+/// Simulates a single solo hand with the built-in COM AI (maximizes EV at `<= ev_shanten_threshold`,
+/// max ukeire otherwise, immediate Riichi upon Tenpai).
+pub fn simulate_single_hand(
+    rules: &Rules,
+    ev_shanten_threshold: i8,
+    seed: u64,
+    hand_id: u64,
+) -> HandRecord {
+    let dealt = deal_hand(rules, seed);
+    let mut hand = HandCounts::from_tiles(&dealt.hand13).unwrap();
+    let initial_mpsz = hand.to_mpsz();
+    let dora_ind = dealt.dora_indicator.kind;
+    let ura_ind = dealt.uradora_indicator.kind;
+
+    let mut visible_outside = [0u8; NUM_TILES];
+    visible_outside[dora_ind as usize] += 1;
+    let mut visible_akadora = dealt.dora_indicator.akadora_bit();
+
+    let mut shanten_by_turn = Vec::with_capacity(dealt.draws.len());
+    let mut riichi = false;
+    let mut riichi_turn: Option<u8> = None;
+    let mut tenpai_turn: Option<u8> = None;
+    let mut win_turn: Option<u8> = None;
+    let mut win_result: Option<ScoreResult> = None;
+    let mut winning_tile: Option<u8> = None;
+    let mut starting_shanten = shanten(&hand.counts);
+
+    let max_turns = dealt.draws.len() as u8;
+    let ev_opts = EvOptions {
+        evaluate_backtrack_at_root: false,
+        allow_tegawari: false,
+        max_ev_shanten: ev_shanten_threshold,
+        max_cache_states: 80_000,
+    };
+
+    for (idx, &draw) in dealt.draws.iter().enumerate() {
+        let turn = (idx + 1) as u8;
+        let _ = hand.add_tile(draw);
+        let cur_sh = shanten(&hand.counts);
+
+        if turn == 1 {
+            starting_shanten = cur_sh;
+        }
+
+        if cur_sh == -1 {
+            // Tsumo win!
+            let dora = count_dora(&hand.counts, &[dora_ind]);
+            let uradora = if riichi && rules.uradora {
+                count_dora(&hand.counts, &[ura_ind])
+            } else {
+                0
+            };
+            let is_ippatsu = riichi && riichi_turn.map_or(false, |rt| turn == rt + 1);
+            let ctx = WinContext {
+                win_tile: draw.kind,
+                is_riichi: riichi,
+                is_double_riichi: riichi && riichi_turn == Some(1),
+                is_ippatsu,
+                is_haitei: turn == max_turns,
+                is_tenhou: turn == 1 && rules.is_dealer(),
+                dora,
+                akadora: hand.akadora_count(),
+                uradora,
+            };
+            win_result = score_hand(&hand.counts, &ctx, rules);
+            win_turn = Some(turn);
+            winning_tile = Some(draw.kind);
+            if tenpai_turn.is_none() {
+                tenpai_turn = Some(turn);
+            }
+            shanten_by_turn.push(-1);
+            break;
+        }
+
+        // Choose discard
+        let discard = if riichi {
+            draw // Auto-tsumogiri after Riichi
+        } else {
+            let analysis = analyze_discards(
+                &hand,
+                &[dora_ind],
+                &visible_outside,
+                visible_akadora,
+                turn,
+                rules,
+                &ev_opts,
+                None,
+            );
+            analysis.candidates[0].discard
+        };
+
+        let _ = hand.remove_tile(discard);
+        visible_outside[discard.kind as usize] += 1;
+        visible_akadora |= discard.akadora_bit();
+
+        let post_sh = shanten(&hand.counts);
+        shanten_by_turn.push(post_sh);
+
+        if post_sh == 0 {
+            if tenpai_turn.is_none() {
+                tenpai_turn = Some(turn);
+            }
+            if !riichi && turn < max_turns {
+                riichi = true;
+                riichi_turn = Some(turn);
+            }
+        }
+    }
+
+    let ending_shanten = *shanten_by_turn.last().unwrap_or(&starting_shanten);
+    let won = win_result.is_some();
+    let tenpai = won || ending_shanten == 0;
+
+    let (score, han, fu, yaku, dora, akadora, uradora) = match win_result {
+        Some(res) => (
+            res.points,
+            res.han,
+            res.fu,
+            res.yaku.into_iter().map(|e| e.yaku).collect(),
+            res.dora,
+            res.akadora,
+            res.uradora,
+        ),
+        None => (0, 0, 0, Vec::new(), 0, 0, 0),
+    };
+
+    HandRecord {
+        id: hand_id,
+        timestamp_ms: 0,
+        profile_id: "com".to_string(),
+        mode: rules.mode,
+        preset_name: format!("{:?}", rules.preset),
+        starting_shanten,
+        ending_shanten,
+        shanten_by_turn,
+        won,
+        tenpai,
+        riichi,
+        riichi_turn,
+        tenpai_turn,
+        win_turn,
+        score,
+        han,
+        fu,
+        yaku,
+        dora,
+        akadora,
+        uradora,
+        final_hand_counts: hand.counts,
+        winning_tile,
+        dora_indicator: dora_ind,
+        total_ev_loss: 0.0,
+        initial_mpsz,
+    }
+}
+
+/// Runs a batch of COM simulations and returns both the per-hand records and aggregated 6-tab report.
+pub fn run_batch_simulation(
+    rules: &Rules,
+    config: &SimulationConfig,
+) -> (Vec<HandRecord>, DetailedAnalysisReport) {
+    let mut records = Vec::with_capacity(config.num_hands);
+    for i in 0..config.num_hands {
+        let hand_seed = config.seed.wrapping_add((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        records.push(simulate_single_hand(
+            rules,
+            config.ev_shanten_threshold,
+            hand_seed,
+            (i + 1) as u64,
+        ));
+    }
+    let report = compute_detailed_analysis(&records, &AnalysisFilter::default());
+    (records, report)
+}
+
+/// Helper to check if a tile kind is a red five mask bit.
+pub const fn red_five_bit_for_kind(kind: usize) -> u8 {
+    match kind {
+        TILE_5M => AKA_MAN,
+        TILE_5P => AKA_PIN,
+        TILE_5S => AKA_SOU,
+        _ => kind_akadora_bit(kind),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_deal_hand_all_4_modes() {
+        for mode in [
+            PracticeMode::Normal,
+            PracticeMode::Chinitsu,
+            PracticeMode::Honitsu,
+            PracticeMode::Kokushi,
+        ] {
+            let mut rules = Rules::mahjong_soul();
+            rules.mode = mode;
+            let dealt = deal_hand(&rules, 12345);
+            assert_eq!(dealt.hand13.len(), 13);
+            assert_eq!(dealt.draws.len(), rules.effective_max_turns() as usize);
+            for t in dealt
+                .hand13
+                .iter()
+                .chain(dealt.draws.iter())
+                .chain([&dealt.dora_indicator, &dealt.uradora_indicator])
+            {
+                assert!(mode.allows_kind(t.kind as usize));
+            }
+        }
+    }
+
+    #[test]
+    fn test_batch_simulation_smoke_and_analytics() {
+        let rules = Rules::mahjong_soul();
+        let cfg = SimulationConfig {
+            num_hands: 100,
+            ev_shanten_threshold: 1,
+            seed: 42,
+        };
+        let (records, report) = run_batch_simulation(&rules, &cfg);
+        assert_eq!(records.len(), 100);
+        assert_eq!(report.hands_played, 100);
+        assert!(report.tenpai_rate > 0.4);
+        assert!(report.expected_value > 500.0);
+        assert_eq!(report.tile_stats.len(), NUM_TILES);
+        assert_eq!(report.avg_shanten_by_turn.len(), 18);
+    }
+}

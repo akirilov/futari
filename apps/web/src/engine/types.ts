@@ -1,0 +1,408 @@
+export type RulePreset = 'mahjong_soul' | 'tenhou' | 'classic_hmr' | 'custom';
+export type PracticeMode = 'normal' | 'chinitsu' | 'honitsu' | 'kokushi';
+export type Wind = 'east' | 'south' | 'west' | 'north';
+export type AssistGrade = 'optimal' | 'excellent' | 'good' | 'fair' | 'poor' | 'blunder';
+export type YakuFilterLogic = 'and' | 'or';
+export type TerminologyPreset = 'romaji' | 'translated' | 'jp_kanji';
+export type ThemeId = 'felt' | 'dark' | 'light' | 'high_contrast';
+export type TileIndicesMode = 'off' | 'manzu_honors' | 'all';
+export type AssistBadgeStyle = 'classic' | 'ev_loss';
+
+export interface Tile {
+  kind: number; // 0..33
+  is_red: boolean;
+}
+
+export interface Rules {
+  preset: RulePreset;
+  mode: PracticeMode;
+  max_turns: number;
+  round_wind: Wind;
+  seat_wind: Wind;
+  akadora: boolean;
+  kiriage_mangan: boolean;
+  kazoe_yakuman: boolean;
+  double_yakuman: boolean;
+  ippatsu: boolean;
+  double_riichi: boolean;
+  haitei: boolean;
+  uradora: boolean;
+  double_wind_pair_4fu: boolean;
+  tenpai_exact_without_replacement: boolean;
+}
+
+export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
+  mahjong_soul: {
+    preset: 'mahjong_soul',
+    mode: 'normal',
+    max_turns: 18,
+    round_wind: 'east',
+    seat_wind: 'east',
+    akadora: true,
+    kiriage_mangan: true,
+    kazoe_yakuman: true,
+    double_yakuman: true,
+    ippatsu: true,
+    double_riichi: true,
+    haitei: true,
+    uradora: true,
+    double_wind_pair_4fu: true,
+    tenpai_exact_without_replacement: true,
+  },
+  tenhou: {
+    preset: 'tenhou',
+    mode: 'normal',
+    max_turns: 18,
+    round_wind: 'east',
+    seat_wind: 'east',
+    akadora: true,
+    kiriage_mangan: false,
+    kazoe_yakuman: true,
+    double_yakuman: false,
+    ippatsu: true,
+    double_riichi: true,
+    haitei: true,
+    uradora: true,
+    double_wind_pair_4fu: true,
+    tenpai_exact_without_replacement: true,
+  },
+  classic_hmr: {
+    preset: 'classic_hmr',
+    mode: 'normal',
+    max_turns: 18,
+    round_wind: 'east',
+    seat_wind: 'east',
+    akadora: false,
+    kiriage_mangan: false,
+    kazoe_yakuman: true,
+    double_yakuman: false,
+    ippatsu: true,
+    double_riichi: true,
+    haitei: true,
+    uradora: true,
+    double_wind_pair_4fu: false,
+    tenpai_exact_without_replacement: true,
+  },
+};
+
+export interface DealtHand {
+  hand13: Tile[];
+  draws: Tile[];
+  dora_indicator: Tile;
+  uradora_indicator: Tile;
+  seed: number;
+}
+
+export interface EvOptions {
+  evaluate_backtrack_at_root: boolean;
+  allow_tegawari: boolean;
+  max_ev_shanten: number;
+  max_cache_states: number;
+}
+
+export interface DiscardAnalysis {
+  discard: Tile;
+  shanten: number;
+  ukeire_tiles: number[];
+  ukeire_count: number;
+  ev_computed: boolean;
+  expected_score: number;
+  win_prob: number;
+  tenpai_prob: number;
+  avg_win_score: number;
+  ev_loss: number;
+  grade: AssistGrade;
+}
+
+export interface HandAnalysisResult {
+  current_shanten: number;
+  turn: number;
+  max_turns: number;
+  best_ev: number;
+  candidates: DiscardAnalysis[];
+  states_visited: number;
+  truncated: boolean;
+}
+
+export interface RiichiDecisionResult {
+  is_tenpai: boolean;
+  riichi_ev: number;
+  riichi_win_prob: number;
+  riichi_avg_win_score: number;
+  dama_ev: number;
+  dama_win_prob: number;
+  dama_avg_win_score: number;
+  recommend_riichi: boolean;
+  ev_diff: number;
+}
+
+export interface YakuEntry {
+  yaku: string;
+  han: number;
+}
+
+export interface ScoreResult {
+  points: number;
+  han: number;
+  fu: number;
+  yakuman_mult: number;
+  tier: string;
+  yaku: YakuEntry[];
+  dora: number;
+  akadora: number;
+  uradora: number;
+}
+
+export interface HandRecord {
+  id?: number;
+  timestamp_ms: number;
+  profile_id: string;
+  mode: PracticeMode;
+  preset_name: string;
+  starting_shanten: number;
+  ending_shanten: number;
+  shanten_by_turn: number[];
+  won: boolean;
+  tenpai: boolean;
+  riichi: boolean;
+  riichi_turn: number | null;
+  tenpai_turn: number | null;
+  win_turn: number | null;
+  score: number;
+  han: number;
+  fu: number;
+  yaku: string[];
+  dora: number;
+  akadora: number;
+  uradora: number;
+  final_hand_counts: number[];
+  winning_tile: number | null;
+  dora_indicator: number;
+  total_ev_loss: number;
+  initial_mpsz: string;
+}
+
+export interface AnalysisFilter {
+  recent_n: number | null;
+  mode: PracticeMode | null;
+  min_start_shanten: number | null;
+  max_start_shanten: number | null;
+  min_end_shanten: number | null;
+  max_end_shanten: number | null;
+  riichi: boolean | null;
+  required_yaku: string[];
+  yaku_logic: YakuFilterLogic | null;
+}
+
+export interface YakuStatRow {
+  yaku: string;
+  count: number;
+  pct_of_wins: number;
+  pct_of_all_hands: number;
+}
+
+export interface TileStatRow {
+  kind: number;
+  in_tenpai_count: number;
+  in_win_count: number;
+  winning_tile_count: number;
+}
+
+export interface ScoreBucket {
+  label: string;
+  min_score: number;
+  max_score: number;
+  count: number;
+  pct_of_wins: number;
+}
+
+export interface DetailedAnalysisReport {
+  hands_played: number;
+  expected_value: number;
+  avg_win_score: number;
+  win_count: number;
+  tenpai_count: number;
+  noten_count: number;
+  win_rate: number;
+  tenpai_rate: number;
+  noten_rate: number;
+  riichi_count: number;
+  riichi_rate: number;
+  riichi_win_count: number;
+  riichi_success_rate: number;
+  avg_riichi_turn: number;
+  avg_tenpai_turn: number;
+  avg_win_turn: number;
+  avg_ev_loss_per_hand: number;
+  avg_shanten_by_turn: number[];
+  start_shanten_dist: Record<string, number>;
+  end_shanten_dist: Record<string, number>;
+  yaku_stats: YakuStatRow[];
+  score_buckets: ScoreBucket[];
+  tile_stats: TileStatRow[];
+}
+
+export interface CustomScenario {
+  hand: Tile[];
+  dora_indicators: Tile[];
+  discards: Tile[];
+  turn: number;
+}
+
+export const GRADE_SYMBOLS: Record<AssistGrade, string> = {
+  optimal: '☆',
+  excellent: '◎',
+  good: '○',
+  fair: '△',
+  poor: '×',
+  blunder: '－',
+};
+
+export function tileKey(tile: Tile): string {
+  return `${tile.kind}${tile.is_red ? 'r' : ''}`;
+}
+
+export function tileAkadoraBit(tile: Tile): number {
+  if (!tile.is_red) return 0;
+  if (tile.kind === 4) return 1;
+  if (tile.kind === 13) return 2;
+  if (tile.kind === 22) return 4;
+  return 0;
+}
+
+export function kindToMpsz(kind: number, isRed = false): string {
+  if (isRed) {
+    if (kind === 4) return '0m';
+    if (kind === 13) return '0p';
+    if (kind === 22) return '0s';
+  }
+  if (kind < 9) return `${kind + 1}m`;
+  if (kind < 18) return `${kind - 8}p`;
+  if (kind < 27) return `${kind - 17}s`;
+  return `${kind - 26}z`;
+}
+
+export function tileSvgFilename(tile: Tile): string {
+  const k = tile.kind;
+  if (k < 9) return tile.is_red && k === 4 ? 'Man5-Dora.svg' : `Man${k + 1}.svg`;
+  if (k < 18) return tile.is_red && k === 13 ? 'Pin5-Dora.svg' : `Pin${k - 8}.svg`;
+  if (k < 27) return tile.is_red && k === 22 ? 'Sou5-Dora.svg' : `Sou${k - 17}.svg`;
+  const honors = ['Ton.svg', 'Nan.svg', 'Shaa.svg', 'Pei.svg', 'Haku.svg', 'Hatsu.svg', 'Chun.svg'];
+  return honors[k - 27] ?? 'Back.svg';
+}
+
+export function tileShortIndex(kind: number): string {
+  if (kind < 27) return String((kind % 9) + 1);
+  return ['E', 'S', 'W', 'N', 'Wh', 'G', 'R'][kind - 27] ?? '?';
+}
+
+export function tileAccessibleName(tile: Tile): string {
+  const k = tile.kind;
+  const redPrefix = tile.is_red ? 'Red ' : '';
+  if (k < 9) return `${redPrefix}${k + 1} of Characters (${kindToMpsz(k, tile.is_red)})`;
+  if (k < 18) return `${redPrefix}${k - 8} of Circles (${kindToMpsz(k, tile.is_red)})`;
+  if (k < 27) return `${redPrefix}${k - 17} of Bamboo (${kindToMpsz(k, tile.is_red)})`;
+  const names = [
+    'East Wind (1z)',
+    'South Wind (2z)',
+    'West Wind (3z)',
+    'North Wind (4z)',
+    'White Dragon (5z)',
+    'Green Dragon (6z)',
+    'Red Dragon (7z)',
+  ];
+  return names[k - 27] ?? 'Tile';
+}
+
+export function sortTiles(tiles: Tile[]): Tile[] {
+  return [...tiles].sort((a, b) => a.kind - b.kind || Number(b.is_red) - Number(a.is_red));
+}
+
+export function indicatorToDoraKind(ind: number): number {
+  if (ind < 9) return ind === 8 ? 0 : ind + 1;
+  if (ind < 18) return ind === 17 ? 9 : ind + 1;
+  if (ind < 27) return ind === 26 ? 18 : ind + 1;
+  if (ind < 31) return ind === 30 ? 27 : ind + 1;
+  return ind === 33 ? 31 : ind + 1;
+}
+
+export function encodeQuizUrl(params: {
+  handMpsz: string;
+  doraMpsz: string;
+  turn: number;
+  preset: RulePreset;
+  quiz: boolean;
+}): string {
+  const sp = new URLSearchParams();
+  sp.set('h', params.handMpsz);
+  sp.set('d', params.doraMpsz);
+  sp.set('t', String(params.turn));
+  sp.set('p', params.preset);
+  if (params.quiz) sp.set('quiz', '1');
+  return `${window.location.origin}${window.location.pathname}#${sp.toString()}`;
+}
+
+export function parseQuizHash(hash: string): {
+  handMpsz: string;
+  doraMpsz: string;
+  turn: number;
+  preset: RulePreset;
+  quiz: boolean;
+} | null {
+  const clean = hash.replace(/^#/, '');
+  if (!clean.includes('h=')) return null;
+  const sp = new URLSearchParams(clean);
+  const handMpsz = sp.get('h');
+  if (!handMpsz) return null;
+  const doraMpsz = sp.get('d') || '1m';
+  const turn = Math.max(1, Math.min(18, Number(sp.get('t') || '6') || 6));
+  const presetRaw = sp.get('p') as RulePreset | null;
+  const preset: RulePreset =
+    presetRaw && ['mahjong_soul', 'tenhou', 'classic_hmr'].includes(presetRaw)
+      ? presetRaw
+      : 'mahjong_soul';
+  const quiz = sp.get('quiz') === '1';
+  return { handMpsz, doraMpsz, turn, preset, quiz };
+}
+
+export const ALL_YAKU_KEYS = [
+  'menzen_tsumo',
+  'riichi',
+  'double_riichi',
+  'ippatsu',
+  'haitei',
+  'pinfu',
+  'tanyao',
+  'iipeikou',
+  'round_wind',
+  'seat_wind',
+  'haku',
+  'hatsu',
+  'chun',
+  'sanshoku_doujun',
+  'ittsu',
+  'chanta',
+  'chiitoitsu',
+  'toitoi',
+  'sanankou',
+  'sanshoku_doukou',
+  'honroutou',
+  'shousangen',
+  'honitsu',
+  'junchan',
+  'ryanpeikou',
+  'chinitsu',
+  'tenhou',
+  'kokushi_musou',
+  'kokushi13_wait',
+  'suuankou',
+  'suuankou_tanki',
+  'daisangen',
+  'shousuushii',
+  'daisuushii',
+  'tsuuiisou',
+  'chinroutou',
+  'ryuuiisou',
+  'chuuren_poutou',
+  'junsei_chuuren',
+] as const;

@@ -1,0 +1,21 @@
+{
+  "shanten": "Tiles-to-Ready",
+  "tenpai": "Ready",
+  "noten": "Not Ready",
+  "ukeire": "Acceptance",
+  "riichi": "Declare Ready",
+  "dama": "Silent Ready",
+  "tegawari": "Hand Upgrade",
+  "tsumogiri": "Discard Drawn",
+  "tsumo": "Self-Draw Win",
+  "dora": "Bonus Tile",
+  "uradora": "Hidden Bonus",
+  "akadora": "Red Five",
+  "pinfu": "All-Sequences",
+  "tanyao": "All-Simples",
+  "chiitoitsu": "Seven Pairs",
+  "kokushi": "Thirteen Orphans",
+  "chinitsu": "Pure Flush",
+  "honitsu": "Half Flush",
+  "ev": "Expected Score"
+}

@@ -1,0 +1,462 @@
+import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Download, Globe, Plus, Trash2, Upload, User } from 'lucide-react';
+import {
+  RULES_PRESETS,
+  type AssistBadgeStyle,
+  type RulePreset,
+  type Rules,
+  type TerminologyPreset,
+  type ThemeId,
+  type TileIndicesMode,
+  type Wind,
+} from '../engine/types';
+import {
+  applyLanguageAndTerminology,
+  getMissingKeysTemplateJson,
+  getPackCompletion,
+  importExternalLanguagePack,
+  listInstalledPacks,
+  removeExternalLanguagePack,
+} from '../i18n/i18n';
+import { db, listProfiles, type AppSettings, type UserProfile } from '../storage/db';
+
+interface SettingsViewProps {
+  settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onNotify: (msg: string) => void;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  settings,
+  onUpdateSettings,
+  onNotify,
+}) => {
+  const { t } = useTranslation(['common', 'mahjong']);
+  const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [newProfileName, setNewProfileName] = useState('');
+  const [packs, setPacks] = useState(() => listInstalledPacks());
+  const [dragActive, setDragActive] = useState(false);
+
+  useEffect(() => {
+    void listProfiles().then(setProfiles);
+  }, []);
+
+  const completion = getPackCompletion(settings.language);
+
+  const selectPreset = (preset: Exclude<RulePreset, 'custom'>) => {
+    onUpdateSettings({
+      rules: {
+        ...RULES_PRESETS[preset],
+        mode: settings.rules.mode,
+      },
+    });
+  };
+
+  const updateRule = <K extends keyof Rules>(key: K, value: Rules[K]) => {
+    onUpdateSettings({
+      rules: {
+        ...settings.rules,
+        preset: 'custom',
+        [key]: value,
+      },
+    });
+  };
+
+  const handleAddProfile = async () => {
+    const trimmed = newProfileName.trim();
+    if (!trimmed) return;
+    const id = `profile_${Date.now()}`;
+    const prof: UserProfile = { id, name: trimmed, createdAt: Date.now() };
+    await db.profiles.put(prof);
+    setProfiles((p) => [...p, prof]);
+    setNewProfileName('');
+    onUpdateSettings({ activeProfileId: id });
+    onNotify(`Switched to profile: ${trimmed}`);
+  };
+
+  const handleLanguageChange = async (langId: string) => {
+    await applyLanguageAndTerminology(langId, settings.terminology);
+    onUpdateSettings({ language: langId });
+  };
+
+  const handleTerminologyChange = async (term: TerminologyPreset) => {
+    await applyLanguageAndTerminology(settings.language, term);
+    onUpdateSettings({ terminology: term });
+  };
+
+  const processPackJson = async (rawJson: string) => {
+    try {
+      const pack = await importExternalLanguagePack(rawJson, settings.terminology);
+      setPacks(listInstalledPacks());
+      onUpdateSettings({ language: pack.manifest.id });
+      onNotify(t('common:pack_import_success', { name: pack.manifest.nativeName }));
+    } catch (err) {
+      onNotify(t('common:pack_import_error', { error: (err as Error).message }));
+    }
+  };
+
+  const handlePackFile = async (file: File) => {
+    const raw = await file.text();
+    await processPackJson(raw);
+  };
+
+  const handleExportTemplate = () => {
+    const json = getMissingKeysTemplateJson(settings.language);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `futari-lang-pack-${settings.language === 'en' ? 'template' : settings.language}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-5">
+      {/* 1. Rules & Presets */}
+      <section className="futari-panel p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold">Riichi Rule Presets & Options</h2>
+          <div className="flex flex-wrap gap-1.5">
+            {(['mahjong_soul', 'tenhou', 'classic_hmr'] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => selectPreset(p)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  settings.rules.preset === p
+                    ? 'bg-emerald-500 text-slate-950 shadow'
+                    : 'bg-white/10 hover:bg-white/20'
+                }`}
+              >
+                {t(`mahjong:preset_${p}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 text-xs">
+          {(
+            [
+              ['akadora', 'rule_akadora'],
+              ['kiriage_mangan', 'rule_kiriage_mangan'],
+              ['kazoe_yakuman', 'rule_kazoe_yakuman'],
+              ['double_yakuman', 'rule_double_yakuman'],
+              ['ippatsu', 'rule_ippatsu'],
+              ['double_riichi', 'rule_double_riichi'],
+              ['haitei', 'rule_haitei'],
+              ['uradora', 'rule_uradora'],
+              ['double_wind_pair_4fu', 'rule_double_wind_4fu'],
+            ] as const
+          ).map(([key, labelKey]) => (
+            <label
+              key={key}
+              className="flex cursor-pointer items-center gap-2 rounded-lg bg-white/5 px-3 py-2"
+            >
+              <input
+                type="checkbox"
+                checked={settings.rules[key]}
+                onChange={(e) => updateRule(key, e.target.checked)}
+                className="rounded accent-emerald-500"
+              />
+              <span>{t(`mahjong:${labelKey}`)}</span>
+            </label>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('mahjong:rule_round_wind')}</span>
+            <select
+              value={settings.rules.round_wind}
+              onChange={(e) => updateRule('round_wind', e.target.value as Wind)}
+              className="futari-select w-full"
+            >
+              <option value="east">{t('mahjong:wind_east')}</option>
+              <option value="south">{t('mahjong:wind_south')}</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('mahjong:rule_seat_wind')}</span>
+            <select
+              value={settings.rules.seat_wind}
+              onChange={(e) => updateRule('seat_wind', e.target.value as Wind)}
+              className="futari-select w-full"
+            >
+              <option value="east">{t('mahjong:wind_east')} (Dealer)</option>
+              <option value="south">{t('mahjong:wind_south')} (Non-Dealer)</option>
+              <option value="west">{t('mahjong:wind_west')} (Non-Dealer)</option>
+              <option value="north">{t('mahjong:wind_north')} (Non-Dealer)</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      {/* 2. Language, Terminology & Extensible Language Packs */}
+      <section className="futari-panel p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Globe className="h-5 w-5 text-emerald-400" />
+          <h2 className="text-base font-bold">Language & Community Language Packs</h2>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('common:language_label')}</span>
+            <select
+              value={settings.language}
+              onChange={(e) => void handleLanguageChange(e.target.value)}
+              className="futari-select w-full"
+            >
+              {packs.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.nativeName} ({p.englishName}) [{p.bcp47}]
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('common:terminology_label')}</span>
+            <select
+              value={settings.terminology}
+              onChange={(e) => void handleTerminologyChange(e.target.value as TerminologyPreset)}
+              className="futari-select w-full"
+            >
+              <option value="romaji">{t('common:terminology_romaji')}</option>
+              <option value="translated">{t('common:terminology_translated')}</option>
+              <option value="jp_kanji">{t('common:terminology_jp_kanji')}</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap gap-4 text-xs">
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={settings.glossaryTooltips}
+              onChange={(e) => onUpdateSettings({ glossaryTooltips: e.target.checked })}
+              className="rounded accent-emerald-500"
+            />
+            <span>{t('common:glossary_tooltips_label')}</span>
+          </label>
+
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={settings.translatorMode}
+              onChange={(e) => onUpdateSettings({ translatorMode: e.target.checked })}
+              className="rounded accent-emerald-500"
+            />
+            <span>{t('common:translator_mode_label')}</span>
+          </label>
+        </div>
+
+        {settings.translatorMode && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs">
+            <span className="font-semibold text-amber-200">
+              {t('common:translator_completion', {
+                percent: completion.percent,
+                missing: completion.missingCount,
+              })}
+            </span>
+            <button
+              type="button"
+              onClick={handleExportTemplate}
+              className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {t('common:translator_export_missing')}
+            </button>
+          </div>
+        )}
+
+        {/* Drag-and-Drop Runtime JSON Pack Importer */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            const file = e.dataTransfer.files?.[0];
+            if (file) void handlePackFile(file);
+          }}
+          className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-5 text-center text-xs transition ${
+            dragActive ? 'border-emerald-400 bg-emerald-500/15' : 'border-white/15 bg-black/15'
+          }`}
+        >
+          <Upload className="mb-2 h-5 w-5 opacity-70" />
+          <div className="font-semibold">{t('common:pack_import_title')}</div>
+          <p className="mt-1 max-w-md opacity-70">{t('common:pack_import_hint')}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <label className="futari-btn-primary cursor-pointer px-3 py-1.5 text-xs">
+              Browse .json Pack
+              <input
+                type="file"
+                accept=".json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handlePackFile(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={handleExportTemplate}
+              className="futari-btn-secondary px-3 py-1.5 text-xs"
+            >
+              Download Starter Pack Template
+            </button>
+          </div>
+        </div>
+
+        {/* Installed External Packs List */}
+        {packs.length > 1 && (
+          <div className="space-y-1.5 text-xs">
+            {packs
+              .filter((p) => p.id !== 'en')
+              .map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between rounded-lg bg-white/5 px-3 py-2"
+                >
+                  <span>
+                    <strong>{p.nativeName}</strong> ({p.englishName}) · {p.bcp47}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await removeExternalLanguagePack(p.id, settings.terminology);
+                      setPacks(listInstalledPacks());
+                      if (settings.language === p.id) onUpdateSettings({ language: 'en' });
+                    }}
+                    className="inline-flex items-center gap-1 text-rose-300 hover:text-rose-200"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Remove
+                  </button>
+                </div>
+              ))}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Visual, Accessibility & Multi-User Profiles */}
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+        <section className="futari-panel p-5 space-y-3 text-xs">
+          <h2 className="text-base font-bold">Display & Accessibility</h2>
+
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('common:theme_label')}</span>
+            <select
+              value={settings.theme}
+              onChange={(e) => onUpdateSettings({ theme: e.target.value as ThemeId })}
+              className="futari-select w-full"
+            >
+              <option value="felt">{t('common:theme_felt')}</option>
+              <option value="dark">{t('common:theme_dark')}</option>
+              <option value="light">{t('common:theme_light')}</option>
+              <option value="high_contrast">{t('common:theme_high_contrast')}</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('common:indices_label')}</span>
+            <select
+              value={settings.tileIndices}
+              onChange={(e) => onUpdateSettings({ tileIndices: e.target.value as TileIndicesMode })}
+              className="futari-select w-full"
+            >
+              <option value="off">{t('common:indices_off')}</option>
+              <option value="manzu_honors">{t('common:indices_manzu_honors')}</option>
+              <option value="all">{t('common:indices_all')}</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('mahjong:assist_badge_mode')}</span>
+            <select
+              value={settings.assistBadgeStyle}
+              onChange={(e) =>
+                onUpdateSettings({ assistBadgeStyle: e.target.value as AssistBadgeStyle })
+              }
+              className="futari-select w-full"
+            >
+              <option value="classic">{t('mahjong:assist_badge_classic')}</option>
+              <option value="ev_loss">{t('mahjong:assist_badge_ev_loss')}</option>
+            </select>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2 pt-1">
+            <input
+              type="checkbox"
+              checked={settings.colorblindMarkers}
+              onChange={(e) => onUpdateSettings({ colorblindMarkers: e.target.checked })}
+              className="rounded accent-emerald-500"
+            />
+            <span>{t('common:colorblind_label')}</span>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={settings.soundEnabled}
+              onChange={(e) => onUpdateSettings({ soundEnabled: e.target.checked })}
+              className="rounded accent-emerald-500"
+            />
+            <span>{t('common:sound_label')}</span>
+          </label>
+        </section>
+
+        <section className="futari-panel p-5 space-y-3 text-xs">
+          <div className="flex items-center gap-2">
+            <User className="h-4 w-4 text-emerald-400" />
+            <h2 className="text-base font-bold">Multi-User Profiles</h2>
+          </div>
+          <p className="opacity-70">
+            Separate your statistics and hand logs across different profiles (e.g., Main, Speed Drills, Classic HMR).
+          </p>
+
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('common:profile_label')}</span>
+            <select
+              value={settings.activeProfileId}
+              onChange={(e) => onUpdateSettings({ activeProfileId: e.target.value })}
+              className="futari-select w-full"
+            >
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="flex gap-2 pt-1">
+            <input
+              type="text"
+              value={newProfileName}
+              onChange={(e) => setNewProfileName(e.target.value)}
+              placeholder={t('common:profile_new_placeholder')}
+              className="futari-input flex-1"
+            />
+            <button
+              type="button"
+              onClick={() => void handleAddProfile()}
+              className="futari-btn-primary inline-flex items-center gap-1 px-3 py-1.5 text-xs"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t('common:profile_add')}
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

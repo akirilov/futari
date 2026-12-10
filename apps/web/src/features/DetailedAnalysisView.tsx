@@ -1,0 +1,773 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Download, Play, Trash2 } from 'lucide-react';
+import { getEngine } from '../engine/adapter';
+import {
+  ALL_YAKU_KEYS,
+  kindToMpsz,
+  type AnalysisFilter,
+  type CustomScenario,
+  type DetailedAnalysisReport,
+  type HandRecord,
+  type PracticeMode,
+  type YakuFilterLogic,
+} from '../engine/types';
+import {
+  clearProfileHands,
+  exportHandsToCsv,
+  loadComBenchmark,
+  loadProfileHands,
+  type AppSettings,
+} from '../storage/db';
+import { TileView } from '../components/TileView';
+
+interface DetailedAnalysisViewProps {
+  settings: AppSettings;
+  initialSource?: 'player' | 'com';
+  refreshToken: number;
+  onReplayHand: (scenario: CustomScenario) => void;
+  onNotify: (msg: string) => void;
+}
+
+type AnalysisTab =
+  | 'overview'
+  | 'shanten'
+  | 'win_yaku'
+  | 'score'
+  | 'tiles'
+  | 'yaku_detail'
+  | 'blunders';
+
+const DEFAULT_FILTER: AnalysisFilter = {
+  recent_n: null,
+  mode: null,
+  min_start_shanten: null,
+  max_start_shanten: null,
+  min_end_shanten: null,
+  max_end_shanten: null,
+  riichi: null,
+  required_yaku: [],
+  yaku_logic: 'and',
+};
+
+export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
+  settings,
+  initialSource = 'player',
+  refreshToken,
+  onReplayHand,
+  onNotify,
+}) => {
+  const { t } = useTranslation(['mahjong', 'common', 'yaku']);
+  const engine = useMemo(() => getEngine(), []);
+
+  const [source, setSource] = useState<'player' | 'com'>(initialSource);
+  const [tab, setTab] = useState<AnalysisTab>('overview');
+  const [filter, setFilter] = useState<AnalysisFilter>(DEFAULT_FILTER);
+
+  const [playerHands, setPlayerHands] = useState<HandRecord[]>([]);
+  const [comHands, setComHands] = useState<HandRecord[]>([]);
+  const [report, setReport] = useState<DetailedAnalysisReport | null>(null);
+  const [comBaseline, setComBaseline] = useState<DetailedAnalysisReport | null>(null);
+
+  useEffect(() => {
+    setSource(initialSource);
+  }, [initialSource]);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const [pHands, bench] = await Promise.all([
+        loadProfileHands(settings.activeProfileId),
+        loadComBenchmark(settings.rules.preset, settings.rules.mode),
+      ]);
+      if (!active) return;
+      setPlayerHands(pHands);
+      setComHands(bench?.records ?? []);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [settings.activeProfileId, settings.rules.preset, settings.rules.mode, refreshToken]);
+
+  const activeRecords = source === 'player' ? playerHands : comHands;
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const [rep, comRep] = await Promise.all([
+        engine.computeDetailedAnalysis(activeRecords, filter),
+        comHands.length > 0 ? engine.computeDetailedAnalysis(comHands, filter) : Promise.resolve(null),
+      ]);
+      if (!active) return;
+      setReport(rep);
+      setComBaseline(comRep);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [activeRecords, comHands, engine, filter]);
+
+  const downloadBlob = (content: string, filename: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const toggleYakuFilter = (yakuKey: string) => {
+    setFilter((f) => {
+      const exists = f.required_yaku.includes(yakuKey);
+      return {
+        ...f,
+        required_yaku: exists
+          ? f.required_yaku.filter((k) => k !== yakuKey)
+          : [...f.required_yaku, yakuKey],
+      };
+    });
+  };
+
+  const blunderHands = useMemo(() => {
+    return [...playerHands]
+      .filter((h) => h.total_ev_loss > 0.5)
+      .sort((a, b) => b.total_ev_loss - a.total_ev_loss)
+      .slice(0, 30);
+  }, [playerHands]);
+
+  const handleReplay = async (rec: HandRecord) => {
+    try {
+      const tiles = await engine.parseMpsz(rec.initial_mpsz);
+      onReplayHand({
+        hand: tiles,
+        dora_indicators: [{ kind: rec.dora_indicator, is_red: false }],
+        discards: [],
+        turn: 1,
+      });
+    } catch {
+      onNotify('Unable to parse hand replay notation.');
+    }
+  };
+
+  const handleClearHistory = async () => {
+    if (!window.confirm('Clear all recorded hands for the active profile?')) return;
+    await clearProfileHands(settings.activeProfileId);
+    setPlayerHands([]);
+    onNotify('Cleared profile hand history.');
+  };
+
+  const fmtPct = (v: number) => `${(v * 100).toFixed(2)}%`;
+
+  const deltaBadge = (val: number, base?: number, isPct = false) => {
+    if (source !== 'player' || !comBaseline || comBaseline.hands_played === 0 || base === undefined) {
+      return null;
+    }
+    const d = val - base;
+    const sign = d >= 0 ? '+' : '';
+    const txt = isPct ? `${sign}${(d * 100).toFixed(1)}%` : `${sign}${Math.round(d)}`;
+    return (
+      <span className={`ms-1.5 text-[11px] font-semibold ${d >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+        ({txt} vs COM)
+      </span>
+    );
+  };
+
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* Left Filter Pane (HMR 詳細解析 Left Column) */}
+      <aside className="futari-panel space-y-4 p-4 lg:col-span-3">
+        <div>
+          <h2 className="text-sm font-bold">
+            {source === 'player'
+              ? t('mahjong:analysis_title_player')
+              : t('mahjong:analysis_title_com')}
+          </h2>
+          <div className="mt-2 grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSource('player')}
+              className={`rounded-lg py-1.5 text-xs font-semibold ${
+                source === 'player' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10'
+              }`}
+            >
+              {t('mahjong:analysis_source_player')} ({playerHands.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSource('com')}
+              className={`rounded-lg py-1.5 text-xs font-semibold ${
+                source === 'com' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10'
+              }`}
+            >
+              {t('mahjong:analysis_source_com')} ({comHands.length})
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-3 text-xs">
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('mahjong:filter_recent_n')}</span>
+            <input
+              type="number"
+              min={1}
+              placeholder="All"
+              value={filter.recent_n ?? ''}
+              onChange={(e) =>
+                setFilter((f) => ({
+                  ...f,
+                  recent_n: e.target.value ? Math.max(1, Number(e.target.value)) : null,
+                }))
+              }
+              className="futari-input w-full py-1 tabular-nums"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('mahjong:filter_mode')}</span>
+            <select
+              value={filter.mode ?? ''}
+              onChange={(e) =>
+                setFilter((f) => ({
+                  ...f,
+                  mode: (e.target.value || null) as PracticeMode | null,
+                }))
+              }
+              className="futari-select w-full py-1"
+            >
+              <option value="">{t('mahjong:filter_mode_all')}</option>
+              <option value="normal">{t('mahjong:mode_normal')}</option>
+              <option value="chinitsu">{t('mahjong:mode_chinitsu')}</option>
+              <option value="honitsu">{t('mahjong:mode_honitsu')}</option>
+              <option value="kokushi">{t('mahjong:mode_kokushi')}</option>
+            </select>
+          </label>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block">
+              <span className="mb-1 block opacity-75">{t('mahjong:filter_start_shanten')} Min</span>
+              <select
+                value={filter.min_start_shanten ?? ''}
+                onChange={(e) =>
+                  setFilter((f) => ({
+                    ...f,
+                    min_start_shanten: e.target.value === '' ? null : Number(e.target.value),
+                  }))
+                }
+                className="futari-select w-full py-1"
+              >
+                <option value="">Any</option>
+                {[-1, 0, 1, 2, 3, 4, 5, 6].map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block opacity-75">Max</span>
+              <select
+                value={filter.max_start_shanten ?? ''}
+                onChange={(e) =>
+                  setFilter((f) => ({
+                    ...f,
+                    max_start_shanten: e.target.value === '' ? null : Number(e.target.value),
+                  }))
+                }
+                className="futari-select w-full py-1"
+              >
+                <option value="">Any</option>
+                {[-1, 0, 1, 2, 3, 4, 5, 6].map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block">
+              <span className="mb-1 block opacity-75">{t('mahjong:filter_end_shanten')} Min</span>
+              <select
+                value={filter.min_end_shanten ?? ''}
+                onChange={(e) =>
+                  setFilter((f) => ({
+                    ...f,
+                    min_end_shanten: e.target.value === '' ? null : Number(e.target.value),
+                  }))
+                }
+                className="futari-select w-full py-1"
+              >
+                <option value="">Any</option>
+                {[-1, 0, 1, 2, 3, 4, 5, 6].map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block opacity-75">Max</span>
+              <select
+                value={filter.max_end_shanten ?? ''}
+                onChange={(e) =>
+                  setFilter((f) => ({
+                    ...f,
+                    max_end_shanten: e.target.value === '' ? null : Number(e.target.value),
+                  }))
+                }
+                className="futari-select w-full py-1"
+              >
+                <option value="">Any</option>
+                {[-1, 0, 1, 2, 3, 4, 5, 6].map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="mb-1 block opacity-75">{t('mahjong:filter_riichi')}</span>
+            <select
+              value={filter.riichi === null ? '' : filter.riichi ? 'yes' : 'no'}
+              onChange={(e) =>
+                setFilter((f) => ({
+                  ...f,
+                  riichi: e.target.value === '' ? null : e.target.value === 'yes',
+                }))
+              }
+              className="futari-select w-full py-1"
+            >
+              <option value="">{t('mahjong:filter_riichi_any')}</option>
+              <option value="yes">{t('mahjong:filter_riichi_yes')}</option>
+              <option value="no">{t('mahjong:filter_riichi_no')}</option>
+            </select>
+          </label>
+
+          {/* Winning Yaku Filter (AND / OR) */}
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <span className="opacity-75">{t('mahjong:filter_yaku_logic')}</span>
+              <select
+                value={filter.yaku_logic ?? 'and'}
+                onChange={(e) =>
+                  setFilter((f) => ({
+                    ...f,
+                    yaku_logic: e.target.value as YakuFilterLogic,
+                  }))
+                }
+                className="futari-select py-0.5 text-[11px]"
+              >
+                <option value="and">AND</option>
+                <option value="or">OR</option>
+              </select>
+            </div>
+            <div className="max-h-36 overflow-y-auto rounded-lg border border-white/10 bg-black/20 p-2 space-y-1">
+              {ALL_YAKU_KEYS.slice(0, 26).map((yk) => (
+                <label key={yk} className="flex cursor-pointer items-center gap-1.5 text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={filter.required_yaku.includes(yk)}
+                    onChange={() => toggleYakuFilter(yk)}
+                    className="rounded accent-emerald-500"
+                  />
+                  <span>{t(`yaku:${yk}`, { defaultValue: yk })}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 pt-2">
+            <button
+              type="button"
+              onClick={() => setFilter(DEFAULT_FILTER)}
+              className="futari-btn-secondary flex-1 py-1.5 text-xs"
+            >
+              {t('common:btn_reset')}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                downloadBlob(
+                  JSON.stringify(activeRecords, null, 2),
+                  `futari-${source}-hands.json`,
+                  'application/json',
+                )
+              }
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs"
+            >
+              <Download className="h-3.5 w-3.5" />
+              JSON
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                downloadBlob(
+                  exportHandsToCsv(activeRecords),
+                  `futari-${source}-hands.csv`,
+                  'text/csv',
+                )
+              }
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs"
+            >
+              <Download className="h-3.5 w-3.5" />
+              CSV
+            </button>
+          </div>
+
+          {source === 'player' && playerHands.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleClearHistory()}
+              className="flex w-full items-center justify-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear Profile History
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {/* Right Result Tabs (All 6 HMR Tabs + Blunder Review) */}
+      <section className="futari-panel p-4 lg:col-span-9">
+        <div className="mb-4 flex flex-wrap gap-1.5 border-b border-white/10 pb-3">
+          {(
+            [
+              'overview',
+              'shanten',
+              'win_yaku',
+              'score',
+              'tiles',
+              'yaku_detail',
+              'blunders',
+            ] as AnalysisTab[]
+          ).map((tk) => (
+            <button
+              key={tk}
+              type="button"
+              onClick={() => setTab(tk)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === tk ? 'bg-emerald-500 text-slate-950 shadow' : 'bg-white/5 hover:bg-white/15'
+              }`}
+            >
+              {t(`mahjong:analysis_tab_${tk}`)}
+            </button>
+          ))}
+        </div>
+
+        {!report || report.hands_played === 0 ? (
+          <div className="rounded-xl border border-dashed border-white/15 p-10 text-center text-sm opacity-70">
+            {source === 'com'
+              ? 'No COM benchmark saved for this preset/mode yet. Run a Batch Simulation in the COM Simulation tab and save it!'
+              : 'No matching hands recorded yet. Play some solo hands in the Play tab (or adjust filters).'}
+          </div>
+        ) : (
+          <div className="space-y-4 tabular-nums">
+            {/* TAB 1: OVERVIEW */}
+            {tab === 'overview' && (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {[
+                  { label: t('mahjong:metric_hands'), val: report.hands_played.toLocaleString() },
+                  {
+                    label: t('mahjong:metric_ev'),
+                    val: `${Math.round(report.expected_value).toLocaleString()} pts`,
+                    delta: deltaBadge(report.expected_value, comBaseline?.expected_value),
+                  },
+                  {
+                    label: t('mahjong:metric_avg_score'),
+                    val: `${Math.round(report.avg_win_score).toLocaleString()} pts`,
+                    delta: deltaBadge(report.avg_win_score, comBaseline?.avg_win_score),
+                  },
+                  {
+                    label: t('mahjong:metric_win_rate'),
+                    val: fmtPct(report.win_rate),
+                    delta: deltaBadge(report.win_rate, comBaseline?.win_rate, true),
+                  },
+                  {
+                    label: t('mahjong:metric_tenpai_rate'),
+                    val: fmtPct(report.tenpai_rate),
+                    delta: deltaBadge(report.tenpai_rate, comBaseline?.tenpai_rate, true),
+                  },
+                  { label: t('mahjong:metric_noten_rate'), val: fmtPct(report.noten_rate) },
+                  { label: t('mahjong:metric_riichi_rate'), val: fmtPct(report.riichi_rate) },
+                  {
+                    label: t('mahjong:metric_riichi_success'),
+                    val: fmtPct(report.riichi_success_rate),
+                  },
+                  {
+                    label: t('mahjong:metric_avg_riichi_turn'),
+                    val: report.avg_riichi_turn.toFixed(2),
+                  },
+                  {
+                    label: t('mahjong:metric_avg_tenpai_turn'),
+                    val: report.avg_tenpai_turn.toFixed(2),
+                  },
+                  {
+                    label: t('mahjong:metric_avg_win_turn'),
+                    val: report.avg_win_turn.toFixed(2),
+                  },
+                  {
+                    label: t('mahjong:metric_avg_ev_loss'),
+                    val: `-${Math.round(report.avg_ev_loss_per_hand)} pts`,
+                  },
+                ].map((kpi) => (
+                  <div key={kpi.label} className="rounded-xl border border-white/10 bg-white/5 p-3">
+                    <div className="text-[11px] opacity-70">{kpi.label}</div>
+                    <div className="mt-1 text-lg font-extrabold">
+                      {kpi.val}
+                      {kpi.delta}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* TAB 2: SHANTEN PROGRESSION & DISTRIBUTIONS */}
+            {tab === 'shanten' && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-white/10 bg-black/20 p-4" dir="ltr">
+                  <h3 className="mb-2 text-xs font-bold opacity-80">
+                    Average Shanten Progression (Turns 1–18)
+                  </h3>
+                  <svg viewBox="0 0 600 180" className="h-44 w-full">
+                    {[0, 1, 2, 3, 4].map((val) => {
+                      const y = 155 - (val / 4) * 135;
+                      return (
+                        <g key={val}>
+                          <line x1="36" y1={y} x2="585" y2={y} stroke="rgba(255,255,255,0.1)" />
+                          <text x="8" y={y + 4} fill="rgba(255,255,255,0.55)" fontSize="10">
+                            {val}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    <polyline
+                      fill="none"
+                      stroke="#34d399"
+                      strokeWidth="2.5"
+                      points={report.avg_shanten_by_turn
+                        .map((v, i) => {
+                          const x = 40 + (i / 17) * 540;
+                          const y = 155 - (Math.max(-0.5, Math.min(4, v)) / 4) * 135;
+                          return `${x},${y}`;
+                        })
+                        .join(' ')}
+                    />
+                    {report.avg_shanten_by_turn.map((v, i) => {
+                      const x = 40 + (i / 17) * 540;
+                      const y = 155 - (Math.max(-0.5, Math.min(4, v)) / 4) * 135;
+                      return (
+                        <g key={i}>
+                          <circle cx={x} cy={y} r="3" fill="#34d399" />
+                          <text
+                            x={x}
+                            y="174"
+                            textAnchor="middle"
+                            fill="rgba(255,255,255,0.5)"
+                            fontSize="9"
+                          >
+                            {i + 1}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </svg>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {[
+                    { title: 'Starting Shanten Distribution', data: report.start_shanten_dist },
+                    { title: 'Ending Shanten Distribution', data: report.end_shanten_dist },
+                  ].map((box) => (
+                    <div key={box.title} className="rounded-xl border border-white/10 bg-white/5 p-3">
+                      <h4 className="mb-2 text-xs font-bold opacity-80">{box.title}</h4>
+                      <div className="space-y-1.5 text-xs">
+                        {Object.entries(box.data).map(([sh, cnt]) => {
+                          const pct = (cnt / report.hands_played) * 100;
+                          return (
+                            <div key={sh} className="flex items-center gap-2">
+                              <span className="w-16 font-semibold">
+                                {sh === '-1' ? 'Win (-1)' : sh === '0' ? 'Tenpai' : `${sh}-sh`}
+                              </span>
+                              <div className="h-2.5 flex-1 overflow-hidden rounded bg-white/10">
+                                <div
+                                  className="h-full bg-emerald-400"
+                                  style={{ width: `${Math.min(100, pct)}%` }}
+                                />
+                              </div>
+                              <span className="w-20 text-right opacity-80">
+                                {cnt} ({pct.toFixed(1)}%)
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: WINNING YAKU % */}
+            {tab === 'win_yaku' && (
+              <div className="space-y-2 text-xs">
+                {report.yaku_stats.length === 0 ? (
+                  <p className="opacity-60">No wins in filtered sample.</p>
+                ) : (
+                  report.yaku_stats.map((row) => (
+                    <div key={row.yaku} className="flex items-center gap-3">
+                      <span className="w-40 truncate font-medium">
+                        {t(`yaku:${row.yaku}`, { defaultValue: row.yaku })}
+                      </span>
+                      <div className="h-3 flex-1 overflow-hidden rounded bg-white/10">
+                        <div
+                          className="h-full bg-emerald-400"
+                          style={{ width: `${Math.min(100, row.pct_of_wins)}%` }}
+                        />
+                      </div>
+                      <span className="w-24 text-right font-semibold">
+                        {row.pct_of_wins.toFixed(1)}% ({row.count})
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* TAB 4: WINNING SCORE DISTRIBUTION */}
+            {tab === 'score' && (
+              <div className="space-y-2 text-xs">
+                {report.score_buckets.map((b) => (
+                  <div key={b.label} className="flex items-center gap-3">
+                    <span className="w-52 truncate font-medium">{b.label}</span>
+                    <div className="h-3.5 flex-1 overflow-hidden rounded bg-white/10">
+                      <div
+                        className="h-full bg-amber-400"
+                        style={{ width: `${Math.min(100, b.pct_of_wins)}%` }}
+                      />
+                    </div>
+                    <span className="w-24 text-right font-semibold">
+                      {b.count} ({b.pct_of_wins.toFixed(1)}%)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* TAB 5: TILE ANALYSIS (34-TILE FREQUENCY) */}
+            {tab === 'tiles' && (
+              <div className="overflow-x-auto" dir="ltr">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 opacity-70">
+                      <th className="py-1.5">Tile</th>
+                      <th className="py-1.5">Code</th>
+                      <th className="py-1.5 text-right">In Tenpai</th>
+                      <th className="py-1.5 text-right">In Wins</th>
+                      <th className="py-1.5 text-right">Winning Tile</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {report.tile_stats.map((row) => (
+                      <tr key={row.kind} className="hover:bg-white/5">
+                        <td className="py-1">
+                          <TileView
+                            tile={{ kind: row.kind, is_red: false }}
+                            size="xs"
+                            theme={settings.theme}
+                          />
+                        </td>
+                        <td className="py-1 font-mono opacity-80">{kindToMpsz(row.kind)}</td>
+                        <td className="py-1 text-right">{row.in_tenpai_count}</td>
+                        <td className="py-1 text-right">{row.in_win_count}</td>
+                        <td className="py-1 text-right font-bold text-emerald-300">
+                          {row.winning_tile_count}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* TAB 6: DETAILED YAKU ANALYSIS */}
+            {tab === 'yaku_detail' && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 opacity-70">
+                      <th className="py-1.5">Yaku</th>
+                      <th className="py-1.5 text-right">Count</th>
+                      <th className="py-1.5 text-right">% of Wins</th>
+                      <th className="py-1.5 text-right">% of All Hands</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {report.yaku_stats.map((row) => (
+                      <tr key={row.yaku} className="hover:bg-white/5">
+                        <td className="py-1.5 font-medium">
+                          {t(`yaku:${row.yaku}`, { defaultValue: row.yaku })}
+                        </td>
+                        <td className="py-1.5 text-right">{row.count}</td>
+                        <td className="py-1.5 text-right font-semibold text-emerald-300">
+                          {row.pct_of_wins.toFixed(2)}%
+                        </td>
+                        <td className="py-1.5 text-right opacity-80">
+                          {row.pct_of_all_hands.toFixed(2)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* TAB 7: BLUNDER REVIEW QUEUE */}
+            {tab === 'blunders' && (
+              <div className="space-y-2">
+                {blunderHands.length === 0 ? (
+                  <p className="text-sm opacity-65">
+                    No EV leaks recorded yet! Play with Assist Mode enabled to track cumulative EV loss per hand.
+                  </p>
+                ) : (
+                  blunderHands.map((rec, idx) => (
+                    <div
+                      key={rec.id ?? idx}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-mono font-bold text-emerald-200">
+                          {rec.initial_mpsz}
+                        </div>
+                        <div className="opacity-70">
+                          Start {rec.starting_shanten}-sh → End {rec.ending_shanten === -1 ? 'Win' : `${rec.ending_shanten}-sh`} ·{' '}
+                          {rec.won ? `${rec.score.toLocaleString()} pts` : 'Draw'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold text-rose-300">
+                          -{Math.round(rec.total_ev_loss).toLocaleString()} EV
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleReplay(rec)}
+                          className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+                        >
+                          <Play className="h-3 w-3" />
+                          Replay
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};
