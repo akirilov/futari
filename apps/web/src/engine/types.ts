@@ -184,6 +184,8 @@ export interface ScoreResult {
   uradora: number;
 }
 
+export type TurnActionKind = 'discard' | 'riichi' | 'dama';
+
 export interface TurnLogEntry {
   turn: number;
   hand13: Tile[];
@@ -198,8 +200,20 @@ export interface TurnLogEntry {
   chosen_ev: number | null;
   best_ev: number | null;
   best_discard: Tile | null;
+  best_action?: TurnActionKind;
   ev_loss: number;
   grade: AssistGrade | null;
+}
+
+export function gradeFromEvRatio(ev: number, bestEv: number): AssistGrade {
+  if (bestEv <= 1e-6) return 'optimal';
+  const ratio = ev / bestEv;
+  if (ratio >= 0.9999) return 'optimal';
+  if (ratio >= 0.9) return 'excellent';
+  if (ratio >= 0.8) return 'good';
+  if (ratio >= 0.7) return 'fair';
+  if (ratio >= 0.6) return 'poor';
+  return 'blunder';
 }
 
 export interface HandRecord {

@@ -1503,101 +1503,132 @@ export const PlayView: React.FC<PlayViewProps> = ({
           </div>
 
           {/* Hand Completion Overlay (Win or Draw) */}
-          {game && game.finished !== 'playing' && (
-            <div className="mb-5 rounded-xl border border-amber-400/40 bg-slate-950/85 p-4 text-slate-100 shadow-lg backdrop-blur">
-              {game.finished === 'win' && game.scoreResult ? (
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-lg font-extrabold text-amber-300">
-                      <Trophy className="h-5 w-5" />
-                      <span>{t('mahjong:status_agari')}</span>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-2xl font-black text-emerald-300 tabular-nums">
-                        {game.scoreResult.points.toLocaleString()} pts
-                      </div>
-                      <div className="text-xs text-slate-300 tabular-nums">
-                        {game.scoreResult.han} Han {game.scoreResult.fu} Fu ·{' '}
-                        {game.scoreResult.tier.replace('_', ' ').toUpperCase()}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {game.scoreResult.yaku.map((y, idx) => (
-                      <span
-                        key={idx}
-                        className="rounded-md bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-xs font-medium text-emerald-200"
-                      >
-                        {t(`yaku:${y.yaku}`, { defaultValue: y.yaku })} ({y.han})
-                      </span>
-                    ))}
-                    {game.scoreResult.dora > 0 && (
-                      <span className="rounded-md bg-amber-500/20 border border-amber-400/30 px-2 py-0.5 text-xs font-medium text-amber-200">
-                        {t('yaku:dora')} ({game.scoreResult.dora})
-                      </span>
-                    )}
-                    {game.scoreResult.akadora > 0 && (
-                      <span className="rounded-md bg-rose-500/20 border border-rose-400/30 px-2 py-0.5 text-xs font-medium text-rose-200">
-                        {t('yaku:akadora')} ({game.scoreResult.akadora})
-                      </span>
-                    )}
-                    {game.scoreResult.uradora > 0 && (
-                      <span className="rounded-md bg-purple-500/20 border border-purple-400/30 px-2 py-0.5 text-xs font-medium text-purple-200">
-                        {t('yaku:uradora')} ({game.scoreResult.uradora})
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between">
-                  <span className="text-base font-bold text-slate-200">
-                    {currentShanten === 0
-                      ? t('mahjong:status_ryuukyoku_tenpai')
-                      : t('mahjong:status_ryuukyoku_noten')}
-                  </span>
-                  <span className="text-xs text-slate-400 tabular-nums">
-                    Total EV Loss: -{Math.round(game.totalEvLoss)} pts
-                  </span>
-                </div>
-              )}
+          {game && game.finished !== 'playing' && (() => {
+            const analyzedTurns = game.turnLog.filter(
+              (tr) => !tr.was_riichi_locked && tr.ev_computed,
+            ).length;
+            const analyzableTurns = game.turnLog.filter(
+              (tr) => !tr.was_riichi_locked && tr.shanten_before <= 3,
+            ).length;
+            const mistakeCount = game.turnLog.filter(
+              (tr) =>
+                !tr.was_riichi_locked &&
+                tr.ev_computed &&
+                (tr.ev_loss >= 15 ||
+                  (tr.grade !== null &&
+                    tr.grade !== 'optimal' &&
+                    tr.grade !== 'excellent')),
+            ).length;
+            const roundedEvLoss = Math.round(game.totalEvLoss);
+            const unanalyzedSummary = !settings.assistEnabled
+              ? `${t('mahjong:review_analysis_disabled')}${finishedRecord && game.turnLog.length > 0 ? ' · open Review to analyze' : ''}`
+              : analyzableTurns === 0
+                ? 'No ≤3-shanten turns to analyze'
+                : 'Not EV-analyzed (above Assist shanten threshold)';
 
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
-                <span className="text-xs text-slate-300 tabular-nums">
-                  {t('mahjong:review_mistakes_summary', {
-                    count: game.turnLog.filter(
-                      (tr) =>
-                        !tr.was_riichi_locked &&
-                        tr.ev_computed &&
-                        (tr.ev_loss >= 15 ||
-                          (tr.grade !== null &&
-                            tr.grade !== 'optimal' &&
-                            tr.grade !== 'excellent')),
-                    ).length,
-                    loss: Math.round(game.totalEvLoss),
-                  })}
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {finishedRecord && game.turnLog.length > 0 && (
+            return (
+              <div className="mb-5 rounded-xl border border-amber-400/40 bg-slate-950/85 p-4 text-slate-100 shadow-lg backdrop-blur">
+                {game.finished === 'win' && game.scoreResult ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-lg font-extrabold text-amber-300">
+                        <Trophy className="h-5 w-5" />
+                        <span>{t('mahjong:status_agari')}</span>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-2xl font-black text-emerald-300 tabular-nums">
+                          {game.scoreResult.points.toLocaleString()} pts
+                        </div>
+                        <div className="text-xs text-slate-300 tabular-nums">
+                          {game.scoreResult.han} Han {game.scoreResult.fu} Fu ·{' '}
+                          {game.scoreResult.tier.replace('_', ' ').toUpperCase()}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {game.scoreResult.yaku.map((y, idx) => (
+                        <span
+                          key={idx}
+                          className="rounded-md bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-xs font-medium text-emerald-200"
+                        >
+                          {t(`yaku:${y.yaku}`, { defaultValue: y.yaku })} ({y.han})
+                        </span>
+                      ))}
+                      {game.scoreResult.dora > 0 && (
+                        <span className="rounded-md bg-amber-500/20 border border-amber-400/30 px-2 py-0.5 text-xs font-medium text-amber-200">
+                          {t('yaku:dora')} ({game.scoreResult.dora})
+                        </span>
+                      )}
+                      {game.scoreResult.akadora > 0 && (
+                        <span className="rounded-md bg-rose-500/20 border border-rose-400/30 px-2 py-0.5 text-xs font-medium text-rose-200">
+                          {t('yaku:akadora')} ({game.scoreResult.akadora})
+                        </span>
+                      )}
+                      {game.scoreResult.uradora > 0 && (
+                        <span className="rounded-md bg-purple-500/20 border border-purple-400/30 px-2 py-0.5 text-xs font-medium text-purple-200">
+                          {t('yaku:uradora')} ({game.scoreResult.uradora})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-base font-bold text-slate-200">
+                      {currentShanten === 0
+                        ? t('mahjong:status_ryuukyoku_tenpai')
+                        : t('mahjong:status_ryuukyoku_noten')}
+                    </span>
+                    <span className="text-xs text-slate-400 tabular-nums">
+                      {analyzedTurns === 0
+                        ? !settings.assistEnabled
+                          ? t('mahjong:review_analysis_disabled')
+                          : t('mahjong:review_not_analyzed')
+                        : `Total EV Loss: ${roundedEvLoss > 0 ? `-${roundedEvLoss}` : '0'} pts`}
+                    </span>
+                  </div>
+                )}
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+                  <span className="text-xs text-slate-300 tabular-nums">
+                    {analyzedTurns === 0 ? (
+                      <span className="text-slate-400">{unanalyzedSummary}</span>
+                    ) : (
+                      <>
+                        {t('mahjong:review_mistakes_summary', {
+                          count: mistakeCount,
+                          loss: roundedEvLoss,
+                        })}
+                        {analyzedTurns < analyzableTurns && (
+                          <span className="ms-1.5 text-slate-400">
+                            ({analyzedTurns}/{analyzableTurns} turns analyzed)
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {finishedRecord && game.turnLog.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onReviewRecord(finishedRecord)}
+                        className="futari-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs text-amber-200"
+                      >
+                        <History className="h-3.5 w-3.5" />
+                        {t('mahjong:review_btn_open')}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => onReviewRecord(finishedRecord)}
-                      className="futari-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs text-amber-200"
+                      onClick={() => void startNewHand(undefined, true)}
+                      className="futari-btn-primary px-4 py-1.5 text-sm"
                     >
-                      <History className="h-3.5 w-3.5" />
-                      {t('mahjong:review_btn_open')}
+                      {t('common:btn_new_hand')} (Enter / F2)
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void startNewHand(undefined, true)}
-                    className="futari-btn-primary px-4 py-1.5 text-sm"
-                  >
-                    {t('common:btn_new_hand')} (Enter / F2)
-                  </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Armed Riichi Prompt Banner */}
           {riichiArmed && (

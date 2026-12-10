@@ -51,6 +51,37 @@ const DEFAULT_FILTER: AnalysisFilter = {
   yaku_logic: 'and',
 };
 
+function matchesAnalysisFilter(records: HandRecord[], filter: AnalysisFilter): HandRecord[] {
+  let filtered = records.filter((r) => {
+    if (filter.mode !== null && r.mode !== filter.mode) return false;
+    if (filter.min_start_shanten !== null && r.starting_shanten < filter.min_start_shanten) return false;
+    if (filter.max_start_shanten !== null && r.starting_shanten > filter.max_start_shanten) return false;
+    if (filter.min_end_shanten !== null && r.ending_shanten < filter.min_end_shanten) return false;
+    if (filter.max_end_shanten !== null && r.ending_shanten > filter.max_end_shanten) return false;
+    if (filter.riichi !== null && r.riichi !== filter.riichi) return false;
+    if (filter.required_yaku.length > 0) {
+      const logic = filter.yaku_logic ?? 'and';
+      const matched =
+        logic === 'and'
+          ? filter.required_yaku.every((y) => r.yaku.includes(y))
+          : filter.required_yaku.some((y) => r.yaku.includes(y));
+      if (!matched) return false;
+    }
+    return true;
+  });
+  if (filter.recent_n !== null && filtered.length > filter.recent_n) {
+    filtered = filtered.slice(filtered.length - filter.recent_n);
+  }
+  return filtered;
+}
+
+function hasEvAnalysis(rec: HandRecord): boolean {
+  if (rec.turn_log && rec.turn_log.length > 0) {
+    return rec.turn_log.some((tr) => !tr.was_riichi_locked && tr.ev_computed);
+  }
+  return rec.total_ev_loss > 0;
+}
+
 export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
   settings,
   initialSource = 'player',
@@ -145,6 +176,20 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
     }
     return [...playerHands].reverse().slice(0, 60);
   }, [historyFilter, playerHands]);
+
+  const playerEvStats = useMemo(() => {
+    const filtered = matchesAnalysisFilter(playerHands, filter);
+    const analyzed = filtered.filter(hasEvAnalysis);
+    const avgEvLoss =
+      analyzed.length > 0
+        ? analyzed.reduce((acc, h) => acc + h.total_ev_loss, 0) / analyzed.length
+        : null;
+    return {
+      totalCount: filtered.length,
+      analyzedCount: analyzed.length,
+      avgEvLoss,
+    };
+  }, [filter, playerHands]);
 
   const handleReplay = async (rec: HandRecord) => {
     try {
@@ -479,57 +524,89 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
             {/* TAB 1: OVERVIEW */}
             {tab === 'overview' && (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {[
-                  { label: t('mahjong:metric_hands'), val: report.hands_played.toLocaleString() },
-                  {
-                    label: t('mahjong:metric_ev'),
-                    val: `${Math.round(report.expected_value).toLocaleString()} pts`,
-                    delta: deltaBadge(report.expected_value, comBaseline?.expected_value),
-                  },
-                  {
-                    label: t('mahjong:metric_avg_score'),
-                    val: `${Math.round(report.avg_win_score).toLocaleString()} pts`,
-                    delta: deltaBadge(report.avg_win_score, comBaseline?.avg_win_score),
-                  },
-                  {
-                    label: t('mahjong:metric_win_rate'),
-                    val: fmtPct(report.win_rate),
-                    delta: deltaBadge(report.win_rate, comBaseline?.win_rate, true),
-                  },
-                  {
-                    label: t('mahjong:metric_tenpai_rate'),
-                    val: fmtPct(report.tenpai_rate),
-                    delta: deltaBadge(report.tenpai_rate, comBaseline?.tenpai_rate, true),
-                  },
-                  { label: t('mahjong:metric_noten_rate'), val: fmtPct(report.noten_rate) },
-                  { label: t('mahjong:metric_riichi_rate'), val: fmtPct(report.riichi_rate) },
-                  {
-                    label: t('mahjong:metric_riichi_success'),
-                    val: fmtPct(report.riichi_success_rate),
-                  },
-                  {
-                    label: t('mahjong:metric_avg_riichi_turn'),
-                    val: report.avg_riichi_turn.toFixed(2),
-                  },
-                  {
-                    label: t('mahjong:metric_avg_tenpai_turn'),
-                    val: report.avg_tenpai_turn.toFixed(2),
-                  },
-                  {
-                    label: t('mahjong:metric_avg_win_turn'),
-                    val: report.avg_win_turn.toFixed(2),
-                  },
-                  {
-                    label: t('mahjong:metric_avg_ev_loss'),
-                    val: `-${Math.round(report.avg_ev_loss_per_hand)} pts`,
-                  },
-                ].map((kpi) => (
+                {(
+                  [
+                    { label: t('mahjong:metric_hands'), val: report.hands_played.toLocaleString() },
+                    {
+                      label: t('mahjong:metric_ev'),
+                      val: `${Math.round(report.expected_value).toLocaleString()} pts`,
+                      delta: deltaBadge(report.expected_value, comBaseline?.expected_value),
+                    },
+                    {
+                      label: t('mahjong:metric_avg_score'),
+                      val: `${Math.round(report.avg_win_score).toLocaleString()} pts`,
+                      delta: deltaBadge(report.avg_win_score, comBaseline?.avg_win_score),
+                    },
+                    {
+                      label: t('mahjong:metric_win_rate'),
+                      val: fmtPct(report.win_rate),
+                      delta: deltaBadge(report.win_rate, comBaseline?.win_rate, true),
+                    },
+                    {
+                      label: t('mahjong:metric_tenpai_rate'),
+                      val: fmtPct(report.tenpai_rate),
+                      delta: deltaBadge(report.tenpai_rate, comBaseline?.tenpai_rate, true),
+                    },
+                    { label: t('mahjong:metric_noten_rate'), val: fmtPct(report.noten_rate) },
+                    { label: t('mahjong:metric_riichi_rate'), val: fmtPct(report.riichi_rate) },
+                    {
+                      label: t('mahjong:metric_riichi_success'),
+                      val: fmtPct(report.riichi_success_rate),
+                    },
+                    {
+                      label: t('mahjong:metric_avg_riichi_turn'),
+                      val: report.avg_riichi_turn.toFixed(2),
+                    },
+                    {
+                      label: t('mahjong:metric_avg_tenpai_turn'),
+                      val: report.avg_tenpai_turn.toFixed(2),
+                    },
+                    {
+                      label: t('mahjong:metric_avg_win_turn'),
+                      val: report.avg_win_turn.toFixed(2),
+                    },
+                    {
+                      label: t('mahjong:metric_avg_ev_loss'),
+                      ...(source === 'player'
+                        ? playerEvStats.analyzedCount === 0
+                          ? {
+                              val: !settings.assistEnabled
+                                ? 'Disabled (Assist off)'
+                                : t('mahjong:review_not_analyzed'),
+                              muted: true,
+                            }
+                          : {
+                              val: `${Math.round(playerEvStats.avgEvLoss ?? 0) > 0 ? `-${Math.round(playerEvStats.avgEvLoss ?? 0).toLocaleString()}` : '0'} pts`,
+                              subnote:
+                                playerEvStats.analyzedCount < playerEvStats.totalCount
+                                  ? `${playerEvStats.analyzedCount}/${playerEvStats.totalCount} analyzed`
+                                  : undefined,
+                            }
+                        : {
+                            val: `${Math.round(report.avg_ev_loss_per_hand) > 0 ? `-${Math.round(report.avg_ev_loss_per_hand).toLocaleString()}` : '0'} pts`,
+                          }),
+                    },
+                  ] as Array<{
+                    label: string;
+                    val: string;
+                    delta?: React.ReactNode;
+                    muted?: boolean;
+                    subnote?: string;
+                  }>
+                ).map((kpi) => (
                   <div key={kpi.label} className="rounded-xl border border-white/10 bg-white/5 p-3">
                     <div className="text-[11px] opacity-70">{kpi.label}</div>
-                    <div className="mt-1 text-lg font-extrabold">
+                    <div
+                      className={`mt-1 ${
+                        kpi.muted ? 'text-sm font-semibold opacity-65' : 'text-lg font-extrabold'
+                      }`}
+                    >
                       {kpi.val}
                       {kpi.delta}
                     </div>
+                    {kpi.subnote && (
+                      <div className="mt-0.5 text-[10px] opacity-60">{kpi.subnote}</div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -770,6 +847,10 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                 ) : (
                   savedRunList.map((rec, idx) => {
                     const hasLog = Boolean(rec.turn_log && rec.turn_log.length > 0);
+                    const analyzedTurns =
+                      rec.turn_log?.filter((tr) => !tr.was_riichi_locked && tr.ev_computed).length ?? 0;
+                    const analyzableTurns =
+                      rec.turn_log?.filter((tr) => !tr.was_riichi_locked && tr.shanten_before <= 3).length ?? 0;
                     const mistakeCount =
                       rec.turn_log?.filter(
                         (tr) =>
@@ -807,17 +888,30 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`font-bold ${
-                              rec.total_ev_loss >= 15 ? 'text-rose-300' : 'text-emerald-300'
-                            }`}
-                          >
-                            {mistakeCount > 0
-                              ? `${mistakeCount} err · -${Math.round(rec.total_ev_loss)} EV`
-                              : rec.total_ev_loss >= 1
-                                ? `-${Math.round(rec.total_ev_loss)} EV`
-                                : '0 EV loss'}
-                          </span>
+                          {hasLog && analyzedTurns === 0 ? (
+                            <span className="font-semibold opacity-60">
+                              {analyzableTurns === 0
+                                ? 'No ≤3-sh turns'
+                                : t('mahjong:review_not_analyzed')}
+                            </span>
+                          ) : (
+                            <span
+                              className={`font-bold ${
+                                rec.total_ev_loss >= 15 ? 'text-rose-300' : 'text-emerald-300'
+                              }`}
+                            >
+                              {mistakeCount > 0
+                                ? `${mistakeCount} err · -${Math.round(rec.total_ev_loss)} EV`
+                                : rec.total_ev_loss >= 1
+                                  ? `-${Math.round(rec.total_ev_loss)} EV`
+                                  : '0 EV loss'}
+                              {hasLog && analyzedTurns < analyzableTurns && (
+                                <span className="ms-1 font-normal opacity-65">
+                                  ({analyzedTurns}/{analyzableTurns})
+                                </span>
+                              )}
+                            </span>
+                          )}
                           {hasLog && (
                             <button
                               type="button"
