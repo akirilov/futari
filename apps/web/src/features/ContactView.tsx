@@ -1,5 +1,5 @@
 import React from 'react';
-import { Code2, Cpu, ExternalLink, HeartHandshake, MessageSquarePlus } from 'lucide-react';
+import { Code2, Coffee, Cpu, ExternalLink, HeartHandshake, MessageSquarePlus } from 'lucide-react';
 
 interface ContactViewProps {
   onOpenFeedback: () => void;
@@ -103,6 +103,25 @@ export const ContactView: React.FC<ContactViewProps> = ({ onOpenFeedback }) => {
             this tool and actively guiding it, not just typing vague wishes into a chatbox.
           </li>
         </ul>
+      </section>
+
+      <section className="futari-panel flex flex-wrap items-center justify-between gap-3 p-5 text-xs">
+        <div>
+          <div className="text-sm font-bold">Support Futari</div>
+          <p className="mt-0.5 opacity-75">
+            If Futari helps your Riichi game, you can help cover hosting and coffee.
+          </p>
+        </div>
+        <a
+          href="https://www.buymeacoffee.com/linklocked"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-2 rounded-lg border border-black/80 bg-[#FFDD00] px-4 py-2 text-xs font-extrabold text-black shadow transition hover:brightness-95"
+        >
+          <Coffee className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Buy me a coffee</span>
+          <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
+        </a>
       </section>
 
       <section className="futari-panel flex flex-wrap items-center justify-between gap-3 p-5 text-xs">
