@@ -28,6 +28,7 @@ import {
 } from '../engine/types';
 import { updateHandRecord, type AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
+import { TableWindBadge } from '../components/TableWindBadge';
 import { Term } from '../i18n/Term';
 
 interface HandReviewViewProps {
@@ -532,6 +533,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                     Declared Riichi
                   </span>
                 )}
+                <TableWindBadge
+                  roundWind={reviewRules.round_wind}
+                  seatWind={reviewRules.seat_wind}
+                />
               </div>
 
               <div className="flex items-center gap-2.5 rounded-xl bg-black/30 px-3 py-1.5" dir="ltr">

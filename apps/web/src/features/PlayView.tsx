@@ -34,6 +34,7 @@ import {
 import type { AppSettings } from '../storage/db';
 import { saveHandRecord } from '../storage/db';
 import { TileView } from '../components/TileView';
+import { TableWindBadge, TableWindModal } from '../components/TableWindBadge';
 import { playRiichiSound, playTileDiscardSound, playTsumoWinSound } from '../components/sound';
 import { Term } from '../i18n/Term';
 
@@ -94,6 +95,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [showEvPanel, setShowEvPanel] = useState<boolean>(true);
   const [riichiModal, setRiichiModal] = useState<RiichiDecisionResult | null>(null);
+  const [windModalOpen, setWindModalOpen] = useState<boolean>(false);
   const [quizLocked, setQuizLocked] = useState<boolean>(false);
   const [quizFeedback, setQuizFeedback] = useState<DiscardAnalysis | null>(null);
   const [currentShanten, setCurrentShanten] = useState<number>(3);
@@ -671,6 +673,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
   // Keyboard shortcuts matching classic HMR + modern single-key discards
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (windModalOpen) return;
+      if (riichiModal) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setRiichiModal(null);
+        }
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
 
@@ -764,8 +774,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
     onNotify,
     onUpdateSettings,
     performDiscard,
+    riichiModal,
     settings.rules,
     startNewHand,
+    windModalOpen,
   ]);
 
   // Build quick lookup map from tileKey -> DiscardAnalysis for Assist Badges
@@ -821,7 +833,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       className="grid grid-cols-1 gap-4 xl:grid-cols-12"
       onMouseDown={(e) => {
         // Middle-click anywhere on play surface advances to next hand (HMR parity)
-        if (e.button === 1) {
+        if (e.button === 1 && !windModalOpen && !riichiModal) {
           e.preventDefault();
           void startNewHand();
         }
@@ -967,10 +979,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   {t('mahjong:status_riichi_locked')}
                 </span>
               )}
-              <span className="rounded bg-black/25 px-2 py-0.5 text-[11px] opacity-80">
-                {t(`mahjong:preset_${settings.rules.preset}`)} ·{' '}
-                {t(`mahjong:wind_${settings.rules.round_wind}`)} /{' '}
-                {t(`mahjong:wind_${settings.rules.seat_wind}`)}
+              <TableWindBadge
+                roundWind={settings.rules.round_wind}
+                seatWind={settings.rules.seat_wind}
+                onClick={() => setWindModalOpen(true)}
+              />
+              <span className="rounded-full border border-white/10 bg-black/25 px-2.5 py-0.5 text-[11px] font-medium text-slate-200/85">
+                {t(`mahjong:preset_${settings.rules.preset}`)}
               </span>
             </div>
 
@@ -1380,6 +1395,27 @@ export const PlayView: React.FC<PlayViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Table & Seat Wind Picker Modal */}
+      {windModalOpen && (
+        <TableWindModal
+          roundWind={settings.rules.round_wind}
+          seatWind={settings.rules.seat_wind}
+          theme={settings.theme}
+          indicesMode={settings.tileIndices}
+          colorblindMarkers={settings.colorblindMarkers}
+          onChange={({ round_wind, seat_wind }) =>
+            onUpdateSettings({
+              rules: {
+                ...settings.rules,
+                round_wind,
+                seat_wind,
+              },
+            })
+          }
+          onClose={() => setWindModalOpen(false)}
+        />
+      )}
 
       {/* Riichi vs Dama Judgment Modal */}
       {riichiModal && (
