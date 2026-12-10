@@ -204,7 +204,7 @@ export const App: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-[1440px] px-4 pt-4">
+      <main className="mx-auto max-w-[1440px] px-2 pt-3 sm:px-4 sm:pt-4">
         {route === 'play' && (
           <PlayView
             settings={settings}

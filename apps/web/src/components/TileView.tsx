@@ -14,7 +14,7 @@ import {
 export interface TileViewProps {
   tile?: Tile;
   faceDown?: boolean;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'hand';
   theme?: ThemeId;
   indicesMode?: TileIndicesMode;
   colorblindMarkers?: boolean;
@@ -34,7 +34,8 @@ const SIZE_CLASSES: Record<NonNullable<TileViewProps['size']>, string> = {
   xs: 'w-7 h-9',
   sm: 'w-9 h-12',
   md: 'w-11 h-15 sm:w-12 sm:h-16',
-  lg: 'w-[clamp(2rem,6vw,3.35rem)] aspect-[3/4]',
+  lg: 'w-12 h-16 sm:w-14 sm:h-20',
+  hand: 'w-full aspect-[3/4]',
 };
 
 const GRADE_COLORS: Record<AssistGrade, string> = {
@@ -83,15 +84,17 @@ export const TileView: React.FC<TileViewProps> = ({
           : `-${Math.round(assistEvLoss ?? 0)}`
       : null;
 
+  const isHand = size === 'hand';
+
   const tileBody = (
     <div
       dir="ltr"
       className={[
-        'relative inline-flex select-none items-center justify-center rounded-md transition-transform duration-100',
+        'pointer-events-none relative inline-flex select-none items-center justify-center rounded-md transition-transform duration-100',
         SIZE_CLASSES[size],
         rotated ? 'rotate-90 mx-2' : '',
-        selected ? '-translate-y-2.5 ring-2 ring-amber-400 shadow-lg shadow-amber-500/30' : '',
-        interactive ? 'hover:-translate-y-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300' : '',
+        selected ? '-translate-y-2 ring-2 ring-amber-400 shadow-lg shadow-amber-500/30' : '',
+        interactive ? 'group-hover:-translate-y-1.5' : '',
         colorblindMarkers && tile?.is_red ? 'ring-2 ring-fuchsia-400' : '',
       ].join(' ')}
     >
@@ -159,7 +162,15 @@ export const TileView: React.FC<TileViewProps> = ({
     </div>
   );
 
-  const wrapperClass = isDrawnGap ? 'ms-3 sm:ms-4 inline-flex' : 'inline-flex';
+  const wrapperClass = isHand
+    ? [
+        'inline-flex flex-1 min-w-0 max-w-[3.4rem]',
+        'max-[460px]:flex-none max-[460px]:w-[calc((100%-20px)/7)]',
+        isDrawnGap ? 'ms-1.5 sm:ms-3 max-[460px]:ms-0' : '',
+      ].join(' ')
+    : isDrawnGap
+      ? 'ms-3 sm:ms-4 inline-flex'
+      : 'inline-flex';
 
   if (interactive) {
     return (
@@ -173,7 +184,7 @@ export const TileView: React.FC<TileViewProps> = ({
           }
         }}
         aria-label={faceDown || !tile ? 'Tile back' : tileAccessibleName(tile)}
-        className={`${wrapperClass} bg-transparent p-0 border-0`}
+        className={`group ${wrapperClass} cursor-pointer bg-transparent p-0 border-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}
       >
         {tileBody}
       </button>

@@ -859,7 +859,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         )}
 
         {/* Felt Table Surface */}
-        <div className="futari-table relative rounded-2xl border border-white/15 p-4 sm:p-5 shadow-2xl">
+        <div className="futari-table relative rounded-2xl border border-white/15 p-2.5 sm:p-4 md:p-5 shadow-2xl">
           {/* Status Header: Turn, Shanten, Dora / Uradora */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
@@ -1023,16 +1023,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </div>
           )}
 
-          {/* Player 13 + 1 Hand Rack */}
-          <div className="pb-5 pt-4 overflow-x-auto" dir="ltr">
-            <div className="flex flex-nowrap items-end justify-center gap-0.5 sm:gap-1 min-w-fit">
+          {/* Player 13 + 1 Hand Rack (fluid single-row >=461px, clean 7x2 grid wrap on narrow mobile, zero scroll) */}
+          <div className="pb-5 pt-4" dir="ltr">
+            <div className="mx-auto flex w-full flex-nowrap items-end justify-center gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-4">
               {hand14.map((tile, idx) => {
                 const assistInfo = assistByTile.get(tileKey(tile));
                 return (
                   <TileView
                     key={`${idx}-${tile.kind}-${tile.is_red}`}
                     tile={tile}
-                    size="lg"
+                    size="hand"
                     theme={settings.theme}
                     indicesMode={settings.tileIndices}
                     colorblindMarkers={settings.colorblindMarkers}
