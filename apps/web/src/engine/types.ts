@@ -1,6 +1,52 @@
 export type RulePreset = 'mahjong_soul' | 'tenhou' | 'classic_hmr' | 'custom';
 export type PracticeMode = 'normal' | 'chinitsu' | 'honitsu' | 'kokushi';
 export type Wind = 'east' | 'south' | 'west' | 'north';
+export type WindProgressionMode = 'fixed' | 'random' | 'tonpuu' | 'hanchan';
+
+export interface KyokuSlot {
+  roundWind: Wind;
+  seatWind: Wind;
+  kyokuNum: number;
+  shortLabel: string;
+  fullLabel: string;
+}
+
+export const TONPUU_SEQUENCE: KyokuSlot[] = [
+  { roundWind: 'east', seatWind: 'east', kyokuNum: 1, shortLabel: 'E1', fullLabel: 'East 1' },
+  { roundWind: 'east', seatWind: 'north', kyokuNum: 2, shortLabel: 'E2', fullLabel: 'East 2' },
+  { roundWind: 'east', seatWind: 'west', kyokuNum: 3, shortLabel: 'E3', fullLabel: 'East 3' },
+  { roundWind: 'east', seatWind: 'south', kyokuNum: 4, shortLabel: 'E4', fullLabel: 'East 4' },
+];
+
+export const HANCHAN_SEQUENCE: KyokuSlot[] = [
+  ...TONPUU_SEQUENCE,
+  { roundWind: 'south', seatWind: 'east', kyokuNum: 1, shortLabel: 'S1', fullLabel: 'South 1' },
+  { roundWind: 'south', seatWind: 'north', kyokuNum: 2, shortLabel: 'S2', fullLabel: 'South 2' },
+  { roundWind: 'south', seatWind: 'west', kyokuNum: 3, shortLabel: 'S3', fullLabel: 'South 3' },
+  { roundWind: 'south', seatWind: 'south', kyokuNum: 4, shortLabel: 'S4', fullLabel: 'South 4' },
+];
+
+export function getWindSequence(mode: WindProgressionMode): KyokuSlot[] | null {
+  if (mode === 'tonpuu') return TONPUU_SEQUENCE;
+  if (mode === 'hanchan') return HANCHAN_SEQUENCE;
+  return null;
+}
+
+export function getKyokuSlot(mode: WindProgressionMode, kyokuIndex: number): KyokuSlot | null {
+  const seq = getWindSequence(mode);
+  if (!seq) return null;
+  const clamped = Math.max(0, Math.min(seq.length - 1, Math.trunc(kyokuIndex)));
+  return seq[clamped];
+}
+
+export function pickRandomWinds(): { round_wind: Wind; seat_wind: Wind } {
+  const rounds: Wind[] = ['east', 'south'];
+  const seats: Wind[] = ['east', 'south', 'west', 'north'];
+  return {
+    round_wind: rounds[Math.floor(Math.random() * rounds.length)],
+    seat_wind: seats[Math.floor(Math.random() * seats.length)],
+  };
+}
 export type AssistGrade = 'optimal' | 'excellent' | 'good' | 'fair' | 'poor' | 'blunder';
 export type YakuFilterLogic = 'and' | 'or';
 export type TerminologyPreset = 'romaji' | 'translated' | 'jp_kanji';
@@ -248,6 +294,8 @@ export interface HandRecord {
   uradora_indicator_tile?: Tile;
   turn_log?: TurnLogEntry[];
   seed?: number;
+  round_wind?: Wind;
+  seat_wind?: Wind;
 }
 
 export interface AnalysisFilter {

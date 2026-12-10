@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, ImagePlus, MessageSquarePlus, Send, Trash2, X } from 'lucide-react';
 import type { AppSettings } from '../storage/db';
+import { APP_VERSION } from '../data/changelog';
 
 interface FeedbackModalProps {
   open: boolean;
@@ -52,7 +53,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     terminology: settings.terminology,
     theme: settings.theme,
     viewport: typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : 'unknown',
-    appVersion: '0.1.0',
+    appVersion: APP_VERSION,
   };
 
   const addFiles = useCallback((fileList: FileList | File[]) => {

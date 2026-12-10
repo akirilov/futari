@@ -34,6 +34,14 @@ import { ContactView } from './features/ContactView';
 import { HandReviewView } from './features/HandReviewView';
 import { FeedbackModal } from './components/FeedbackModal';
 import { AdminFeedbackModal } from './components/AdminFeedbackModal';
+import { ChangelogModal } from './components/ChangelogModal';
+import {
+  APP_VERSION,
+  CHANGELOG_RELEASES,
+  compareVersions,
+  getReleasesSince,
+  type ChangelogRelease,
+} from './data/changelog';
 
 type ActiveRoute = 'play' | 'editor' | 'analysis' | 'simulation' | 'settings' | 'contact';
 
@@ -55,6 +63,11 @@ export const App: React.FC = () => {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
   const [showAdminInbox, setShowAdminInbox] = useState(false);
+  const [changelogModal, setChangelogModal] = useState<{
+    mode: 'update' | 'all';
+    previousVersion?: string | null;
+    releases: ChangelogRelease[];
+  } | null>(null);
   const [statsRefreshToken, setStatsRefreshToken] = useState(0);
   const [playResetNonce, setPlayResetNonce] = useState(0);
   const [lastSavedRecord, setLastSavedRecord] = useState<HandRecord | null>(null);
@@ -135,6 +148,7 @@ export const App: React.FC = () => {
           ...baseSettings,
           rules: nextRules,
           evModel: targetEvModel,
+          ...(hashQuiz.roundWind || hashQuiz.seatWind ? { windMode: 'fixed' as const } : {}),
         };
         setSettings(merged);
         setReviewState(null);
@@ -169,7 +183,24 @@ export const App: React.FC = () => {
 
         const loadedQuiz = await applyQuizHash(window.location.hash, loaded);
         if (!loadedQuiz && mounted) {
-          setSettings(loaded);
+          const hasUpdate = compareVersions(APP_VERSION, loaded.lastSeenVersion) > 0;
+          if (hasUpdate && loaded.showChangelogOnUpdate) {
+            const unseen = getReleasesSince(loaded.lastSeenVersion);
+            setSettings(loaded);
+            if (unseen.length > 0) {
+              setChangelogModal({
+                mode: 'update',
+                previousVersion: loaded.lastSeenVersion,
+                releases: unseen,
+              });
+            }
+          } else if (hasUpdate && !loaded.showChangelogOnUpdate) {
+            const synced: AppSettings = { ...loaded, lastSeenVersion: APP_VERSION };
+            setSettings(synced);
+            void saveSettings(synced);
+          } else {
+            setSettings(loaded);
+          }
         }
 
         if (mounted) setBooted(true);
@@ -328,7 +359,14 @@ export const App: React.FC = () => {
       <main className="mx-auto max-w-[1440px] px-2 pt-3 sm:px-4 sm:pt-4">
         <div className={!reviewState && route === 'play' ? '' : 'hidden'}>
           <PlayView
-            isActive={!reviewState && route === 'play'}
+            isActive={
+              !reviewState &&
+              route === 'play' &&
+              !changelogModal &&
+              !showFeedback &&
+              !showAdminInbox &&
+              !showShortcuts
+            }
             resetNonce={playResetNonce}
             settings={settings}
             onUpdateSettings={updateSettings}
@@ -402,10 +440,18 @@ export const App: React.FC = () => {
                 onUpdateSettings={updateSettings}
                 onNotify={notify}
                 onOpenAdminInbox={() => setShowAdminInbox(true)}
+                onOpenChangelog={() =>
+                  setChangelogModal({ mode: 'all', releases: CHANGELOG_RELEASES })
+                }
               />
             )}
             {route === 'contact' && (
-              <ContactView onOpenFeedback={() => setShowFeedback(true)} />
+              <ContactView
+                onOpenFeedback={() => setShowFeedback(true)}
+                onOpenChangelog={() =>
+                  setChangelogModal({ mode: 'all', releases: CHANGELOG_RELEASES })
+                }
+              />
             )}
           </>
         )}
@@ -431,6 +477,29 @@ export const App: React.FC = () => {
       <AdminFeedbackModal
         open={showAdminInbox}
         onClose={() => setShowAdminInbox(false)}
+      />
+
+      {/* Changelog / What's New Modal */}
+      <ChangelogModal
+        open={changelogModal !== null}
+        mode={changelogModal?.mode ?? 'all'}
+        theme={settings.theme}
+        previousVersion={changelogModal?.previousVersion}
+        releases={changelogModal?.releases ?? CHANGELOG_RELEASES}
+        showChangelogOnUpdate={settings.showChangelogOnUpdate}
+        onToggleShowOnUpdate={(next) => updateSettings({ showChangelogOnUpdate: next })}
+        onClose={({ dontShowAgain }) => {
+          const wasUpdate = changelogModal?.mode === 'update';
+          setChangelogModal(null);
+          if (wasUpdate) {
+            updateSettings({
+              lastSeenVersion: APP_VERSION,
+              ...(dontShowAgain ? { showChangelogOnUpdate: false } : {}),
+            });
+          } else if (settings.lastSeenVersion !== APP_VERSION) {
+            updateSettings({ lastSeenVersion: APP_VERSION });
+          }
+        }}
       />
 
       {/* Keyboard Shortcuts Modal (?) */}
@@ -464,6 +533,7 @@ export const App: React.FC = () => {
                 ['Ctrl+Z / Ctrl+Shift+Z', t('common:shortcut_undo')],
                 ['F5 / Ctrl / Shift / Ctrl+Shift+F5', t('common:shortcut_modes')],
                 ['F10 / Ctrl+F10', t('common:shortcut_analysis')],
+                ['A', 'Toggle Assist Mode'],
                 ['H', 'Toggle EV analysis panel'],
                 ['?', t('common:shortcut_help')],
               ].map(([key, desc]) => (

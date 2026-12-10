@@ -1,0 +1,94 @@
+export interface ChangelogRelease {
+  version: string;
+  date: string;
+  title?: string;
+  major: string[];
+  minor: string[];
+  bugfixes: string[];
+}
+
+export const APP_VERSION = '0.3.0';
+
+/** Fallback version assumed for returning users whose settings predate changelog tracking. */
+export const LEGACY_PREVIOUS_VERSION = '0.2.0';
+
+/**
+ * Releases ordered newest-first.
+ * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
+ */
+export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.3.0',
+    date: '2026-12-11',
+    title: 'Wind Progression, Review Riichi/Dama & Editor Polish',
+    major: [
+      'Round & Seat Wind Progression Modes: play full Tonpuu (E1–E4) or Hanchan (E1–S4) sessions with authentic seat rotation and end-of-game summaries, or use Random mode (now the default for new sessions) to roll fresh winds on every hand.',
+      'Riichi vs. Dama EV Judgment in both "What to Discard?" and Turn-by-Turn Hand Review: tenpai candidates now show Riichi/Dama recommendations and compare exact Riichi vs. Dama EV side-by-side.',
+      'Realistic (4P) Houou EV mode is now the default practice mode for new sessions.',
+    ],
+    minor: [
+      'Hover over (or tap +N on) any row’s Ukeire in "What to Discard?" or Hand Review to pop out the full, untruncated ukeire list with exact remaining tile counts.',
+      'Hand Editor now keeps the last tile added (and the 14th tile of pasted/shared hands) in the Draw slot with a Draw badge and a quick Clear button.',
+      'Added this "What’s New" Changelog popup when Futari updates, with a Settings toggle and on-demand history viewer.',
+      'Saved hand records now store the Round and Seat winds played so Hand Review always analyzes under the exact original winds.',
+    ],
+    bugfixes: [
+      'Fixed EV loss summaries displaying "-0 EV" or "0 EV loss" when Assist Mode is turned off; they now clearly indicate EV analysis is disabled or not yet run.',
+      'Fixed Hand Review "Analyze All Turns" re-analyzing already-analyzed turns and miscounting unanalyzable 4+-shanten turns.',
+      'Fixed mobile Hand Review tiles rendering too small on narrow viewports.',
+    ],
+  },
+  {
+    version: '0.2.0',
+    date: '2026-12-10',
+    title: 'Realistic 4P (Houou) EV, Armed Riichi & Furiten Badges',
+    major: [
+      'Realistic 4P (Tenhou Houou) EV mode modeling closed-Ron scoring, Riichi/Dama opponent draw factors, unbroken Ippatsu rate, Tsumo-only furiten waits, and opponent-win round cutoff.',
+      'Interactive Table & Seat Wind badge and picker modal that updates EV and scoring immediately without resetting your hand.',
+      'Toggleable armed Riichi via the Riichi (↑) button, ↑ key + tile, and mobile long-hold, with valid tenpai discard highlighting.',
+    ],
+    minor: [
+      'Exact DP furiten probability tracking with F / F XX% badges on tiles and in EV breakdown tables.',
+      'Extended Quiz & Position share links (preserving discards, mode, EV model, and winds) plus Copy MPSZ / Share buttons in Hand Review.',
+      'Added an About page with project info, AI disclaimer, and support link.',
+    ],
+    bugfixes: [
+      'Fixed Deep Tegawari toggle, live EV option updates, and Assist Mode shanten threshold clamping.',
+      'Fixed glossary tooltips being clipped behind the toolbar or table container.',
+      'Fixed undo + replay creating duplicate entries in Run History.',
+    ],
+  },
+  {
+    version: '0.1.0',
+    date: '2026-12-09',
+    title: 'Initial Open Beta Release',
+    major: [
+      'Solo Riichi Mahjong trainer powered by a client-side Rust/WASM exact analytical EV solver.',
+      'Turn-by-Turn Hand Review with mistake navigation, Detailed Analysis, COM Batch Simulation, Hand Editor, and Community Language Pack support.',
+    ],
+    minor: [
+      'Responsive 14-tile hand layout (single-row scaling on desktop/tablet and 7×2 wrap on narrow mobile screens).',
+      'Built-in Feedback form with screenshot upload support.',
+    ],
+    bugfixes: [],
+  },
+];
+
+/** Compares two numeric semver strings (e.g. "0.3.0" vs "0.2.1"). Returns >0 if a > b, <0 if a < b, 0 if equal. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da !== db) return da - db;
+  }
+  return 0;
+}
+
+/** Returns all releases strictly newer than `lastSeenVersion`, ordered newest-first. */
+export function getReleasesSince(lastSeenVersion: string | null | undefined): ChangelogRelease[] {
+  if (!lastSeenVersion) return [];
+  return CHANGELOG_RELEASES.filter((r) => compareVersions(r.version, lastSeenVersion) > 0);
+}

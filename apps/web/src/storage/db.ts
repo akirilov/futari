@@ -8,8 +8,10 @@ import type {
   TerminologyPreset,
   ThemeId,
   TileIndicesMode,
+  WindProgressionMode,
 } from '../engine/types';
 import { RULES_PRESETS } from '../engine/types';
+import { APP_VERSION, LEGACY_PREVIOUS_VERSION } from '../data/changelog';
 
 export interface UserProfile {
   id: string;
@@ -67,6 +69,10 @@ export interface AppSettings {
   realisticKDama: number;
   realisticIppatsuKeep: number;
   realisticBannerDismissed: boolean;
+  windMode: WindProgressionMode;
+  windKyokuIndex: number;
+  showChangelogOnUpdate: boolean;
+  lastSeenVersion: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -85,7 +91,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   assistShantenThreshold: 2,
   assistBadgeStyle: 'classic',
   deepTegawari: false,
-  evModel: 'solo',
+  evModel: 'realistic_4p',
   furitenAware: false,
   furitenK: 3.0,
   realisticFuriten: true,
@@ -95,6 +101,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   realisticKDama: 3.0,
   realisticIppatsuKeep: 0.85,
   realisticBannerDismissed: false,
+  windMode: 'random',
+  windKyokuIndex: 0,
+  showChangelogOnUpdate: true,
+  lastSeenVersion: APP_VERSION,
 };
 
 /** Builds consistent Rust/WASM EvOptions from persisted AppSettings. */
@@ -149,6 +159,12 @@ export async function loadOrCreateSettings(): Promise<AppSettings> {
       return {
         ...DEFAULT_SETTINGS,
         ...existing,
+        // Returning users upgrading from a build before changelog tracking existed
+        // get treated as coming from LEGACY_PREVIOUS_VERSION so they see the latest update popup.
+        lastSeenVersion:
+          typeof existing.lastSeenVersion === 'string' && existing.lastSeenVersion.length > 0
+            ? existing.lastSeenVersion
+            : LEGACY_PREVIOUS_VERSION,
         rules: { ...DEFAULT_SETTINGS.rules, ...existing.rules },
       };
     }

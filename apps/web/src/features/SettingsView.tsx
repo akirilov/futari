@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download, Globe, Plus, ShieldCheck, Trash2, Upload, User } from 'lucide-react';
+import { Download, Globe, History, Plus, ShieldCheck, Trash2, Upload, User } from 'lucide-react';
+import { APP_VERSION } from '../data/changelog';
 import {
+  getWindSequence,
+  pickRandomWinds,
   RULES_PRESETS,
   type AssistBadgeStyle,
   type RulePreset,
@@ -10,6 +13,7 @@ import {
   type ThemeId,
   type TileIndicesMode,
   type Wind,
+  type WindProgressionMode,
 } from '../engine/types';
 import {
   applyLanguageAndTerminology,
@@ -27,6 +31,7 @@ interface SettingsViewProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onNotify: (msg: string) => void;
   onOpenAdminInbox: () => void;
+  onOpenChangelog: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -34,6 +39,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateSettings,
   onNotify,
   onOpenAdminInbox,
+  onOpenChangelog,
 }) => {
   const { t } = useTranslation(['common', 'mahjong']);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
@@ -177,32 +183,101 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ))}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-          <label className="block">
-            <span className="mb-1 block opacity-75">{t('mahjong:rule_round_wind')}</span>
-            <select
-              value={settings.rules.round_wind}
-              onChange={(e) => updateRule('round_wind', e.target.value as Wind)}
-              className="futari-select w-full"
-            >
-              <option value="east">{t('mahjong:wind_east')}</option>
-              <option value="south">{t('mahjong:wind_south')}</option>
-            </select>
-          </label>
+        <div className="space-y-3 text-xs">
+          <div className="space-y-1.5">
+            <span className="block opacity-75">Round &amp; Seat Progression</span>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'fixed' as const, label: t('mahjong:wind_mode_fixed') },
+                  { id: 'random' as const, label: t('mahjong:wind_mode_random') },
+                  { id: 'tonpuu' as const, label: t('mahjong:wind_mode_tonpuu') },
+                  { id: 'hanchan' as const, label: t('mahjong:wind_mode_hanchan') },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    const mode: WindProgressionMode = opt.id;
+                    if (mode === 'fixed') {
+                      onUpdateSettings({ windMode: 'fixed' });
+                    } else if (mode === 'random') {
+                      const rolled = pickRandomWinds();
+                      onUpdateSettings({
+                        windMode: 'random',
+                        rules: { ...settings.rules, ...rolled },
+                      });
+                    } else {
+                      const first = getWindSequence(mode)![0];
+                      onUpdateSettings({
+                        windMode: mode,
+                        windKyokuIndex: 0,
+                        rules: {
+                          ...settings.rules,
+                          round_wind: first.roundWind,
+                          seat_wind: first.seatWind,
+                        },
+                      });
+                    }
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    settings.windMode === opt.id
+                      ? opt.id === 'random'
+                        ? 'bg-violet-400 text-slate-950 shadow'
+                        : 'bg-emerald-500 text-slate-950 shadow'
+                      : 'bg-white/10 hover:bg-white/20'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-          <label className="block">
-            <span className="mb-1 block opacity-75">{t('mahjong:rule_seat_wind')}</span>
-            <select
-              value={settings.rules.seat_wind}
-              onChange={(e) => updateRule('seat_wind', e.target.value as Wind)}
-              className="futari-select w-full"
-            >
-              <option value="east">{t('mahjong:wind_east')} (Dealer)</option>
-              <option value="south">{t('mahjong:wind_south')} (Non-Dealer)</option>
-              <option value="west">{t('mahjong:wind_west')} (Non-Dealer)</option>
-              <option value="north">{t('mahjong:wind_north')} (Non-Dealer)</option>
-            </select>
-          </label>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block opacity-75">{t('mahjong:rule_round_wind')}</span>
+              <select
+                value={settings.rules.round_wind}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    windMode: 'fixed',
+                    rules: {
+                      ...settings.rules,
+                      round_wind: e.target.value as Wind,
+                    },
+                  })
+                }
+                className="futari-select w-full"
+              >
+                <option value="east">{t('mahjong:wind_east')}</option>
+                <option value="south">{t('mahjong:wind_south')}</option>
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="mb-1 block opacity-75">{t('mahjong:rule_seat_wind')}</span>
+              <select
+                value={settings.rules.seat_wind}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    windMode: 'fixed',
+                    rules: {
+                      ...settings.rules,
+                      seat_wind: e.target.value as Wind,
+                    },
+                  })
+                }
+                className="futari-select w-full"
+              >
+                <option value="east">{t('mahjong:wind_east')} (Dealer)</option>
+                <option value="south">{t('mahjong:wind_south')} (Non-Dealer)</option>
+                <option value="west">{t('mahjong:wind_west')} (Non-Dealer)</option>
+                <option value="north">{t('mahjong:wind_north')} (Non-Dealer)</option>
+              </select>
+            </label>
+          </div>
         </div>
 
         {/* Solo Furiten-Aware EV Settings */}
@@ -568,6 +643,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
             <span>{t('common:sound_label')}</span>
           </label>
+
+          <div className="space-y-2 border-t border-white/10 pt-3">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.showChangelogOnUpdate}
+                onChange={(e) => onUpdateSettings({ showChangelogOnUpdate: e.target.checked })}
+                className="rounded accent-emerald-500"
+              />
+              <span>Show &ldquo;What&apos;s New&rdquo; Changelog popup when app updates</span>
+            </label>
+            <button
+              type="button"
+              onClick={onOpenChangelog}
+              className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <History className="h-3.5 w-3.5 text-emerald-300" />
+              View Changelog (v{APP_VERSION})
+            </button>
+          </div>
         </section>
 
         <section className="futari-panel p-5 space-y-3 text-xs">

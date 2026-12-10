@@ -39,6 +39,8 @@ import {
 } from '../engine/types';
 import { buildEvOptions, updateHandRecord, type AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
+import { UkeirePopover } from '../components/UkeirePopover';
+import { computeRemainingCountsAfterDiscard } from '../engine/riichiAnalysis';
 import { TableWindBadge } from '../components/TableWindBadge';
 import { Term } from '../i18n/Term';
 
@@ -194,8 +196,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     () => ({
       ...settings.rules,
       mode: localRecord.mode,
+      round_wind: localRecord.round_wind ?? settings.rules.round_wind,
+      seat_wind: localRecord.seat_wind ?? settings.rules.seat_wind,
     }),
-    [localRecord.mode, settings.rules],
+    [localRecord.mode, localRecord.round_wind, localRecord.seat_wind, settings.rules],
   );
 
   const computeTurnAnalysis = useCallback(
@@ -646,6 +650,20 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const analyzedTurnsCount = turns.filter((tr) => !tr.was_riichi_locked && tr.ev_computed).length;
   const analyzableTurnsCount = turns.filter(isTurnAnalyzable).length;
 
+  const hand14 = useMemo(
+    () => (currentTurn ? [...currentTurn.hand13, currentTurn.drawn] : []),
+    [currentTurn],
+  );
+  const reviewRemainingByKind = useMemo(() => {
+    if (!currentTurn || hand14.length === 0) return undefined;
+    const vis = new Array<number>(34).fill(0);
+    vis[doraTile.kind] += 1;
+    for (const d of currentTurn.discards_before) {
+      vis[d.tile.kind] += 1;
+    }
+    return computeRemainingCountsAfterDiscard(hand14, hand14[0], vis);
+  }, [currentTurn, doraTile.kind, hand14]);
+
   if (turns.length === 0) {
     return (
       <div className="futari-panel mx-auto max-w-3xl p-6 text-center space-y-4">
@@ -661,7 +679,6 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     );
   }
 
-  const hand14 = currentTurn ? [...currentTurn.hand13, currentTurn.drawn] : [];
   const unanalyzedCount = pendingTurns.length;
 
   const handleCopyMpsz = async () => {
@@ -1605,24 +1622,18 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
                           </td>
                           <td className="py-1.5">
-                            <div className="flex flex-wrap items-center gap-0.5">
-                              <span className="me-1 font-bold text-emerald-300">
-                                {cand.ukeire_count}
-                              </span>
-                              {cand.ukeire_tiles.slice(0, 5).map((ukKind) => (
-                                <TileView
-                                  key={ukKind}
-                                  tile={{ kind: ukKind, is_red: false }}
-                                  size="xs"
-                                  theme={settings.theme}
-                                />
-                              ))}
-                              {cand.ukeire_tiles.length > 5 && (
-                                <span className="text-[10px] opacity-60">
-                                  +{cand.ukeire_tiles.length - 5}
-                                </span>
-                              )}
-                            </div>
+                            <UkeirePopover
+                              discard={cand.discard}
+                              shantenAfter={cand.shanten}
+                              ukeireCount={cand.ukeire_count}
+                              ukeireTiles={cand.ukeire_tiles}
+                              isFuriten={cand.is_furiten}
+                              remainingByKind={reviewRemainingByKind}
+                              maxInline={5}
+                              theme={settings.theme}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                            />
                           </td>
                         </tr>
                       );

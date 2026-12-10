@@ -116,7 +116,9 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         onNotify('Hand already has 14 tiles. Click a tile in the hand to remove it.');
         return;
       }
-      setHand((prev) => sortTiles([...prev, tile]));
+      setHand((prev) =>
+        prev.length === 13 ? [...sortTiles(prev), tile] : sortTiles([...prev, tile]),
+      );
     } else {
       if (discards.length >= 17) return;
       const next = [...discards, tile];
@@ -128,7 +130,12 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   const handleParseText = async () => {
     try {
       const sc = await engine.parseScenario(textInput);
-      setHand(sortTiles(sc.hand.slice(0, 14)));
+      const imported = sc.hand.slice(0, 14);
+      setHand(
+        imported.length === 14
+          ? [...sortTiles(imported.slice(0, 13)), imported[13]]
+          : sortTiles(imported),
+      );
       if (sc.dora_indicators.length > 0) setDoraIndicator(sc.dora_indicators[0]);
       setDiscards(sc.discards);
       setTurn(sc.turn);
@@ -150,7 +157,12 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     setTextInput(content);
     try {
       const sc = await engine.parseScenario(content);
-      setHand(sortTiles(sc.hand.slice(0, 14)));
+      const imported = sc.hand.slice(0, 14);
+      setHand(
+        imported.length === 14
+          ? [...sortTiles(imported.slice(0, 13)), imported[13]]
+          : sortTiles(imported),
+      );
       if (sc.dora_indicators.length > 0) setDoraIndicator(sc.dora_indicators[0]);
       setDiscards(sc.discards);
       setTurn(sc.turn);
@@ -182,7 +194,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       onNotify('Place 14 tiles to generate a What-to-Discard quiz link.');
       return;
     }
-    const handMpsz = await engine.formatMpsz(hand);
+    const handMpsz = `${await engine.formatMpsz(hand.slice(0, 13))}${kindToMpsz(hand[13].kind, hand[13].is_red)}`;
     const doraMpsz = kindToMpsz(doraIndicator.kind, doraIndicator.is_red);
     const discardsMpsz = discards.map((t) => kindToMpsz(t.kind, t.is_red)).join('');
     const url = encodeQuizUrl({
@@ -301,58 +313,89 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 
         {/* Current Position Preview */}
         <div className="futari-table mb-5 space-y-4 rounded-xl border border-white/10 p-4" dir="ltr">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="mb-1 text-xs font-semibold opacity-75">
-                Hand ({hand.length} / 14 — click tile to remove)
-              </div>
-              <div className="flex min-h-[72px] flex-wrap items-center gap-1">
-                {hand.map((tile, idx) => (
-                  <TileView
-                    key={`h-${idx}-${tile.kind}-${tile.is_red}`}
-                    tile={tile}
-                    size="md"
-                    theme={settings.theme}
-                    indicesMode={settings.tileIndices}
-                    colorblindMarkers={settings.colorblindMarkers}
-                    interactive
-                    onClick={() => setHand((prev) => prev.filter((_, i) => i !== idx))}
-                  />
-                ))}
+          <div className="w-full">
+            <div className="mb-1 flex items-center gap-2 text-xs font-semibold opacity-75">
+              <span>Hand ({hand.length} / 14 — click tile to remove; 14th added is Draw)</span>
+              {hand.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHand([])}
+                  className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-white/20 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="min-h-[82px] pt-5">
+              <div className="flex w-full flex-nowrap items-end justify-start gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-6">
+                {hand.map((tile, idx) => {
+                  const isDrawSlot = idx === 13;
+                  return (
+                    <div
+                      key={`h-${idx}-${tile.kind}-${tile.is_red}`}
+                      className={[
+                        'relative inline-flex flex-1 min-w-0 max-w-[3.2rem]',
+                        'max-[460px]:flex-none max-[460px]:w-[calc((100%-20px)/7)]',
+                        isDrawSlot ? 'ms-2 sm:ms-3.5 max-[460px]:ms-0' : '',
+                      ].join(' ')}
+                    >
+                      {isDrawSlot && (
+                        <span className="pointer-events-none absolute -top-4.5 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded border border-emerald-400/60 bg-emerald-500/30 px-1.5 py-0.5 text-[9px] font-extrabold leading-none uppercase tracking-wider text-emerald-100 shadow">
+                          Draw
+                        </span>
+                      )}
+                      <div className="w-full">
+                        <TileView
+                          tile={tile}
+                          size="fill"
+                          theme={settings.theme}
+                          indicesMode={settings.tileIndices}
+                          colorblindMarkers={settings.colorblindMarkers}
+                          interactive
+                          onClick={() =>
+                            setHand((prev) => sortTiles(prev.filter((_, i) => i !== idx)))
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
+          </div>
 
-            <div>
+          <div className="flex flex-wrap items-start gap-6 border-t border-white/10 pt-3">
+            <div className="shrink-0">
               <div className="mb-1 text-xs font-semibold opacity-75">
                 {t('mahjong:dora_indicator')}
               </div>
               <TileView
                 tile={doraIndicator}
-                size="md"
+                size="sm"
                 theme={settings.theme}
                 indicesMode={settings.tileIndices}
                 colorblindMarkers={settings.colorblindMarkers}
               />
             </div>
-          </div>
 
-          <div>
-            <div className="mb-1 text-xs font-semibold opacity-75">
-              Visible Discards ({discards.length} — click tile to remove)
-            </div>
-            <div className="flex min-h-[48px] flex-wrap items-center gap-1">
-              {discards.map((tile, idx) => (
-                <TileView
-                  key={`d-${idx}-${tile.kind}-${tile.is_red}`}
-                  tile={tile}
-                  size="sm"
-                  theme={settings.theme}
-                  indicesMode={settings.tileIndices}
-                  colorblindMarkers={settings.colorblindMarkers}
-                  interactive
-                  onClick={() => setDiscards((prev) => prev.filter((_, i) => i !== idx))}
-                />
-              ))}
+            <div className="min-w-0 flex-1">
+              <div className="mb-1 text-xs font-semibold opacity-75">
+                Visible Discards ({discards.length} — click tile to remove)
+              </div>
+              <div className="flex min-h-[48px] flex-wrap items-center gap-1">
+                {discards.map((tile, idx) => (
+                  <TileView
+                    key={`d-${idx}-${tile.kind}-${tile.is_red}`}
+                    tile={tile}
+                    size="sm"
+                    theme={settings.theme}
+                    indicesMode={settings.tileIndices}
+                    colorblindMarkers={settings.colorblindMarkers}
+                    interactive
+                    onClick={() => setDiscards((prev) => prev.filter((_, i) => i !== idx))}
+                  />
+                ))}
+              </div>
             </div>
           </div>
         </div>

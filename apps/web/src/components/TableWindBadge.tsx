@@ -1,7 +1,15 @@
 import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, Crown, X } from 'lucide-react';
-import type { ThemeId, TileIndicesMode, Wind } from '../engine/types';
+import { ChevronDown, Crown, RotateCcw, Shuffle, X } from 'lucide-react';
+import {
+  getKyokuSlot,
+  getWindSequence,
+  pickRandomWinds,
+  type ThemeId,
+  type TileIndicesMode,
+  type Wind,
+  type WindProgressionMode,
+} from '../engine/types';
 import { TileView } from './TileView';
 
 const WIND_META: Record<Wind, { kanji: string; tileKind: number }> = {
@@ -17,12 +25,16 @@ const SEAT_WIND_OPTIONS: Wind[] = ['east', 'south', 'west', 'north'];
 export interface TableWindBadgeProps {
   roundWind: Wind;
   seatWind: Wind;
+  windMode?: WindProgressionMode;
+  windKyokuIndex?: number;
   onClick?: () => void;
 }
 
 export const TableWindBadge: React.FC<TableWindBadgeProps> = ({
   roundWind,
   seatWind,
+  windMode = 'fixed',
+  windKyokuIndex = 0,
   onClick,
 }) => {
   const { t } = useTranslation(['mahjong']);
@@ -30,6 +42,9 @@ export const TableWindBadge: React.FC<TableWindBadgeProps> = ({
   const isDoubleWind = roundWind === seatWind;
   const roundMeta = WIND_META[roundWind];
   const seatMeta = WIND_META[seatWind];
+  const kyokuSlot = getKyokuSlot(windMode, windKyokuIndex);
+  const seq = getWindSequence(windMode);
+  const isAllLast = Boolean(seq && windKyokuIndex >= seq.length - 1);
 
   const roundName = t(`mahjong:wind_${roundWind}`);
   const seatName = t(`mahjong:wind_${seatWind}`);
@@ -37,6 +52,34 @@ export const TableWindBadge: React.FC<TableWindBadgeProps> = ({
   const content = (
     <>
       <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 sm:gap-x-2">
+        {windMode === 'random' && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full border border-violet-400/50 bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-200"
+            title="Random round & seat wind every hand"
+          >
+            <Shuffle className="h-2.5 w-2.5" aria-hidden="true" />
+            {t('mahjong:wind_mode_random')}
+          </span>
+        )}
+        {kyokuSlot && seq && (
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+              isAllLast
+                ? 'border-amber-400/60 bg-amber-500/25 text-amber-200'
+                : 'border-emerald-400/45 bg-emerald-500/20 text-emerald-200'
+            }`}
+            title={
+              windMode === 'tonpuu'
+                ? `Tonpuu (East-only): ${kyokuSlot.fullLabel} (${windKyokuIndex + 1}/${seq.length})`
+                : `Hanchan (East-South): ${kyokuSlot.fullLabel} (${windKyokuIndex + 1}/${seq.length})`
+            }
+          >
+            <span>{windMode === 'tonpuu' ? 'Tonpuu' : 'Hanchan'}</span>
+            <span>·</span>
+            <span>{kyokuSlot.shortLabel}</span>
+            {isAllLast && <span className="opacity-90">(AL)</span>}
+          </span>
+        )}
         {/* Round (Prevalent) Wind */}
         <div className="flex items-center gap-1 sm:gap-1.5">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300/80">
@@ -130,16 +173,26 @@ export const TableWindBadge: React.FC<TableWindBadgeProps> = ({
 export interface TableWindModalProps {
   roundWind: Wind;
   seatWind: Wind;
+  windMode: WindProgressionMode;
+  windKyokuIndex: number;
   theme: ThemeId;
   indicesMode: TileIndicesMode;
   colorblindMarkers: boolean;
-  onChange: (next: { round_wind: Wind; seat_wind: Wind }) => void;
+  onChange: (next: {
+    round_wind: Wind;
+    seat_wind: Wind;
+    windMode?: WindProgressionMode;
+    windKyokuIndex?: number;
+    resetMatch?: boolean;
+  }) => void;
   onClose: () => void;
 }
 
 export const TableWindModal: React.FC<TableWindModalProps> = ({
   roundWind,
   seatWind,
+  windMode,
+  windKyokuIndex,
   theme,
   indicesMode,
   colorblindMarkers,
@@ -164,6 +217,31 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
   const isDoubleWind = roundWind === seatWind;
   const roundName = t(`mahjong:wind_${roundWind}`);
   const seatName = t(`mahjong:wind_${seatWind}`);
+  const activeSeq = getWindSequence(windMode);
+
+  const selectMode = (mode: WindProgressionMode, forceRestart = false) => {
+    if (mode === 'fixed') {
+      onChange({ round_wind: roundWind, seat_wind: seatWind, windMode: 'fixed' });
+      return;
+    }
+    if (mode === 'random') {
+      const rolled = pickRandomWinds();
+      onChange({ ...rolled, windMode: 'random' });
+      return;
+    }
+    if (windMode === mode && !forceRestart) {
+      return;
+    }
+    const seq = getWindSequence(mode)!;
+    const first = seq[0];
+    onChange({
+      round_wind: first.roundWind,
+      seat_wind: first.seatWind,
+      windMode: mode,
+      windKyokuIndex: 0,
+      resetMatch: true,
+    });
+  };
 
   return (
     <div
@@ -174,7 +252,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="futari-panel w-full max-w-md space-y-5 p-5 shadow-2xl"
+        className="futari-panel max-h-[92vh] w-full max-w-md space-y-4 overflow-y-auto p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -197,6 +275,101 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
           </button>
         </div>
 
+        {/* Game Format / Progression Mode */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider opacity-75">
+              Progression Mode
+            </span>
+            {windMode === 'random' && (
+              <button
+                type="button"
+                onClick={() => selectMode('random')}
+                className="inline-flex items-center gap-1 rounded-md border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-200 hover:bg-violet-500/25 cursor-pointer"
+              >
+                <Shuffle className="h-3 w-3" />
+                Re-roll
+              </button>
+            )}
+            {activeSeq && windKyokuIndex > 0 && (
+              <button
+                type="button"
+                onClick={() => selectMode(windMode, true)}
+                className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/10 px-2 py-0.5 text-[11px] font-semibold hover:bg-white/20 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Restart E1
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            {(
+              [
+                { id: 'fixed' as const, label: t('mahjong:wind_mode_fixed'), sub: 'Static winds' },
+                { id: 'random' as const, label: t('mahjong:wind_mode_random'), sub: 'New wind every hand' },
+                { id: 'tonpuu' as const, label: t('mahjong:wind_mode_tonpuu'), sub: '4 hands · East round' },
+                { id: 'hanchan' as const, label: t('mahjong:wind_mode_hanchan'), sub: '8 hands · East + South' },
+              ] as const
+            ).map((opt) => {
+              const active = windMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => selectMode(opt.id)}
+                  className={`rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                    active
+                      ? opt.id === 'random'
+                        ? 'border-violet-400 bg-violet-500/20 ring-1 ring-violet-400/50'
+                        : 'border-emerald-400 bg-emerald-500/20 ring-1 ring-emerald-400/50'
+                      : 'border-[var(--border-subtle)] bg-[var(--input-bg)] hover:border-emerald-400/40'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-bold">
+                    {opt.id === 'random' && <Shuffle className="h-3.5 w-3.5 text-violet-300" />}
+                    <span>{opt.label}</span>
+                  </div>
+                  <div className="mt-0.5 text-[10px] opacity-70">{opt.sub}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeSeq && (
+            <div className="flex flex-wrap gap-1 pt-0.5 tabular-nums">
+              {activeSeq.map((slot, idx) => {
+                const isCurrent = idx === windKyokuIndex;
+                const isPast = idx < windKyokuIndex;
+                return (
+                  <button
+                    key={slot.shortLabel}
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        round_wind: slot.roundWind,
+                        seat_wind: slot.seatWind,
+                        windMode,
+                        windKyokuIndex: idx,
+                      })
+                    }
+                    title={`${slot.fullLabel} — Seat: ${t(`mahjong:wind_${slot.seatWind}`)}`}
+                    className={`rounded-md border px-2 py-0.5 text-[11px] font-bold transition cursor-pointer ${
+                      isCurrent
+                        ? 'border-emerald-400 bg-emerald-500 text-slate-950 shadow'
+                        : isPast
+                          ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200/80'
+                          : 'border-white/10 bg-white/5 opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {slot.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* Round Wind Picker */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
@@ -214,7 +387,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                   key={w}
                   type="button"
                   aria-pressed={selected}
-                  onClick={() => onChange({ round_wind: w, seat_wind: seatWind })}
+                  onClick={() => onChange({ round_wind: w, seat_wind: seatWind, windMode: 'fixed' })}
                   className={`flex items-center gap-3 rounded-xl border p-3 text-left transition cursor-pointer ${
                     selected
                       ? 'border-emerald-400 bg-emerald-500/20 ring-1 ring-emerald-400/50'
@@ -258,7 +431,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                   key={w}
                   type="button"
                   aria-pressed={selected}
-                  onClick={() => onChange({ round_wind: roundWind, seat_wind: w })}
+                  onClick={() => onChange({ round_wind: roundWind, seat_wind: w, windMode: 'fixed' })}
                   className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 text-center transition cursor-pointer ${
                     selected
                       ? dealer

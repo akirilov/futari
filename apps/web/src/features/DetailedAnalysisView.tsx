@@ -128,7 +128,17 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
   useEffect(() => {
     let active = true;
     const stripLog = (arr: HandRecord[]) =>
-      arr.map(({ turn_log: _tl, dora_indicator_tile: _dt, uradora_indicator_tile: _ut, seed: _s, ...rest }) => rest);
+      arr.map(
+        ({
+          turn_log: _tl,
+          dora_indicator_tile: _dt,
+          uradora_indicator_tile: _ut,
+          seed: _s,
+          round_wind: _rw,
+          seat_wind: _sw,
+          ...rest
+        }) => rest,
+      );
     void (async () => {
       const [rep, comRep] = await Promise.all([
         engine.computeDetailedAnalysis(stripLog(activeRecords), filter),

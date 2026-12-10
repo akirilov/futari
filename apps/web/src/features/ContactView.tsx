@@ -1,19 +1,37 @@
 import React from 'react';
-import { Code2, Coffee, Cpu, ExternalLink, HeartHandshake, MessageSquarePlus } from 'lucide-react';
+import { Code2, Coffee, Cpu, ExternalLink, HeartHandshake, History, MessageSquarePlus } from 'lucide-react';
+import { APP_VERSION } from '../data/changelog';
 
 interface ContactViewProps {
   onOpenFeedback: () => void;
+  onOpenChangelog: () => void;
 }
 
-export const ContactView: React.FC<ContactViewProps> = ({ onOpenFeedback }) => {
+export const ContactView: React.FC<ContactViewProps> = ({
+  onOpenFeedback,
+  onOpenChangelog,
+}) => {
   return (
     <div className="mx-auto max-w-2xl space-y-5">
       <section className="futari-panel p-6 space-y-4">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="rounded-full bg-emerald-400 px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-950">
-            Open Beta
-          </span>
-          <h2 className="text-lg font-extrabold tracking-tight">About Futari</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="rounded-full bg-emerald-400 px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-950">
+              Open Beta
+            </span>
+            <h2 className="text-lg font-extrabold tracking-tight">About Futari</h2>
+            <span className="rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[11px] font-semibold opacity-80">
+              v{APP_VERSION}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenChangelog}
+            className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
+          >
+            <History className="h-3.5 w-3.5 text-emerald-300" />
+            Changelog
+          </button>
         </div>
 
         <p className="text-sm leading-relaxed opacity-90">
