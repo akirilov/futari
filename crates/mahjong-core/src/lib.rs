@@ -6,8 +6,10 @@ pub mod sim;
 pub mod tile;
 
 pub use ev::{
-    analyze_discards, evaluate_riichi_decision, AssistGrade, DiscardAnalysis, EvOptions,
-    HandAnalysisResult, RiichiDecisionResult,
+    analyze_discards, evaluate_riichi_decision, furiten_penalty_ratio,
+    houou_opponent_cutoff_hazard, is_tenpai_furiten, AssistGrade, DiscardAnalysis, EvModel,
+    EvOptions, FuritenMode, HandAnalysisResult, RiichiDecisionResult, DEFAULT_FURITEN_K,
+    DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI,
 };
 pub use rules::{PracticeMode, RulePreset, Rules, Wind};
 pub use scoring::{

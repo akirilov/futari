@@ -93,11 +93,24 @@ export interface DealtHand {
   seed: number;
 }
 
+export type EvModel = 'solo' | 'realistic_4p';
+export type FuritenMode = 'ignore' | 'penalize';
+
 export interface EvOptions {
   evaluate_backtrack_at_root: boolean;
   allow_tegawari: boolean;
+  improve_1shanten?: boolean;
   max_ev_shanten: number;
   max_cache_states: number;
+  ev_model?: EvModel;
+  furiten_mode?: FuritenMode;
+  furiten_k?: number;
+  realistic_furiten?: boolean;
+  realistic_ron?: boolean;
+  realistic_cutoff?: boolean;
+  realistic_k_riichi?: number;
+  realistic_k_dama?: number;
+  realistic_ippatsu_keep?: number;
 }
 
 export interface DiscardAnalysis {
@@ -105,6 +118,7 @@ export interface DiscardAnalysis {
   shanten: number;
   ukeire_tiles: number[];
   ukeire_count: number;
+  is_furiten?: boolean;
   ev_computed: boolean;
   expected_score: number;
   win_prob: number;
@@ -126,6 +140,7 @@ export interface HandAnalysisResult {
 
 export interface RiichiDecisionResult {
   is_tenpai: boolean;
+  is_furiten?: boolean;
   riichi_ev: number;
   riichi_win_prob: number;
   riichi_avg_win_score: number;

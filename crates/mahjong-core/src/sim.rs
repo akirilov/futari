@@ -491,6 +491,7 @@ pub fn simulate_single_hand(
     let mut visible_outside = [0u8; NUM_TILES];
     visible_outside[dora_ind as usize] += 1;
     let mut visible_akadora = dealt.dora_indicator.akadora_bit();
+    let mut discarded_mask: u64 = 0;
 
     let mut shanten_by_turn = Vec::with_capacity(dealt.draws.len());
     let mut riichi = false;
@@ -507,6 +508,7 @@ pub fn simulate_single_hand(
         allow_tegawari: false,
         max_ev_shanten: ev_shanten_threshold,
         max_cache_states: 80_000,
+        ..EvOptions::default()
     };
 
     for (idx, &draw) in dealt.draws.iter().enumerate() {
@@ -529,6 +531,7 @@ pub fn simulate_single_hand(
             let is_ippatsu = riichi && riichi_turn.map_or(false, |rt| turn == rt + 1);
             let ctx = WinContext {
                 win_tile: draw.kind,
+                is_tsumo: true,
                 is_riichi: riichi,
                 is_double_riichi: riichi && riichi_turn == Some(1),
                 is_ippatsu,
@@ -557,6 +560,7 @@ pub fn simulate_single_hand(
                 &[dora_ind],
                 &visible_outside,
                 visible_akadora,
+                discarded_mask,
                 turn,
                 rules,
                 &ev_opts,
@@ -568,6 +572,7 @@ pub fn simulate_single_hand(
         let _ = hand.remove_tile(discard);
         visible_outside[discard.kind as usize] += 1;
         visible_akadora |= discard.akadora_bit();
+        discarded_mask |= 1u64 << discard.kind;
 
         let post_sh = shanten(&hand.counts);
         shanten_by_turn.push(post_sh);

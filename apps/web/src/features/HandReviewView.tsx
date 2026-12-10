@@ -26,7 +26,7 @@ import {
   type Tile,
   type TurnLogEntry,
 } from '../engine/types';
-import { updateHandRecord, type AppSettings } from '../storage/db';
+import { buildEvOptions, updateHandRecord, type AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
 import { TableWindBadge } from '../components/TableWindBadge';
 import { Term } from '../i18n/Term';
@@ -119,17 +119,13 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         dora_indicators: [doraTile.kind],
         visible_outside: vis,
         visible_akadora: visAka,
+        discarded_kinds: entry.discards_before.map((d) => d.tile.kind),
         turn: entry.turn,
         rules: reviewRules,
-        options: {
-          evaluate_backtrack_at_root: true,
-          allow_tegawari: settings.deepTegawari,
-          max_ev_shanten: 3,
-          max_cache_states: 300_000,
-        },
+        options: buildEvOptions(settings, 3, 300_000),
       });
     },
-    [doraTile, engine, reviewRules, settings.deepTegawari],
+    [doraTile, engine, reviewRules, settings],
   );
 
   // Auto-compute full EV breakdown for the currently viewed turn
@@ -794,7 +790,19 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             </div>
                           </td>
                           <td className="py-1.5 pe-2 font-bold">
-                            {cand.ev_computed ? GRADE_SYMBOLS[cand.grade] : `S${cand.shanten}`}
+                            <div className="flex flex-col items-start gap-0.5">
+                              <span>
+                                {cand.ev_computed ? GRADE_SYMBOLS[cand.grade] : `S${cand.shanten}`}
+                              </span>
+                              {cand.is_furiten && (
+                                <span
+                                  className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-slate-950"
+                                  title="Tenpai wait includes a tile from your discard river"
+                                >
+                                  {t('mahjong:furiten_badge')}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-1.5 pe-2 text-right font-semibold">
                             {cand.ev_computed ? (

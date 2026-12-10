@@ -1,6 +1,8 @@
 import Dexie, { type Table } from 'dexie';
 import type {
   AssistBadgeStyle,
+  EvModel,
+  EvOptions,
   HandRecord,
   Rules,
   TerminologyPreset,
@@ -55,6 +57,16 @@ export interface AppSettings {
   assistShantenThreshold: number;
   assistBadgeStyle: AssistBadgeStyle;
   deepTegawari: boolean;
+  evModel: EvModel;
+  furitenAware: boolean;
+  furitenK: number;
+  realisticFuriten: boolean;
+  realisticRon: boolean;
+  realisticCutoff: boolean;
+  realisticKRiichi: number;
+  realisticKDama: number;
+  realisticIppatsuKeep: number;
+  realisticBannerDismissed: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -73,7 +85,41 @@ export const DEFAULT_SETTINGS: AppSettings = {
   assistShantenThreshold: 2,
   assistBadgeStyle: 'classic',
   deepTegawari: false,
+  evModel: 'solo',
+  furitenAware: false,
+  furitenK: 3.0,
+  realisticFuriten: true,
+  realisticRon: true,
+  realisticCutoff: true,
+  realisticKRiichi: 2.2,
+  realisticKDama: 3.0,
+  realisticIppatsuKeep: 0.85,
+  realisticBannerDismissed: false,
 };
+
+/** Builds consistent Rust/WASM EvOptions from persisted AppSettings. */
+export function buildEvOptions(
+  settings: AppSettings,
+  maxEvShanten: number,
+  maxCacheStates = 300_000,
+): EvOptions {
+  return {
+    evaluate_backtrack_at_root: true,
+    allow_tegawari: settings.deepTegawari,
+    improve_1shanten: true,
+    max_ev_shanten: maxEvShanten,
+    max_cache_states: maxCacheStates,
+    ev_model: settings.evModel,
+    furiten_mode: settings.furitenAware ? 'penalize' : 'ignore',
+    furiten_k: settings.furitenK,
+    realistic_furiten: settings.realisticFuriten,
+    realistic_ron: settings.realisticRon,
+    realistic_cutoff: settings.realisticCutoff,
+    realistic_k_riichi: settings.realisticKRiichi,
+    realistic_k_dama: settings.realisticKDama,
+    realistic_ippatsu_keep: settings.realisticIppatsuKeep,
+  };
+}
 
 class FutariDB extends Dexie {
   profiles!: Table<UserProfile, string>;

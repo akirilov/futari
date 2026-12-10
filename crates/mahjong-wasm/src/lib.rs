@@ -3,7 +3,8 @@ use mahjong_core::{
     find_isolated_non_dora_honor, init_tables, parse_mpsz_tiles, parse_scenario_text,
     run_batch_simulation, score_hand, shanten, simulate_single_hand, ukeire_from_hand,
     AnalysisFilter, EvOptions, HandCounts, HandRecord, Rules, SimulationConfig, Tile, WinContext,
-    NUM_TILES,
+    DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA,
+    DEFAULT_REALISTIC_K_RIICHI, NUM_TILES,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -72,12 +73,49 @@ pub fn compute_ukeire_js(tiles_js: JsValue, visible_js: JsValue) -> Result<JsVal
     to_js(&res)
 }
 
+fn sanitize_ev_options(opts: &mut EvOptions) {
+    opts.max_ev_shanten = opts.max_ev_shanten.clamp(0, 4);
+    opts.max_cache_states = opts.max_cache_states.min(MAX_CACHE_STATES_CAP);
+    opts.furiten_k = if opts.furiten_k.is_finite() {
+        opts.furiten_k.clamp(1.5, 4.0)
+    } else {
+        DEFAULT_FURITEN_K
+    };
+    opts.realistic_k_riichi = if opts.realistic_k_riichi.is_finite() {
+        opts.realistic_k_riichi.clamp(1.0, 4.0)
+    } else {
+        DEFAULT_REALISTIC_K_RIICHI
+    };
+    opts.realistic_k_dama = if opts.realistic_k_dama.is_finite() {
+        opts.realistic_k_dama.clamp(1.0, 4.0)
+    } else {
+        DEFAULT_REALISTIC_K_DAMA
+    };
+    opts.realistic_ippatsu_keep = if opts.realistic_ippatsu_keep.is_finite() {
+        opts.realistic_ippatsu_keep.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_REALISTIC_IPPATSU_KEEP
+    };
+}
+
+fn kinds_to_discarded_mask(kinds: &[u8]) -> u64 {
+    let mut mask = 0u64;
+    for &k in kinds {
+        if (k as usize) < NUM_TILES {
+            mask |= 1u64 << k;
+        }
+    }
+    mask
+}
+
 #[derive(Deserialize)]
 pub struct AnalyzeRequest {
     pub hand14: Vec<Tile>,
     pub dora_indicators: Vec<u8>,
     pub visible_outside: Vec<u8>,
     pub visible_akadora: u8,
+    #[serde(default)]
+    pub discarded_kinds: Vec<u8>,
     pub turn: u8,
     pub rules: Rules,
     pub options: EvOptions,
@@ -91,19 +129,20 @@ pub fn analyze_discards_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     }
     validate_indicators(&req.dora_indicators)?;
     req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
-    req.options.max_ev_shanten = req.options.max_ev_shanten.clamp(0, 4);
-    req.options.max_cache_states = req.options.max_cache_states.min(MAX_CACHE_STATES_CAP);
+    sanitize_ev_options(&mut req.options);
 
     let hand = HandCounts::from_tiles(&req.hand14).map_err(|e| JsValue::from_str(&e))?;
     let mut vis = [0u8; NUM_TILES];
     for (i, &v) in req.visible_outside.iter().take(NUM_TILES).enumerate() {
         vis[i] = v.min(4);
     }
+    let discarded_mask = kinds_to_discarded_mask(&req.discarded_kinds);
     let res = analyze_discards(
         &hand,
         &req.dora_indicators,
         &vis,
         req.visible_akadora & 0x07,
+        discarded_mask,
         req.turn.clamp(1, 24),
         &req.rules,
         &req.options,
@@ -118,8 +157,12 @@ pub struct RiichiDecisionRequest {
     pub dora_indicators: Vec<u8>,
     pub visible_outside: Vec<u8>,
     pub visible_akadora: u8,
+    #[serde(default)]
+    pub discarded_kinds: Vec<u8>,
     pub turn: u8,
     pub rules: Rules,
+    #[serde(default)]
+    pub options: EvOptions,
 }
 
 #[wasm_bindgen]
@@ -130,19 +173,23 @@ pub fn evaluate_riichi_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     }
     validate_indicators(&req.dora_indicators)?;
     req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
+    sanitize_ev_options(&mut req.options);
 
     let hand = HandCounts::from_tiles(&req.hand13).map_err(|e| JsValue::from_str(&e))?;
     let mut vis = [0u8; NUM_TILES];
     for (i, &v) in req.visible_outside.iter().take(NUM_TILES).enumerate() {
         vis[i] = v.min(4);
     }
+    let discarded_mask = kinds_to_discarded_mask(&req.discarded_kinds);
     let res = evaluate_riichi_decision(
         &hand,
         &req.dora_indicators,
         &vis,
         req.visible_akadora & 0x07,
+        discarded_mask,
         req.turn.clamp(1, 24),
         &req.rules,
+        &req.options,
     );
     to_js(&res)
 }
@@ -182,6 +229,7 @@ pub fn score_hand_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     };
     let ctx = WinContext {
         win_tile: req.win_tile,
+        is_tsumo: true,
         is_riichi: req.is_riichi,
         is_double_riichi: req.is_double_riichi,
         is_ippatsu: req.is_ippatsu,

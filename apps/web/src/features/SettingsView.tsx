@@ -204,6 +204,150 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </select>
           </label>
         </div>
+
+        {/* Solo Furiten-Aware EV Settings */}
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] p-3.5 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-2 font-semibold">
+              <input
+                type="checkbox"
+                checked={settings.furitenAware}
+                onChange={(e) => onUpdateSettings({ furitenAware: e.target.checked })}
+                className="rounded accent-amber-400"
+              />
+              <span>Solo Mode — {t('mahjong:furiten_toggle')} (Penalize Furiten Waits)</span>
+            </label>
+
+            <label className="inline-flex items-center gap-2">
+              <span className="opacity-75">{t('mahjong:furiten_k_label')}:</span>
+              <select
+                value={settings.furitenK}
+                disabled={!settings.furitenAware}
+                onChange={(e) => onUpdateSettings({ furitenK: Number(e.target.value) })}
+                className="futari-select text-xs tabular-nums disabled:opacity-45"
+              >
+                <option value={2.0}>2.0 — Heavy Riichi folding</option>
+                <option value={2.5}>2.5 — Moderate-heavy defense</option>
+                <option value={3.0}>3.0 — Typical defense (Default)</option>
+                <option value={3.5}>3.5 — Light defense</option>
+                <option value={4.0}>4.0 — Naive 4-player (no folding)</option>
+              </select>
+            </label>
+          </div>
+          <p className="text-[11px] opacity-75">{t('mahjong:furiten_k_help')}</p>
+        </div>
+
+        {/* Realistic 4P (Tenhou Houou) EV Model Settings */}
+        <div className="rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="rounded-md bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                HOUOU 4P
+              </span>
+              <span className="font-bold">{t('mahjong:realistic_banner_title')}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  realisticFuriten: true,
+                  realisticRon: true,
+                  realisticCutoff: true,
+                  realisticKRiichi: 2.2,
+                  realisticKDama: 3.0,
+                  realisticIppatsuKeep: 0.85,
+                })
+              }
+              className="futari-btn-secondary px-2.5 py-1 text-[11px]"
+            >
+              {t('mahjong:realistic_reset_houou')}
+            </button>
+          </div>
+
+          <p className="text-[11px] opacity-80">{t('mahjong:realistic_banner_body')}</p>
+
+          <div className="flex flex-wrap gap-4">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                checked={settings.realisticFuriten}
+                onChange={(e) => onUpdateSettings({ realisticFuriten: e.target.checked })}
+                className="rounded accent-sky-400"
+              />
+              <span>{t('mahjong:realistic_opt_furiten')}</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                checked={settings.realisticRon}
+                onChange={(e) => onUpdateSettings({ realisticRon: e.target.checked })}
+                className="rounded accent-sky-400"
+              />
+              <span>{t('mahjong:realistic_opt_ron')}</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                checked={settings.realisticCutoff}
+                onChange={(e) => onUpdateSettings({ realisticCutoff: e.target.checked })}
+                className="rounded accent-sky-400"
+              />
+              <span>{t('mahjong:realistic_opt_cutoff')}</span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="block">
+              <span className="mb-1 block opacity-75">Riichi Draw Factor (k_riichi)</span>
+              <select
+                value={settings.realisticKRiichi}
+                disabled={!settings.realisticRon}
+                onChange={(e) => onUpdateSettings({ realisticKRiichi: Number(e.target.value) })}
+                className="futari-select w-full tabular-nums disabled:opacity-45"
+              >
+                <option value={1.8}>1.8 — Very tight defense</option>
+                <option value={2.0}>2.0 — Heavy folding (50/50)</option>
+                <option value={2.2}>2.2 — Houou avg (45% Tsumo)</option>
+                <option value={2.5}>2.5 — Moderate defense</option>
+                <option value={3.0}>3.0 — Light defense</option>
+                <option value={4.0}>4.0 — No folding</option>
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="mb-1 block opacity-75">Dama Draw Factor (k_dama)</span>
+              <select
+                value={settings.realisticKDama}
+                disabled={!settings.realisticRon}
+                onChange={(e) => onUpdateSettings({ realisticKDama: Number(e.target.value) })}
+                className="futari-select w-full tabular-nums disabled:opacity-45"
+              >
+                <option value={2.2}>2.2 — Cautious table</option>
+                <option value={2.5}>2.5 — Alert opponents</option>
+                <option value={3.0}>3.0 — Houou avg (33% Tsumo)</option>
+                <option value={3.5}>3.5 — Loose table</option>
+                <option value={4.0}>4.0 — Naive 4-player</option>
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="mb-1 block opacity-75">Ippatsu Unbroken Rate</span>
+              <select
+                value={settings.realisticIppatsuKeep}
+                onChange={(e) =>
+                  onUpdateSettings({ realisticIppatsuKeep: Number(e.target.value) })
+                }
+                className="futari-select w-full tabular-nums"
+              >
+                <option value={0.75}>75% — Heavy calling table</option>
+                <option value={0.8}>80% — Active calling</option>
+                <option value={0.85}>85% — Houou avg (Default)</option>
+                <option value={0.9}>90% — Quiet table</option>
+                <option value={1.0}>100% — Never broken</option>
+              </select>
+            </label>
+          </div>
+        </div>
       </section>
 
       {/* 2. Language, Terminology & Extensible Language Packs */}

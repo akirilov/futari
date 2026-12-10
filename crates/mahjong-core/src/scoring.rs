@@ -76,6 +76,8 @@ pub enum LimitTier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WinContext {
     pub win_tile: u8,
+    /// True for self-drawn Tsumo; false for closed-hand Ron.
+    pub is_tsumo: bool,
     pub is_riichi: bool,
     pub is_double_riichi: bool,
     pub is_ippatsu: bool,
@@ -141,13 +143,33 @@ pub const fn tsumo_total_from_base(base: u32, is_dealer: bool) -> u32 {
     }
 }
 
-/// Computes total Tsumo points and LimitTier from `(han, fu, yakuman_mult)` under `rules`.
+/// Computes total Ron payout from base points `a`.
 #[inline]
-pub const fn points_from_han_fu(
+pub const fn ron_total_from_base(base: u32, is_dealer: bool) -> u32 {
+    if is_dealer {
+        ceil_100(base * 6)
+    } else {
+        ceil_100(base * 4)
+    }
+}
+
+#[inline]
+const fn payout_from_base(base: u32, is_dealer: bool, is_tsumo: bool) -> u32 {
+    if is_tsumo {
+        tsumo_total_from_base(base, is_dealer)
+    } else {
+        ron_total_from_base(base, is_dealer)
+    }
+}
+
+/// Computes total payout (Tsumo or Ron) and LimitTier from `(han, fu, yakuman_mult)` under `rules`.
+#[inline]
+pub const fn points_from_han_fu_with_win_type(
     han: u8,
     fu: u8,
     yakuman_mult: u8,
     rules: &Rules,
+    is_tsumo: bool,
 ) -> (u32, LimitTier) {
     let is_dealer = rules.is_dealer();
     if yakuman_mult > 0 {
@@ -157,7 +179,7 @@ pub const fn points_from_han_fu(
             2 => LimitTier::DoubleYakuman,
             _ => LimitTier::MultiYakuman,
         };
-        return (tsumo_total_from_base(base, is_dealer), tier);
+        return (payout_from_base(base, is_dealer, is_tsumo), tier);
     }
 
     if han == 0 {
@@ -166,35 +188,46 @@ pub const fn points_from_han_fu(
 
     if han >= 13 {
         if rules.kazoe_yakuman {
-            return (tsumo_total_from_base(8000, is_dealer), LimitTier::KazoeYakuman);
+            return (payout_from_base(8000, is_dealer, is_tsumo), LimitTier::KazoeYakuman);
         } else {
-            return (tsumo_total_from_base(6000, is_dealer), LimitTier::Sanbaiman);
+            return (payout_from_base(6000, is_dealer, is_tsumo), LimitTier::Sanbaiman);
         }
     }
     if han >= 11 {
-        return (tsumo_total_from_base(6000, is_dealer), LimitTier::Sanbaiman);
+        return (payout_from_base(6000, is_dealer, is_tsumo), LimitTier::Sanbaiman);
     }
     if han >= 8 {
-        return (tsumo_total_from_base(4000, is_dealer), LimitTier::Baiman);
+        return (payout_from_base(4000, is_dealer, is_tsumo), LimitTier::Baiman);
     }
     if han >= 6 {
-        return (tsumo_total_from_base(3000, is_dealer), LimitTier::Haneman);
+        return (payout_from_base(3000, is_dealer, is_tsumo), LimitTier::Haneman);
     }
     if han == 5 {
-        return (tsumo_total_from_base(2000, is_dealer), LimitTier::Mangan);
+        return (payout_from_base(2000, is_dealer, is_tsumo), LimitTier::Mangan);
     }
 
     // Kiriage mangan: 4 han 30 fu or 3 han 60 fu
     if rules.kiriage_mangan && ((han == 4 && fu == 30) || (han == 3 && fu == 60)) {
-        return (tsumo_total_from_base(2000, is_dealer), LimitTier::Mangan);
+        return (payout_from_base(2000, is_dealer, is_tsumo), LimitTier::Mangan);
     }
 
     let base = (fu as u32) << (han as u32 + 2);
     if base >= 2000 {
-        (tsumo_total_from_base(2000, is_dealer), LimitTier::Mangan)
+        (payout_from_base(2000, is_dealer, is_tsumo), LimitTier::Mangan)
     } else {
-        (tsumo_total_from_base(base, is_dealer), LimitTier::Normal)
+        (payout_from_base(base, is_dealer, is_tsumo), LimitTier::Normal)
     }
+}
+
+/// Computes total Tsumo points and LimitTier from `(han, fu, yakuman_mult)` under `rules`.
+#[inline]
+pub const fn points_from_han_fu(
+    han: u8,
+    fu: u8,
+    yakuman_mult: u8,
+    rules: &Rules,
+) -> (u32, LimitTier) {
+    points_from_han_fu_with_win_type(han, fu, yakuman_mult, rules, true)
 }
 
 /// Counts visible dora hits in a hand given indicator tile kinds (0..33).
@@ -367,7 +400,7 @@ fn score_chiitoitsu(counts: &[u8; NUM_TILES], ctx: &WinContext, rules: &Rules) -
     }
 
     if yakuman_mult > 0 {
-        let (points, tier) = points_from_han_fu(0, 25, yakuman_mult, rules);
+        let (points, tier) = points_from_han_fu_with_win_type(0, 25, yakuman_mult, rules, ctx.is_tsumo);
         return Some(ScoreResult {
             points,
             han: yakuman_mult * 13,
@@ -384,12 +417,14 @@ fn score_chiitoitsu(counts: &[u8; NUM_TILES], ctx: &WinContext, rules: &Rules) -
     let mut yaku = Vec::with_capacity(8);
     let mut han = 0u8;
 
-    // Closed tsumo
-    yaku.push(YakuEntry {
-        yaku: Yaku::MenzenTsumo,
-        han: 1,
-    });
-    han += 1;
+    // Closed tsumo (only on Tsumo, never on Ron)
+    if ctx.is_tsumo {
+        yaku.push(YakuEntry {
+            yaku: Yaku::MenzenTsumo,
+            han: 1,
+        });
+        han += 1;
+    }
 
     if ctx.is_riichi {
         if ctx.is_double_riichi && rules.double_riichi {
@@ -473,7 +508,7 @@ fn score_chiitoitsu(counts: &[u8; NUM_TILES], ctx: &WinContext, rules: &Rules) -
         0
     };
     let total_han = han.saturating_add(ctx.dora).saturating_add(aka).saturating_add(ura);
-    let (points, tier) = points_from_han_fu(total_han, 25, 0, rules);
+    let (points, tier) = points_from_han_fu_with_win_type(total_han, 25, 0, rules, ctx.is_tsumo);
 
     Some(ScoreResult {
         points,
@@ -495,14 +530,14 @@ fn score_standard_decomp(
     wait: WaitKind,
     ctx: &WinContext,
     rules: &Rules,
-) -> ScoreResult {
+) -> Option<ScoreResult> {
     let double_val: u8 = if rules.double_yakuman { 2 } else { 1 };
 
     // --- 1. Check Yakuman first ---
     let mut yakuman_yaku = Vec::new();
     let mut yakuman_mult = 0u8;
 
-    if ctx.is_tenhou && rules.is_dealer() {
+    if ctx.is_tenhou && ctx.is_tsumo && rules.is_dealer() {
         yakuman_yaku.push(YakuEntry {
             yaku: Yaku::Tenhou,
             han: 13,
@@ -526,21 +561,26 @@ fn score_standard_decomp(
         }
     }
 
-    // Closed tsumo -> all 4 triplets are closed (Suuankou / Suuankou Tanki)
-    if trip_count == 4 {
-        if wait == WaitKind::Tanki {
-            yakuman_yaku.push(YakuEntry {
-                yaku: Yaku::SuuankouTanki,
-                han: 13 * double_val,
-            });
-            yakuman_mult += double_val;
-        } else {
-            yakuman_yaku.push(YakuEntry {
-                yaku: Yaku::Suuankou,
-                han: 13,
-            });
-            yakuman_mult += 1;
-        }
+    // On closed Ron completing a shanpon pair, that winning triplet is treated as open.
+    let closed_trip_count = if !ctx.is_tsumo && wait == WaitKind::Shanpon {
+        trip_count.saturating_sub(1)
+    } else {
+        trip_count
+    };
+
+    // Suuankou / Suuankou Tanki
+    if trip_count == 4 && wait == WaitKind::Tanki {
+        yakuman_yaku.push(YakuEntry {
+            yaku: Yaku::SuuankouTanki,
+            han: 13 * double_val,
+        });
+        yakuman_mult += double_val;
+    } else if closed_trip_count == 4 {
+        yakuman_yaku.push(YakuEntry {
+            yaku: Yaku::Suuankou,
+            han: 13,
+        });
+        yakuman_mult += 1;
     }
 
     if dragon_trips == 3 {
@@ -606,8 +646,8 @@ fn score_standard_decomp(
     }
 
     if yakuman_mult > 0 {
-        let (points, tier) = points_from_han_fu(0, 20, yakuman_mult, rules);
-        return ScoreResult {
+        let (points, tier) = points_from_han_fu_with_win_type(0, 20, yakuman_mult, rules, ctx.is_tsumo);
+        return Some(ScoreResult {
             points,
             han: yakuman_mult * 13,
             fu: 20,
@@ -617,7 +657,7 @@ fn score_standard_decomp(
             dora: 0,
             akadora: 0,
             uradora: 0,
-        };
+        });
     }
 
     // --- 2. Regular Yaku ---
@@ -628,12 +668,14 @@ fn score_standard_decomp(
     let seat_wind_kind = rules.seat_wind.tile_kind();
     let pair_u = pair as usize;
 
-    // Closed tsumo
-    yaku.push(YakuEntry {
-        yaku: Yaku::MenzenTsumo,
-        han: 1,
-    });
-    han += 1;
+    // Closed tsumo (only on Tsumo, never on Ron)
+    if ctx.is_tsumo {
+        yaku.push(YakuEntry {
+            yaku: Yaku::MenzenTsumo,
+            han: 1,
+        });
+        han += 1;
+    }
 
     if ctx.is_riichi {
         if ctx.is_double_riichi && rules.double_riichi {
@@ -772,8 +814,8 @@ fn score_standard_decomp(
         han += 2;
     }
 
-    // Sanankou (closed tsumo -> every triplet is closed!)
-    if trip_count == 3 {
+    // Sanankou (3 closed triplets; shanpon Ron opens the winning triplet)
+    if closed_trip_count == 3 {
         yaku.push(YakuEntry {
             yaku: Yaku::Sanankou,
             han: 2,
@@ -879,18 +921,35 @@ fn score_standard_decomp(
         }
     }
 
-    // --- 3. Fu calculation (closed tsumo) ---
+    // Closed Ron requires at least 1 real yaku (dora alone cannot win)
+    if han == 0 {
+        return None;
+    }
+
+    // --- 3. Fu calculation (closed Tsumo or closed Ron) ---
     let fu = if is_pinfu {
-        20u8
+        if ctx.is_tsumo { 20u8 } else { 30u8 }
     } else {
-        let mut raw_fu = 20u8 + 2; // base 20 + tsumo 2
+        let mut raw_fu = 20u8 + if ctx.is_tsumo { 2 } else { 10 }; // tsumo +2 vs menzen-ron +10
+        let mut open_ron_trip_applied = false;
         for &m in melds {
             if let Meld::Trip(k) = m {
-                raw_fu += if is_terminal_or_honor(k as usize) {
-                    8
+                let is_open_ron_trip =
+                    !ctx.is_tsumo && wait == WaitKind::Shanpon && k == ctx.win_tile && !open_ron_trip_applied;
+                if is_open_ron_trip {
+                    open_ron_trip_applied = true;
+                    raw_fu += if is_terminal_or_honor(k as usize) {
+                        4
+                    } else {
+                        2
+                    };
                 } else {
-                    4
-                };
+                    raw_fu += if is_terminal_or_honor(k as usize) {
+                        8
+                    } else {
+                        4
+                    };
+                }
             }
         }
         if is_dragon(pair_u) {
@@ -921,9 +980,9 @@ fn score_standard_decomp(
         .saturating_add(ctx.dora)
         .saturating_add(aka)
         .saturating_add(ura);
-    let (points, tier) = points_from_han_fu(total_han, fu, 0, rules);
+    let (points, tier) = points_from_han_fu_with_win_type(total_han, fu, 0, rules, ctx.is_tsumo);
 
-    ScoreResult {
+    Some(ScoreResult {
         points,
         han: total_han,
         fu,
@@ -933,11 +992,11 @@ fn score_standard_decomp(
         dora: ctx.dora,
         akadora: aka,
         uradora: ura,
-    }
+    })
 }
 
-/// Evaluates the highest-scoring legal interpretation of a closed 14-tile Tsumo winning hand.
-/// Returns `None` if the 14 tiles are not a winning hand.
+/// Evaluates the highest-scoring legal interpretation of a closed 14-tile winning hand (Tsumo or Ron).
+/// Returns `None` if the 14 tiles are not a winning hand or have no valid yaku on Ron.
 pub fn score_hand(
     counts: &[u8; NUM_TILES],
     ctx: &WinContext,
@@ -950,7 +1009,7 @@ pub fn score_hand(
     if let Some(is_13_wait) = check_kokushi(counts, win_tile as usize) {
         let mut yaku = Vec::new();
         let mut mult = 0u8;
-        if ctx.is_tenhou && rules.is_dealer() {
+        if ctx.is_tenhou && ctx.is_tsumo && rules.is_dealer() {
             yaku.push(YakuEntry {
                 yaku: Yaku::Tenhou,
                 han: 13,
@@ -970,7 +1029,7 @@ pub fn score_hand(
             });
             mult += 1;
         }
-        let (points, tier) = points_from_han_fu(0, 20, mult, rules);
+        let (points, tier) = points_from_han_fu_with_win_type(0, 20, mult, rules, ctx.is_tsumo);
         return Some(ScoreResult {
             points,
             han: mult * 13,
@@ -991,12 +1050,15 @@ pub fn score_hand(
     for (melds, pair) in decomps {
         // Test every possible wait assignment where `win_tile` completes a meld or the pair
         if pair == win_tile {
-            let cand = score_standard_decomp(counts, &melds, pair, WaitKind::Tanki, ctx, rules);
-            if best
-                .as_ref()
-                .map_or(true, |b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
+            if let Some(cand) =
+                score_standard_decomp(counts, &melds, pair, WaitKind::Tanki, ctx, rules)
             {
-                best = Some(cand);
+                if best
+                    .as_ref()
+                    .map_or(true, |b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
+                {
+                    best = Some(cand);
+                }
             }
         }
         for &m in &melds {
@@ -1016,12 +1078,13 @@ pub fn score_hand(
                 _ => None,
             };
             if let Some(w) = wait {
-                let cand = score_standard_decomp(counts, &melds, pair, w, ctx, rules);
-                if best
-                    .as_ref()
-                    .map_or(true, |b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
-                {
-                    best = Some(cand);
+                if let Some(cand) = score_standard_decomp(counts, &melds, pair, w, ctx, rules) {
+                    if best
+                        .as_ref()
+                        .map_or(true, |b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
+                    {
+                        best = Some(cand);
+                    }
                 }
             }
         }
@@ -1091,7 +1154,13 @@ pub fn expected_score_with_uradora(
                 continue;
             }
             let prob = (buckets[u] as f64) * inv_w;
-            let (pts, _) = points_from_han_fu(base.han.saturating_add(u as u8), base.fu, 0, rules);
+            let (pts, _) = points_from_han_fu_with_win_type(
+                base.han.saturating_add(u as u8),
+                base.fu,
+                0,
+                rules,
+                ctx.is_tsumo,
+            );
             ev += prob * (pts as f64);
         }
         return Some(ev);
@@ -1124,7 +1193,13 @@ pub fn expected_score_with_uradora(
     let mut ev = 0.0f64;
     for (u, &prob) in ura_probs.iter().enumerate() {
         if prob > 0.0 {
-            let (pts, _) = points_from_han_fu(base.han.saturating_add(u as u8), base.fu, 0, rules);
+            let (pts, _) = points_from_han_fu_with_win_type(
+                base.han.saturating_add(u as u8),
+                base.fu,
+                0,
+                rules,
+                ctx.is_tsumo,
+            );
             ev += prob * (pts as f64);
         }
     }
@@ -1147,6 +1222,7 @@ mod tests {
     fn base_ctx(win_tile: u8) -> WinContext {
         WinContext {
             win_tile,
+            is_tsumo: true,
             is_riichi: false,
             is_double_riichi: false,
             is_ippatsu: false,
@@ -1156,6 +1232,37 @@ mod tests {
             akadora: 0,
             uradora: 0,
         }
+    }
+
+    #[test]
+    fn test_closed_ron_scoring_pinfu_yakuless_and_shanpon() {
+        let mut rules = Rules::mahjong_soul();
+        rules.seat_wind = Wind::South; // Non-dealer
+
+        // 1. Pinfu Ron: 123m 456p 234s 78s 55p winning on 6s by Ron -> 1 han 30 fu = 1000 pts (no MenzenTsumo!)
+        let h_pinfu = HandCounts::from_mpsz("123m45556p234678s").unwrap();
+        let mut ctx = base_ctx(23); // 6s
+        ctx.is_tsumo = false;
+        let res = score_hand(&h_pinfu.counts, &ctx, &rules).unwrap();
+        assert_eq!(res.han, 1);
+        assert_eq!(res.fu, 30);
+        assert_eq!(res.points, 1000);
+
+        // 2. Yakuless closed Ron (kanchan 2s with dora only) -> illegal, returns None!
+        let h_noyaku = HandCounts::from_mpsz("123m456p789s123s88p").unwrap();
+        let mut ctx_ny = base_ctx(19); // 2s (kanchan -> not pinfu, has 1/9 -> not tanyao)
+        ctx_ny.is_tsumo = false;
+        ctx_ny.dora = 3;
+        assert!(score_hand(&h_noyaku.counts, &ctx_ny, &rules).is_none());
+
+        // 3. Shanpon Ron on 4 triplets -> Sanankou + Toitoi (NOT Suuankou!)
+        let h_4trip = HandCounts::from_mpsz("111m333p555s777s99p").unwrap();
+        let mut ctx_sp = base_ctx(24); // 7s completes triplet by Ron
+        ctx_sp.is_tsumo = false;
+        let res_sp = score_hand(&h_4trip.counts, &ctx_sp, &rules).unwrap();
+        assert_eq!(res_sp.yakuman_mult, 0);
+        assert!(res_sp.yaku.iter().any(|y| y.yaku == Yaku::Sanankou));
+        assert!(res_sp.yaku.iter().any(|y| y.yaku == Yaku::Toitoi));
     }
 
     #[test]

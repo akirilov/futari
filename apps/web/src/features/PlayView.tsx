@@ -11,6 +11,7 @@ import {
   SkipForward,
   Sparkles,
   Trophy,
+  X,
 } from 'lucide-react';
 import { getEngine } from '../engine/adapter';
 import {
@@ -32,7 +33,7 @@ import {
   type TurnLogEntry,
 } from '../engine/types';
 import type { AppSettings } from '../storage/db';
-import { saveHandRecord } from '../storage/db';
+import { buildEvOptions, saveHandRecord } from '../storage/db';
 import { TileView } from '../components/TileView';
 import { TableWindBadge, TableWindModal } from '../components/TableWindBadge';
 import { playRiichiSound, playTileDiscardSound, playTsumoWinSound } from '../components/sound';
@@ -50,6 +51,7 @@ interface GameSnapshot {
   turn: number;
   discards: DiscardEntry[];
   riichi: boolean;
+  riichiFuriten: boolean;
   riichiTurn: number | null;
   tenpaiTurn: number | null;
   shantenByTurn: number[];
@@ -96,6 +98,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [showEvPanel, setShowEvPanel] = useState<boolean>(true);
   const [riichiModal, setRiichiModal] = useState<RiichiDecisionResult | null>(null);
   const [windModalOpen, setWindModalOpen] = useState<boolean>(false);
+  const [realisticInfoOpen, setRealisticInfoOpen] = useState<boolean>(false);
   const [quizLocked, setQuizLocked] = useState<boolean>(false);
   const [quizFeedback, setQuizFeedback] = useState<DiscardAnalysis | null>(null);
   const [currentShanten, setCurrentShanten] = useState<number>(3);
@@ -186,6 +189,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           turn: sc.turn,
           discards: sc.discards.map((tile, idx) => ({ tile, isRiichi: false, turn: idx + 1 })),
           riichi: false,
+          riichiFuriten: false,
           riichiTurn: null,
           tenpaiTurn: sh <= 0 ? sc.turn : null,
           shantenByTurn: [],
@@ -234,6 +238,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         turn: 1,
         discards: [],
         riichi: false,
+        riichiFuriten: false,
         riichiTurn: null,
         tenpaiTurn: sh <= 0 ? 1 : null,
         shantenByTurn: [],
@@ -288,14 +293,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
           dora_indicators: [dealt.dora_indicator.kind],
           visible_outside: vis,
           visible_akadora: visAka,
+          discarded_kinds: game.discards.map((d) => d.tile.kind),
           turn: game.turn,
           rules: settings.rules,
-          options: {
-            evaluate_backtrack_at_root: true,
-            allow_tegawari: settings.deepTegawari,
-            max_ev_shanten: maxEvShanten,
-            max_cache_states: 300_000,
-          },
+          options: buildEvOptions(settings, maxEvShanten, 300_000),
         });
         if (analysisReqId.current === reqId) {
           setAnalysis(res);
@@ -307,16 +308,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         }
       }
     },
-    [
-      buildVisibleStats,
-      dealt,
-      engine,
-      game,
-      settings.assistEnabled,
-      settings.assistShantenThreshold,
-      settings.deepTegawari,
-      settings.rules,
-    ],
+    [buildVisibleStats, dealt, engine, game, settings],
   );
 
   useEffect(() => {
@@ -333,6 +325,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
     settings.assistEnabled,
     settings.assistShantenThreshold,
     settings.deepTegawari,
+    settings.evModel,
+    settings.furitenAware,
+    settings.furitenK,
+    settings.realisticFuriten,
+    settings.realisticRon,
+    settings.realisticCutoff,
+    settings.realisticKRiichi,
+    settings.realisticKDama,
+    settings.realisticIppatsuKeep,
     showEvPanel,
     quizLocked,
     runAnalysis,
@@ -421,14 +422,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
             dora_indicators: [dealt.dora_indicator.kind],
             visible_outside: vis,
             visible_akadora: visAka,
+            discarded_kinds: game.discards.map((d) => d.tile.kind),
             turn: game.turn,
             rules: settings.rules,
-            options: {
-              evaluate_backtrack_at_root: true,
-              allow_tegawari: settings.deepTegawari,
-              max_ev_shanten: 3,
-              max_cache_states: 300_000,
-            },
+            options: buildEvOptions(settings, 3, 300_000),
           });
           setAnalysis(res);
         }
@@ -509,6 +506,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       ];
       const nextShantenByTurn = [...game.shantenByTurn, postShanten];
       const nextRiichi = game.riichi || canRiichi;
+      const chosenCandidate = analysis?.candidates.find(
+        (c) => c.discard.kind === discarded.kind && c.discard.is_red === discarded.is_red,
+      );
+      const nextRiichiFuriten = game.riichi
+        ? game.riichiFuriten
+        : canRiichi && Boolean(chosenCandidate?.is_furiten);
       const nextRiichiTurn = canRiichi ? game.turn : game.riichiTurn;
       const nextTenpaiTurn =
         game.tenpaiTurn ?? (postShanten === 0 ? game.turn : null);
@@ -525,6 +528,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           turn: game.turn,
           discards: nextDiscards,
           riichi: nextRiichi,
+          riichiFuriten: nextRiichiFuriten,
           riichiTurn: nextRiichiTurn,
           tenpaiTurn: nextTenpaiTurn,
           shantenByTurn: nextShantenByTurn,
@@ -563,6 +567,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           turn: nextTurn,
           discards: nextDiscards,
           riichi: nextRiichi,
+          riichiFuriten: nextRiichiFuriten,
           riichiTurn: nextRiichiTurn,
           tenpaiTurn: nextTenpaiTurn ?? nextTurn,
           shantenByTurn: [...nextShantenByTurn, -1],
@@ -581,6 +586,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         turn: nextTurn,
         discards: nextDiscards,
         riichi: nextRiichi,
+        riichiFuriten: nextRiichiFuriten,
         riichiTurn: nextRiichiTurn,
         tenpaiTurn: nextTenpaiTurn,
         shantenByTurn: nextShantenByTurn,
@@ -599,9 +605,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       game,
       onNotify,
       quizLocked,
-      settings.deepTegawari,
-      settings.rules,
-      settings.soundEnabled,
+      settings,
     ],
   );
 
@@ -659,16 +663,19 @@ export const PlayView: React.FC<PlayViewProps> = ({
       return;
     }
     const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
+    const chosenDisc = all14[targetIdx];
     const res = await engine.evaluateRiichi({
       hand13: candidate13,
       dora_indicators: [dealt.dora_indicator.kind],
       visible_outside: vis,
       visible_akadora: visAka,
+      discarded_kinds: [...game.discards.map((d) => d.tile.kind), chosenDisc.kind],
       turn: game.turn,
       rules: settings.rules,
+      options: buildEvOptions(settings, 3, 300_000),
     });
     setRiichiModal(res);
-  }, [analysis, buildVisibleStats, cursorIdx, dealt, engine, game, onNotify, settings.rules]);
+  }, [analysis, buildVisibleStats, cursorIdx, dealt, engine, game, onNotify, settings]);
 
   // Keyboard shortcuts matching classic HMR + modern single-key discards
   useEffect(() => {
@@ -842,14 +849,73 @@ export const PlayView: React.FC<PlayViewProps> = ({
       {/* Left / Primary Solo Table */}
       <div className="space-y-4 xl:col-span-7">
         {/* Top Toolbar: Mode Pills + Controls */}
-        <div className="futari-panel flex flex-wrap items-center justify-between gap-2 p-3">
+        <div
+          className="futari-panel relative z-30 flex flex-wrap items-center justify-between gap-2 p-3"
+          onMouseLeave={() => setRealisticInfoOpen(false)}
+        >
           <div className="flex flex-wrap items-center gap-1.5">
-            {(['normal', 'chinitsu', 'honitsu', 'kokushi'] as PracticeMode[]).map((mode) => (
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  evModel: 'solo',
+                  rules: { ...settings.rules, mode: 'normal' },
+                })
+              }
+              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                settings.rules.mode === 'normal' && settings.evModel === 'solo'
+                  ? 'bg-emerald-500 text-slate-950 shadow'
+                  : 'bg-white/5 hover:bg-white/15'
+              }`}
+            >
+              {t('mahjong:mode_normal')}
+            </button>
+
+            {/* Realistic (4P / Houou) Mode Pill + Hoverable/Clickable ? */}
+            <div className="inline-flex items-center">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({
+                    evModel: 'realistic_4p',
+                    rules: { ...settings.rules, mode: 'normal' },
+                  })
+                }
+                className={`rounded-l-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                  settings.rules.mode === 'normal' && settings.evModel === 'realistic_4p'
+                    ? 'bg-sky-400 text-slate-950 shadow'
+                    : 'bg-white/5 hover:bg-white/15'
+                }`}
+              >
+                {t('mahjong:mode_realistic_4p')}
+              </button>
+              <button
+                type="button"
+                aria-label={t('mahjong:realistic_banner_title')}
+                aria-expanded={realisticInfoOpen}
+                onMouseEnter={() => setRealisticInfoOpen(true)}
+                onClick={() => setRealisticInfoOpen((v) => !v)}
+                className={`rounded-r-lg border-l border-black/15 px-1.5 py-1 text-xs font-bold transition cursor-pointer ${
+                  settings.rules.mode === 'normal' && settings.evModel === 'realistic_4p'
+                    ? 'bg-sky-500/90 text-slate-950 hover:bg-sky-300'
+                    : 'bg-white/10 hover:bg-white/20'
+                }`}
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {(['chinitsu', 'honitsu', 'kokushi'] as PracticeMode[]).map((mode) => (
               <button
                 key={mode}
                 type="button"
-                onClick={() => onUpdateSettings({ rules: { ...settings.rules, mode } })}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                onClick={() =>
+                  onUpdateSettings({
+                    evModel: 'solo',
+                    rules: { ...settings.rules, mode },
+                  })
+                }
+                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
                   settings.rules.mode === mode
                     ? 'bg-emerald-500 text-slate-950 shadow'
                     : 'bg-white/5 hover:bg-white/15'
@@ -859,6 +925,42 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </button>
             ))}
           </div>
+
+          {realisticInfoOpen && (
+            <div
+              role="tooltip"
+              className="absolute left-2 right-2 top-full z-50 mt-2 sm:left-3 sm:right-auto sm:w-96 rounded-xl border border-sky-400/55 bg-slate-950/95 p-3.5 text-xs text-slate-100 shadow-2xl backdrop-blur"
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="font-bold text-sky-300">
+                  {t('mahjong:realistic_banner_title')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRealisticInfoOpen(false)}
+                  aria-label={t('common:btn_close')}
+                  className="rounded p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <p className="leading-relaxed text-slate-200/95">
+                {t('mahjong:realistic_banner_body')}
+              </p>
+              {settings.evModel === 'realistic_4p' && settings.realisticBannerDismissed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateSettings({ realisticBannerDismissed: false });
+                    setRealisticInfoOpen(false);
+                  }}
+                  className="mt-2 inline-block text-[11px] font-semibold text-sky-300 underline hover:text-sky-200 cursor-pointer"
+                >
+                  Show top banner again
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -916,6 +1018,34 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Dismissable Realistic (4P / Houou) Mode Explainer Banner */}
+        {settings.rules.mode === 'normal' &&
+          settings.evModel === 'realistic_4p' &&
+          !settings.realisticBannerDismissed && (
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-sky-400/45 bg-sky-500/15 px-3.5 py-2.5 text-xs shadow-sm">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                  <span className="rounded bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                    HOUOU 4P
+                  </span>
+                  <span>{t('mahjong:realistic_banner_title')}</span>
+                </div>
+                <p className="leading-relaxed opacity-85">
+                  {t('mahjong:realistic_banner_body')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ realisticBannerDismissed: true })}
+                aria-label="Dismiss Realistic 4P explainer"
+                title="Dismiss (hover or click ? next to Realistic 4P to read again)"
+                className="futari-btn-secondary inline-flex h-6 w-6 shrink-0 items-center justify-center p-0"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
 
         {/* Spoiler-Free Quiz Banner */}
         {quizLocked && (
@@ -977,6 +1107,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 border border-rose-400/40 px-3 py-1 text-xs font-bold text-rose-200">
                   <Flame className="h-3.5 w-3.5" />
                   {t('mahjong:status_riichi_locked')}
+                </span>
+              )}
+              {game?.riichi && game.riichiFuriten && (
+                <span className="rounded-full border border-amber-400/60 bg-amber-500/25 px-2.5 py-1 text-xs font-extrabold tracking-wide text-amber-200">
+                  {t('mahjong:furiten_badge')}
                 </span>
               )}
               <TableWindBadge
@@ -1217,44 +1352,161 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </button>
             </div>
 
-            {/* Assist Controls */}
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              <label className="inline-flex cursor-pointer items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={settings.assistEnabled}
-                  onChange={(e) => onUpdateSettings({ assistEnabled: e.target.checked })}
-                  className="rounded accent-emerald-500"
-                />
-                <span>{t('mahjong:assist_toggle')}</span>
-              </label>
+            {/* Assist & EV Controls */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={settings.assistEnabled}
+                    onChange={(e) => onUpdateSettings({ assistEnabled: e.target.checked })}
+                    className="rounded accent-emerald-500"
+                  />
+                  <span>{t('mahjong:assist_toggle')}</span>
+                </label>
 
-              <label className="inline-flex items-center gap-1.5">
-                <span className="opacity-75">≤</span>
-                <select
-                  value={settings.assistShantenThreshold}
-                  onChange={(e) =>
-                    onUpdateSettings({ assistShantenThreshold: Number(e.target.value) })
-                  }
-                  className="futari-select text-xs"
-                  aria-label={t('mahjong:assist_threshold')}
-                >
-                  <option value={0}>0-shanten</option>
-                  <option value={1}>1-shanten</option>
-                  <option value={2}>2-shanten</option>
-                  <option value={3}>3-shanten</option>
-                </select>
-              </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="opacity-75">≤</span>
+                  <select
+                    value={settings.assistShantenThreshold}
+                    onChange={(e) =>
+                      onUpdateSettings({ assistShantenThreshold: Number(e.target.value) })
+                    }
+                    className="futari-select text-xs"
+                    aria-label={t('mahjong:assist_threshold')}
+                  >
+                    <option value={0}>0-shanten</option>
+                    <option value={1}>1-shanten</option>
+                    <option value={2}>2-shanten</option>
+                    <option value={3}>3-shanten</option>
+                  </select>
+                </label>
 
-              <label className="inline-flex cursor-pointer items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={settings.deepTegawari}
-                  onChange={(e) => onUpdateSettings({ deepTegawari: e.target.checked })}
-                  className="rounded accent-emerald-500"
-                />
-                <span>{t('mahjong:tegawari_toggle')}</span>
-              </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={settings.deepTegawari}
+                    onChange={(e) => onUpdateSettings({ deepTegawari: e.target.checked })}
+                    className="rounded accent-emerald-500"
+                  />
+                  <span>{t('mahjong:tegawari_toggle')}</span>
+                </label>
+
+                {settings.evModel === 'realistic_4p' ? (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <label
+                      className="inline-flex cursor-pointer items-center gap-1.5"
+                      title="Furiten tenpai waits become Tsumo-only (no opponent Ron)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={settings.realisticFuriten}
+                        onChange={(e) =>
+                          onUpdateSettings({ realisticFuriten: e.target.checked })
+                        }
+                        className="rounded accent-sky-400"
+                      />
+                      <span>{t('mahjong:realistic_opt_furiten')}</span>
+                    </label>
+
+                    <div className="inline-flex items-center gap-1.5">
+                      <label
+                        className="inline-flex cursor-pointer items-center gap-1.5"
+                        title="Model opponent Ron discards with exact closed-Ron scoring (no free Menzen Tsumo)"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={settings.realisticRon}
+                          onChange={(e) =>
+                            onUpdateSettings({ realisticRon: e.target.checked })
+                          }
+                          className="rounded accent-sky-400"
+                        />
+                        <span>{t('mahjong:realistic_opt_ron')}</span>
+                      </label>
+                      {settings.realisticRon && (
+                        <select
+                          value={settings.realisticKRiichi}
+                          onChange={(e) =>
+                            onUpdateSettings({ realisticKRiichi: Number(e.target.value) })
+                          }
+                          className="futari-select py-0.5 text-xs tabular-nums"
+                          aria-label="Riichi Draw Factor (k_riichi)"
+                          title="Riichi opponent draw factor (Houou default k=2.2 ≈ 45% Tsumo / 55% Ron)"
+                        >
+                          <option value={1.8}>k=1.8</option>
+                          <option value={2.0}>k=2.0</option>
+                          <option value={2.2}>k=2.2</option>
+                          <option value={2.5}>k=2.5</option>
+                          <option value={3.0}>k=3.0</option>
+                          <option value={4.0}>k=4.0</option>
+                        </select>
+                      )}
+                    </div>
+
+                    <label
+                      className="inline-flex cursor-pointer items-center gap-1.5"
+                      title="Apply Tenhou Houou per-turn opponent-win cutoff hazard (rounds ending around Turn 11–12 avg)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={settings.realisticCutoff}
+                        onChange={(e) =>
+                          onUpdateSettings({ realisticCutoff: e.target.checked })
+                        }
+                        className="rounded accent-sky-400"
+                      />
+                      <span>{t('mahjong:realistic_opt_cutoff')}</span>
+                    </label>
+                  </div>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5">
+                    <label
+                      className="inline-flex cursor-pointer items-center gap-1.5"
+                      title={t('mahjong:furiten_k_help')}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={settings.furitenAware}
+                        onChange={(e) => onUpdateSettings({ furitenAware: e.target.checked })}
+                        className="rounded accent-amber-400"
+                      />
+                      <span>{t('mahjong:furiten_toggle')}</span>
+                    </label>
+                    {settings.furitenAware && (
+                      <select
+                        value={settings.furitenK}
+                        onChange={(e) =>
+                          onUpdateSettings({ furitenK: Number(e.target.value) })
+                        }
+                        className="futari-select py-0.5 text-xs tabular-nums"
+                        aria-label={t('mahjong:furiten_k_label')}
+                        title={t('mahjong:furiten_k_help')}
+                      >
+                        <option value={2.0}>k=2.0</option>
+                        <option value={2.5}>k=2.5</option>
+                        <option value={3.0}>k=3.0</option>
+                        <option value={3.5}>k=3.5</option>
+                        <option value={4.0}>k=4.0</option>
+                      </select>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {settings.evModel === 'realistic_4p' ? (
+                <p className="text-[11px] leading-snug text-sky-200/85">
+                  Houou 4P: Riichi k={settings.realisticKRiichi.toFixed(1)} · Dama k=
+                  {settings.realisticKDama.toFixed(1)} · Ippatsu{' '}
+                  {Math.round(settings.realisticIppatsuKeep * 100)}% (tune in Settings &amp; Packs)
+                </p>
+              ) : (
+                settings.furitenAware && (
+                  <p className="text-[11px] leading-snug text-amber-200/80">
+                    {t('mahjong:furiten_k_help')}
+                  </p>
+                )
+              )}
             </div>
           </div>
         </div>
@@ -1276,6 +1528,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       analysis.candidates.some((c) => c.ev_computed)
                         ? `Best EV: ${Math.round(analysis.best_ev).toLocaleString()} pts`
                         : 'Ukeire mode (click "What to Discard?" for deep EV)'
+                    }${
+                      settings.evModel === 'realistic_4p'
+                        ? ` · Realistic 4P (k=${settings.realisticKRiichi.toFixed(1)})`
+                        : settings.furitenAware
+                          ? ` · Furiten k=${settings.furitenK.toFixed(1)}`
+                          : ''
                     }`
                   : 'Click "What to Discard?" or enable Assist Mode'}
             </p>
@@ -1341,7 +1599,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       />
                     </td>
                     <td className="py-1.5 pe-2 font-bold">
-                      {cand.ev_computed ? GRADE_SYMBOLS[cand.grade] : `S${cand.shanten}`}
+                      <div className="flex flex-col items-start gap-0.5">
+                        <span>{cand.ev_computed ? GRADE_SYMBOLS[cand.grade] : `S${cand.shanten}`}</span>
+                        {cand.is_furiten && (
+                          <span
+                            className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-slate-950"
+                            title="Tenpai wait includes a tile from your discard river"
+                          >
+                            {t('mahjong:furiten_badge')}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-1.5 pe-2 text-right font-semibold">
                       {cand.ev_computed ? (
@@ -1427,8 +1695,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
             className="futari-panel w-full max-w-lg p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-base font-bold">{t('mahjong:riichi_modal_title')}</h3>
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-bold">{t('mahjong:riichi_modal_title')}</h3>
+                {riichiModal.is_furiten && (
+                  <span className="rounded-full border border-amber-400/60 bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-slate-950">
+                    {t('mahjong:furiten_badge')}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setRiichiModal(null)}

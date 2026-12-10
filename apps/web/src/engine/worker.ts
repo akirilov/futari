@@ -75,6 +75,7 @@ const workerApi = {
     dora_indicators: number[];
     visible_outside: number[];
     visible_akadora: number;
+    discarded_kinds?: number[];
     turn: number;
     rules: Rules;
     options: EvOptions;
@@ -88,8 +89,10 @@ const workerApi = {
     dora_indicators: number[];
     visible_outside: number[];
     visible_akadora: number;
+    discarded_kinds?: number[];
     turn: number;
     rules: Rules;
+    options?: EvOptions;
   }): Promise<RiichiDecisionResult> {
     await ensureReady();
     return evaluate_riichi_js(params) as RiichiDecisionResult;
