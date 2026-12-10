@@ -55,6 +55,12 @@ const GRADE_PILL_STYLE: Record<AssistGrade, string> = {
   blunder: 'border-rose-400/80 bg-rose-600/35 text-rose-100',
 };
 
+const MAX_REVIEW_EV_SHANTEN = 3;
+
+function isTurnAnalyzable(entry: TurnLogEntry): boolean {
+  return !entry.was_riichi_locked && entry.shanten_before <= MAX_REVIEW_EV_SHANTEN;
+}
+
 function isMistakeTurn(entry: TurnLogEntry): boolean {
   if (entry.was_riichi_locked || !entry.ev_computed) return false;
   return entry.ev_loss >= 15 || (entry.grade !== null && entry.grade !== 'optimal' && entry.grade !== 'excellent');
@@ -86,11 +92,14 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const [analyzingTurn, setAnalyzingTurn] = useState<boolean>(false);
   const [analyzingAll, setAnalyzingAll] = useState<boolean>(false);
   const [analyzeProgress, setAnalyzeProgress] = useState<{ done: number; total: number } | null>(null);
+  const [settingsChangedInReview, setSettingsChangedInReview] = useState<boolean>(false);
   const cancelAllRef = useRef<boolean>(false);
+  const lastSettingsKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     setLocalRecord(record);
     setAnalysisCache({});
+    setSettingsChangedInReview(false);
     const tList = record.turn_log ?? [];
     const firstMistake = tList.findIndex(isMistakeTurn);
     setTurnIdx(firstMistake >= 0 ? firstMistake : 0);
@@ -124,6 +133,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
 
   useEffect(() => {
     setAnalysisCache({});
+    if (lastSettingsKeyRef.current !== null && lastSettingsKeyRef.current !== evSettingsKey) {
+      setSettingsChangedInReview(true);
+    }
+    lastSettingsKeyRef.current = evSettingsKey;
   }, [evSettingsKey]);
 
   const currentTurn = turns[turnIdx] ?? null;
@@ -230,10 +243,20 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     turns,
   ]);
 
+  const pendingTurns = useMemo(
+    () =>
+      turns.filter((tr) => {
+        if (!isTurnAnalyzable(tr)) return false;
+        if (analysisCache[tr.turn]) return false;
+        return settingsChangedInReview || !tr.ev_computed;
+      }),
+    [analysisCache, settingsChangedInReview, turns],
+  );
+
   const handleAnalyzeAllTurns = async () => {
-    const pending = turns.filter((tr) => !tr.was_riichi_locked && !analysisCache[tr.turn]);
+    const pending = pendingTurns;
     if (pending.length === 0) {
-      onNotify('All turns in this hand are already analyzed!');
+      onNotify('All analyzable turns (≤3-shanten) are already analyzed!');
       return;
     }
     cancelAllRef.current = false;
@@ -276,6 +299,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
       }
 
       setAnalysisCache((prev) => ({ ...prev, ...newCacheEntries }));
+      if (!cancelAllRef.current) {
+        setSettingsChangedInReview(false);
+      }
       const totalEvLoss = nextTurns.reduce(
         (acc, tr) => acc + (tr.was_riichi_locked ? 0 : tr.ev_loss),
         0,
@@ -383,7 +409,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   }
 
   const hand14 = currentTurn ? [...currentTurn.hand13, currentTurn.drawn] : [];
-  const unanalyzedCount = turns.filter((tr) => !tr.was_riichi_locked && !tr.ev_computed).length;
+  const unanalyzedCount = pendingTurns.length;
 
   const handleCopyMpsz = async () => {
     if (hand14.length === 0) return;
@@ -477,14 +503,18 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={analyzingAll}
+            disabled={analyzingAll || unanalyzedCount === 0}
             onClick={() => void handleAnalyzeAllTurns()}
-            className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
+            className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-45"
           >
             <Sparkles className="h-3.5 w-3.5 text-amber-300" />
             {analyzingAll && analyzeProgress
               ? `${t('mahjong:review_analyzing_all')} (${analyzeProgress.done}/${analyzeProgress.total})`
-              : `${t('mahjong:review_analyze_all')}${unanalyzedCount > 0 ? ` (${unanalyzedCount})` : ''}`}
+              : unanalyzedCount === 0
+                ? 'All Turns Analyzed'
+                : settingsChangedInReview
+                  ? `Re-analyze All (${unanalyzedCount})`
+                  : `${t('mahjong:review_analyze_all')} (${unanalyzedCount})`}
           </button>
 
           {currentTurn && (
