@@ -457,7 +457,7 @@ export const App: React.FC = () => {
               {[
                 ['← / →', t('common:shortcut_arrows')],
                 ['↓ / Enter / 1–9,0,-,=', t('common:shortcut_discard')],
-                ['↑ / Right-click', t('common:shortcut_riichi')],
+                ['↑ then tile / Right-click / Hold', t('common:shortcut_riichi')],
                 ['Space', t('common:shortcut_tsumogiri')],
                 ['Z', t('common:shortcut_honor')],
                 ['F2 / Middle-click', t('common:shortcut_next')],

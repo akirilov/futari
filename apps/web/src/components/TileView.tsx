@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   GRADE_SYMBOLS,
   tileAccessibleName,
@@ -28,8 +28,10 @@ export interface TileViewProps {
   assistBadgeStyle?: AssistBadgeStyle;
   furitenRisk?: FuritenRisk;
   furitenProb?: number;
+  riichiHighlight?: 'valid' | 'dimmed';
   onClick?: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
+  onLongPress?: () => void;
   shortcutLabel?: string;
 }
 
@@ -66,10 +68,26 @@ export const TileView: React.FC<TileViewProps> = ({
   assistBadgeStyle = 'classic',
   furitenRisk,
   furitenProb,
+  riichiHighlight,
   onClick,
   onContextMenu,
+  onLongPress,
   shortcutLabel,
 }) => {
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef<boolean>(false);
+  const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lastPointerTypeRef = useRef<string>('mouse');
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pointerStartRef.current = null;
+  };
+
+  useEffect(() => clearLongPress, []);
   const variant = theme === 'dark' ? 'black' : 'regular';
   const file = faceDown || !tile ? 'Back.svg' : tileSvgFilename(tile);
   const frontFile = 'Front.svg';
@@ -95,10 +113,16 @@ export const TileView: React.FC<TileViewProps> = ({
     <div
       dir="ltr"
       className={[
-        'pointer-events-none relative inline-flex select-none items-center justify-center rounded-md transition-transform duration-100',
+        'pointer-events-none relative inline-flex select-none items-center justify-center rounded-md transition-all duration-100',
         SIZE_CLASSES[size],
         rotated ? 'rotate-90 mx-2' : '',
-        selected ? '-translate-y-2 ring-2 ring-amber-400 shadow-lg shadow-amber-500/30' : '',
+        riichiHighlight === 'valid'
+          ? '-translate-y-1.5 ring-2 ring-rose-400 shadow-lg shadow-rose-500/45'
+          : riichiHighlight === 'dimmed'
+            ? 'opacity-45'
+            : selected
+              ? '-translate-y-2 ring-2 ring-amber-400 shadow-lg shadow-amber-500/30'
+              : '',
         interactive ? 'group-hover:-translate-y-1.5' : '',
         colorblindMarkers && tile?.is_red ? 'ring-2 ring-fuchsia-400' : '',
       ].join(' ')}
@@ -198,12 +222,48 @@ export const TileView: React.FC<TileViewProps> = ({
     return (
       <button
         type="button"
-        onClick={onClick}
-        onContextMenu={(e) => {
-          if (onContextMenu) {
-            e.preventDefault();
-            onContextMenu(e);
+        data-riichi-tile
+        style={{ WebkitTouchCallout: 'none' }}
+        onPointerDown={(e) => {
+          lastPointerTypeRef.current = e.pointerType;
+          longPressTriggeredRef.current = false;
+          clearLongPress();
+          if (onLongPress && (e.pointerType === 'touch' || e.pointerType === 'pen')) {
+            pointerStartRef.current = { x: e.clientX, y: e.clientY };
+            longPressTimerRef.current = window.setTimeout(() => {
+              longPressTimerRef.current = null;
+              longPressTriggeredRef.current = true;
+              if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                navigator.vibrate(25);
+              }
+              onLongPress();
+            }, 450);
           }
+        }}
+        onPointerMove={(e) => {
+          const start = pointerStartRef.current;
+          if (!start) return;
+          if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 12) {
+            clearLongPress();
+          }
+        }}
+        onPointerUp={clearLongPress}
+        onPointerCancel={clearLongPress}
+        onPointerLeave={clearLongPress}
+        onClick={() => {
+          clearLongPress();
+          if (longPressTriggeredRef.current) {
+            longPressTriggeredRef.current = false;
+            return;
+          }
+          onClick?.();
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (lastPointerTypeRef.current === 'touch') {
+            return;
+          }
+          onContextMenu?.(e);
         }}
         aria-label={
           faceDown || !tile
@@ -221,7 +281,7 @@ export const TileView: React.FC<TileViewProps> = ({
               ? `Likely furiten (~${Math.round((furitenProb ?? 0) * 100)}% of optimal tenpai paths)`
               : undefined
         }
-        className={`group ${wrapperClass} cursor-pointer bg-transparent p-0 border-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}
+        className={`group ${wrapperClass} cursor-pointer select-none touch-manipulation bg-transparent p-0 border-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}
       >
         {tileBody}
       </button>

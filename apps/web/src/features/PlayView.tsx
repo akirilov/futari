@@ -133,6 +133,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [showEvPanel, setShowEvPanel] = useState<boolean>(true);
   const [manualEvTurn, setManualEvTurn] = useState<number | null>(null);
+  const [riichiArmed, setRiichiArmed] = useState<boolean>(false);
   const [riichiModal, setRiichiModal] = useState<RiichiDecisionResult | null>(null);
   const [windModalOpen, setWindModalOpen] = useState<boolean>(false);
   const [openModeHelp, setOpenModeHelp] = useState<ModeHelpId | null>(null);
@@ -226,6 +227,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       }
       setAnalysis(null);
       setManualEvTurn(null);
+      setRiichiArmed(false);
       setRiichiModal(null);
       setUndoStack([]);
       setRedoStack([]);
@@ -774,6 +776,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     savedHandRef.current = false;
     setFinishedRecord(null);
     setManualEvTurn(null);
+    setRiichiArmed(false);
     setGame(prev);
   }, [game, undoStack]);
 
@@ -784,6 +787,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setRedoStack((s) => s.slice(0, -1));
     setUndoStack((s) => [...s, game]);
     setManualEvTurn(null);
+    setRiichiArmed(false);
     setGame(next);
   }, [game, redoStack]);
 
@@ -826,6 +830,51 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setRiichiModal(res);
   }, [analysis, buildVisibleStats, cursorIdx, dealt, engine, game, onNotify, settings]);
 
+  // Current-turn analysis snapshot (never show stale EV/badges from a previous turn)
+  const currentAnalysis =
+    analysis && game && analysis.turn === game.turn ? analysis : null;
+
+  const canCheckRiichi =
+    game?.finished === 'playing' &&
+    !game.riichi &&
+    (currentShanten <= 0 || Boolean(currentAnalysis?.candidates.some((c) => c.shanten === 0)));
+
+  const canDeclareRiichi =
+    Boolean(canCheckRiichi) &&
+    game !== null &&
+    dealt !== null &&
+    game.turn < dealt.draws.length;
+
+  const tenpaiDiscardKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (!currentAnalysis) return keys;
+    for (const c of currentAnalysis.candidates) {
+      if (c.shanten === 0) {
+        keys.add(tileKey(c.discard));
+      }
+    }
+    return keys;
+  }, [currentAnalysis]);
+
+  // Auto-disarm Riichi when turn changes, hand can no longer Riichi, or PlayView is inactive
+  useEffect(() => {
+    if (!isActive || !canDeclareRiichi || quizLocked) {
+      setRiichiArmed(false);
+    }
+  }, [canDeclareRiichi, game?.turn, isActive, quizLocked]);
+
+  // Clicking or tapping anywhere outside the hand tiles or Riichi button disarms Riichi
+  useEffect(() => {
+    if (!riichiArmed) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-riichi-control], [data-riichi-tile]')) return;
+      setRiichiArmed(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [riichiArmed]);
+
   // Keyboard shortcuts matching classic HMR + modern single-key discards
   useEffect(() => {
     if (!isActive) return;
@@ -841,6 +890,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
       if (openModeHelp && e.key === 'Escape') {
         e.preventDefault();
         setOpenModeHelp(null);
+        return;
+      }
+      if (riichiArmed && e.key === 'Escape') {
+        e.preventDefault();
+        setRiichiArmed(false);
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -888,15 +942,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
         setCursorIdx((i) => Math.min(hand14.length - 1, i + 1));
       } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
         e.preventDefault();
-        void performDiscard(cursorIdx, false);
+        const declare = riichiArmed;
+        setRiichiArmed(false);
+        void performDiscard(cursorIdx, declare);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        void performDiscard(cursorIdx, true);
+        if (quizLocked) return;
+        if (!canDeclareRiichi) {
+          setRiichiArmed(false);
+          onNotify('Cannot declare Riichi: hand is not in Tenpai.');
+          return;
+        }
+        setRiichiArmed((v) => !v);
       } else if (e.key === ' ') {
         e.preventDefault();
-        void performDiscard(hand14.length - 1, false);
+        const declare = riichiArmed;
+        setRiichiArmed(false);
+        void performDiscard(hand14.length - 1, declare);
       } else if (e.key.toLowerCase() === 'z' && !e.ctrlKey && !e.metaKey && dealt) {
         e.preventDefault();
+        setRiichiArmed(false);
         void engine
           .findIsolatedHonor(hand14, [dealt.dora_indicator.kind])
           .then((honorTile) => {
@@ -918,7 +983,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
         };
         if (e.key in map && map[e.key] < hand14.length) {
           e.preventDefault();
-          void performDiscard(map[e.key], e.shiftKey);
+          const declare = riichiArmed || e.shiftKey;
+          setRiichiArmed(false);
+          void performDiscard(map[e.key], declare);
         }
       }
     };
@@ -926,6 +993,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    canDeclareRiichi,
     cursorIdx,
     dealt,
     engine,
@@ -938,15 +1006,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
     onUpdateSettings,
     openModeHelp,
     performDiscard,
+    quizLocked,
+    riichiArmed,
     riichiModal,
     settings.rules,
     startNewHand,
     windModalOpen,
   ]);
-
-  // Current-turn analysis snapshot (never show stale EV/badges from a previous turn)
-  const currentAnalysis =
-    analysis && game && analysis.turn === game.turn ? analysis : null;
 
   // Live Quiz pick feedback (re-evaluates automatically whenever EV toggles change)
   const quizFeedback = useMemo(() => {
@@ -1019,11 +1085,6 @@ export const PlayView: React.FC<PlayViewProps> = ({
       onNotify('Clipboard unavailable on this origin.');
     }
   };
-
-  const canCheckRiichi =
-    game?.finished === 'playing' &&
-    !game.riichi &&
-    (currentShanten <= 0 || analysis?.candidates.some((c) => c.shanten === 0));
 
   return (
     <div
@@ -1411,9 +1472,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
           {/* 6-Tile-Per-Row Discard River */}
           <div className="mb-6 min-h-[136px] rounded-xl bg-black/20 p-3" dir="ltr">
-            <div className="mb-1.5 flex items-center justify-between text-[11px] opacity-60">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] opacity-60">
               <span>Discards (River)</span>
-              <span>Left-click / ↓: Discard · Right-click / ↑: Riichi · Z: Auto-Honor</span>
+              <span className="hidden sm:inline">
+                Click / ↓: Discard · Right-click or ↑ then tile: Riichi · Z: Auto-Honor
+              </span>
+              <span className="sm:hidden">Tap: Discard · Tap Riichi or hold tile: Riichi</span>
             </div>
             <div className="flex flex-col gap-1.5">
               {[0, 6, 12].map((rowStart) => {
@@ -1535,11 +1599,27 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </div>
           )}
 
+          {/* Armed Riichi Prompt Banner */}
+          {riichiArmed && (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-rose-400/60 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100">
+              <span className="inline-flex items-center gap-1.5">
+                <Flame className="h-3.5 w-3.5 text-rose-300" />
+                Riichi armed — pick a tile to discard (click anywhere else or press Esc to cancel)
+              </span>
+            </div>
+          )}
+
           {/* Player 13 + 1 Hand Rack (fluid single-row >=461px, clean 7x2 grid wrap on narrow mobile, zero scroll) */}
           <div className="pb-5 pt-4" dir="ltr">
             <div className="mx-auto flex w-full flex-nowrap items-end justify-center gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-4">
               {hand14.map((tile, idx) => {
                 const assistInfo = assistByTile.get(tileKey(tile));
+                const riichiHighlight =
+                  riichiArmed && tenpaiDiscardKeys.size > 0
+                    ? tenpaiDiscardKeys.has(tileKey(tile))
+                      ? 'valid'
+                      : 'dimmed'
+                    : undefined;
                 return (
                   <TileView
                     key={`${idx}-${tile.kind}-${tile.is_red}`}
@@ -1556,12 +1636,21 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     assistBadgeStyle={settings.assistBadgeStyle}
                     furitenRisk={classifyFuritenRisk(assistInfo)}
                     furitenProb={assistInfo?.furiten_prob}
+                    riichiHighlight={riichiHighlight}
                     shortcutLabel={SHORTCUT_KEYS[idx]}
                     onClick={() => {
+                      const declare = riichiArmed;
+                      setRiichiArmed(false);
                       setCursorIdx(idx);
-                      void performDiscard(idx, false);
+                      void performDiscard(idx, declare);
                     }}
                     onContextMenu={() => {
+                      setRiichiArmed(false);
+                      setCursorIdx(idx);
+                      void performDiscard(idx, true);
+                    }}
+                    onLongPress={() => {
+                      setRiichiArmed(false);
                       setCursorIdx(idx);
                       void performDiscard(idx, true);
                     }}
@@ -1599,11 +1688,24 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => void performDiscard(cursorIdx, true)}
-                disabled={!canCheckRiichi || quizLocked}
-                className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white shadow hover:bg-rose-500 disabled:opacity-35"
+                data-riichi-control
+                aria-pressed={riichiArmed}
+                onClick={() => setRiichiArmed((v) => !v)}
+                disabled={!canDeclareRiichi || quizLocked}
+                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold text-white shadow transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-35 ${
+                  riichiArmed
+                    ? 'bg-rose-500 ring-2 ring-amber-300 shadow-lg shadow-rose-500/40'
+                    : 'bg-rose-600 hover:bg-rose-500'
+                }`}
               >
-                {t('mahjong:btn_declare_riichi')} (↑)
+                {riichiArmed ? (
+                  <>
+                    <Flame className="h-3.5 w-3.5" />
+                    Cancel Riichi
+                  </>
+                ) : (
+                  <>{t('mahjong:btn_declare_riichi')} (↑)</>
+                )}
               </button>
             </div>
 
