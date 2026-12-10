@@ -130,6 +130,11 @@ export async function saveHandRecord(record: HandRecord): Promise<number> {
   return db.hands.add(copy);
 }
 
+export async function updateHandRecord(record: HandRecord): Promise<void> {
+  if (record.id === undefined) return;
+  await db.hands.put(record);
+}
+
 export async function loadProfileHands(profileId: string): Promise<HandRecord[]> {
   return db.hands.where('profile_id').equals(profileId).sortBy('timestamp_ms');
 }

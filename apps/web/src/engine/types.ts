@@ -153,6 +153,24 @@ export interface ScoreResult {
   uradora: number;
 }
 
+export interface TurnLogEntry {
+  turn: number;
+  hand13: Tile[];
+  drawn: Tile;
+  discards_before: { tile: Tile; isRiichi: boolean; turn: number }[];
+  chosen_discard: Tile;
+  declared_riichi: boolean;
+  was_riichi_locked: boolean;
+  shanten_before: number;
+  shanten_after: number;
+  ev_computed: boolean;
+  chosen_ev: number | null;
+  best_ev: number | null;
+  best_discard: Tile | null;
+  ev_loss: number;
+  grade: AssistGrade | null;
+}
+
 export interface HandRecord {
   id?: number;
   timestamp_ms: number;
@@ -180,6 +198,11 @@ export interface HandRecord {
   dora_indicator: number;
   total_ev_loss: number;
   initial_mpsz: string;
+  // Extended client-side replay & turn-by-turn review fields (optional for legacy records)
+  dora_indicator_tile?: Tile;
+  uradora_indicator_tile?: Tile;
+  turn_log?: TurnLogEntry[];
+  seed?: number;
 }
 
 export interface AnalysisFilter {

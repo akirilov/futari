@@ -1,0 +1,846 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Lock,
+  Play,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+  Trophy,
+} from 'lucide-react';
+import { getEngine } from '../engine/adapter';
+import {
+  GRADE_SYMBOLS,
+  kindToMpsz,
+  tileAkadoraBit,
+  tileKey,
+  type AssistGrade,
+  type CustomScenario,
+  type HandAnalysisResult,
+  type HandRecord,
+  type Rules,
+  type Tile,
+  type TurnLogEntry,
+} from '../engine/types';
+import { updateHandRecord, type AppSettings } from '../storage/db';
+import { TileView } from '../components/TileView';
+import { Term } from '../i18n/Term';
+
+interface HandReviewViewProps {
+  record: HandRecord;
+  settings: AppSettings;
+  onBack: () => void;
+  onPlayFromTurn: (scenario: CustomScenario) => void;
+  onRecordUpdated: (updated: HandRecord) => void;
+  onNotify: (msg: string) => void;
+}
+
+const GRADE_PILL_STYLE: Record<AssistGrade, string> = {
+  optimal: 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200',
+  excellent: 'border-teal-400/50 bg-teal-500/20 text-teal-200',
+  good: 'border-sky-400/50 bg-sky-500/20 text-sky-200',
+  fair: 'border-amber-400/60 bg-amber-500/25 text-amber-200',
+  poor: 'border-orange-400/70 bg-orange-500/30 text-orange-100',
+  blunder: 'border-rose-400/80 bg-rose-600/35 text-rose-100',
+};
+
+function isMistakeTurn(entry: TurnLogEntry): boolean {
+  if (entry.was_riichi_locked || !entry.ev_computed) return false;
+  return entry.ev_loss >= 15 || (entry.grade !== null && entry.grade !== 'optimal' && entry.grade !== 'excellent');
+}
+
+export const HandReviewView: React.FC<HandReviewViewProps> = ({
+  record,
+  settings,
+  onBack,
+  onPlayFromTurn,
+  onRecordUpdated,
+  onNotify,
+}) => {
+  const { t } = useTranslation(['mahjong', 'common', 'yaku']);
+  const engine = useMemo(() => getEngine(), []);
+
+  const [localRecord, setLocalRecord] = useState<HandRecord>(record);
+  const turns = localRecord.turn_log ?? [];
+
+  // Default to the first mistake turn if one exists, otherwise turn 0
+  const initialIdx = useMemo(() => {
+    const firstMistake = turns.findIndex(isMistakeTurn);
+    return firstMistake >= 0 ? firstMistake : 0;
+  }, [turns]);
+
+  const [turnIdx, setTurnIdx] = useState<number>(initialIdx);
+  const [analysisCache, setAnalysisCache] = useState<Record<number, HandAnalysisResult>>({});
+  const [analyzingTurn, setAnalyzingTurn] = useState<boolean>(false);
+  const [analyzingAll, setAnalyzingAll] = useState<boolean>(false);
+  const [analyzeProgress, setAnalyzeProgress] = useState<{ done: number; total: number } | null>(null);
+  const cancelAllRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    setLocalRecord(record);
+    setAnalysisCache({});
+    const tList = record.turn_log ?? [];
+    const firstMistake = tList.findIndex(isMistakeTurn);
+    setTurnIdx(firstMistake >= 0 ? firstMistake : 0);
+  }, [record.id, record.timestamp_ms]);
+
+  const currentTurn = turns[turnIdx] ?? null;
+  const doraTile: Tile = localRecord.dora_indicator_tile ?? {
+    kind: localRecord.dora_indicator,
+    is_red: false,
+  };
+  const uradoraTile: Tile | undefined = localRecord.uradora_indicator_tile;
+
+  const reviewRules: Rules = useMemo(
+    () => ({
+      ...settings.rules,
+      mode: localRecord.mode,
+    }),
+    [localRecord.mode, settings.rules],
+  );
+
+  const computeTurnAnalysis = useCallback(
+    async (entry: TurnLogEntry): Promise<HandAnalysisResult> => {
+      const vis = new Array<number>(34).fill(0);
+      let visAka = 0;
+      vis[doraTile.kind] += 1;
+      visAka |= tileAkadoraBit(doraTile);
+      for (const d of entry.discards_before) {
+        vis[d.tile.kind] += 1;
+        visAka |= tileAkadoraBit(d.tile);
+      }
+      return engine.analyzeDiscards({
+        hand14: [...entry.hand13, entry.drawn],
+        dora_indicators: [doraTile.kind],
+        visible_outside: vis,
+        visible_akadora: visAka,
+        turn: entry.turn,
+        rules: reviewRules,
+        options: {
+          evaluate_backtrack_at_root: true,
+          allow_tegawari: settings.deepTegawari,
+          max_ev_shanten: 3,
+          max_cache_states: 300_000,
+        },
+      });
+    },
+    [doraTile, engine, reviewRules, settings.deepTegawari],
+  );
+
+  // Auto-compute full EV breakdown for the currently viewed turn
+  useEffect(() => {
+    if (!currentTurn || currentTurn.was_riichi_locked) return;
+    if (analysisCache[currentTurn.turn]) return;
+
+    let active = true;
+    setAnalyzingTurn(true);
+    void computeTurnAnalysis(currentTurn)
+      .then((res) => {
+        if (!active) return;
+        setAnalysisCache((prev) => ({ ...prev, [currentTurn.turn]: res }));
+
+        // If this turn wasn't evaluated during live play (e.g. Assist was off), backfill its summary in localRecord
+        if (!currentTurn.ev_computed && res.candidates.some((c) => c.ev_computed)) {
+          const chosen = res.candidates.find(
+            (c) =>
+              c.discard.kind === currentTurn.chosen_discard.kind &&
+              c.discard.is_red === currentTurn.chosen_discard.is_red,
+          );
+          const best = res.candidates[0];
+          if (chosen && (chosen.ev_computed || (best?.ev_computed && chosen.shanten > best.shanten))) {
+            const isBacktrackMiss = !chosen.ev_computed && best?.ev_computed && chosen.shanten > best.shanten;
+            const nextTurns = turns.map((tr) =>
+              tr.turn === currentTurn.turn
+                ? {
+                    ...tr,
+                    ev_computed: true,
+                    chosen_ev: chosen.ev_computed ? chosen.expected_score : 0,
+                    best_ev: res.best_ev,
+                    best_discard: best?.discard ?? null,
+                    ev_loss: isBacktrackMiss ? res.best_ev : chosen.ev_loss,
+                    grade: isBacktrackMiss ? ('blunder' as AssistGrade) : chosen.grade,
+                  }
+                : tr,
+            );
+            const totalEvLoss = nextTurns.reduce(
+              (acc, tr) => acc + (tr.was_riichi_locked ? 0 : tr.ev_loss),
+              0,
+            );
+            const updated: HandRecord = {
+              ...localRecord,
+              turn_log: nextTurns,
+              total_ev_loss: totalEvLoss,
+            };
+            setLocalRecord(updated);
+            void updateHandRecord(updated).then(() => onRecordUpdated(updated));
+          }
+        }
+      })
+      .finally(() => {
+        if (active) setAnalyzingTurn(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    analysisCache,
+    computeTurnAnalysis,
+    currentTurn,
+    localRecord,
+    onRecordUpdated,
+    turns,
+  ]);
+
+  const handleAnalyzeAllTurns = async () => {
+    const pending = turns.filter((tr) => !tr.was_riichi_locked && !analysisCache[tr.turn]);
+    if (pending.length === 0) {
+      onNotify('All turns in this hand are already analyzed!');
+      return;
+    }
+    cancelAllRef.current = false;
+    setAnalyzingAll(true);
+    setAnalyzeProgress({ done: 0, total: pending.length });
+
+    let nextTurns = [...turns];
+    const newCacheEntries: Record<number, HandAnalysisResult> = {};
+
+    try {
+      for (let i = 0; i < pending.length; i++) {
+        if (cancelAllRef.current) break;
+        const entry = pending[i];
+        const res = await computeTurnAnalysis(entry);
+        newCacheEntries[entry.turn] = res;
+
+        const chosen = res.candidates.find(
+          (c) =>
+            c.discard.kind === entry.chosen_discard.kind &&
+            c.discard.is_red === entry.chosen_discard.is_red,
+        );
+        const best = res.candidates[0];
+        if (chosen && (chosen.ev_computed || (best?.ev_computed && chosen.shanten > best.shanten))) {
+          const isBacktrackMiss = !chosen.ev_computed && best?.ev_computed && chosen.shanten > best.shanten;
+          nextTurns = nextTurns.map((tr) =>
+            tr.turn === entry.turn
+              ? {
+                  ...tr,
+                  ev_computed: true,
+                  chosen_ev: chosen.ev_computed ? chosen.expected_score : 0,
+                  best_ev: res.best_ev,
+                  best_discard: best?.discard ?? null,
+                  ev_loss: isBacktrackMiss ? res.best_ev : chosen.ev_loss,
+                  grade: isBacktrackMiss ? ('blunder' as AssistGrade) : chosen.grade,
+                }
+              : tr,
+          );
+        }
+        setAnalyzeProgress({ done: i + 1, total: pending.length });
+      }
+
+      setAnalysisCache((prev) => ({ ...prev, ...newCacheEntries }));
+      const totalEvLoss = nextTurns.reduce(
+        (acc, tr) => acc + (tr.was_riichi_locked ? 0 : tr.ev_loss),
+        0,
+      );
+      const updated: HandRecord = {
+        ...localRecord,
+        turn_log: nextTurns,
+        total_ev_loss: totalEvLoss,
+      };
+      setLocalRecord(updated);
+      await updateHandRecord(updated);
+      onRecordUpdated(updated);
+      onNotify('Finished analyzing all turns!');
+    } finally {
+      setAnalyzingAll(false);
+      setAnalyzeProgress(null);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      cancelAllRef.current = true;
+    };
+  }, []);
+
+  const mistakeIndices = useMemo(
+    () =>
+      turns
+        .map((tr, idx) => (isMistakeTurn(tr) ? idx : -1))
+        .filter((idx) => idx >= 0),
+    [turns],
+  );
+
+  const jumpPrevMistake = useCallback(() => {
+    const prev = [...mistakeIndices].reverse().find((i) => i < turnIdx);
+    if (prev !== undefined) setTurnIdx(prev);
+  }, [mistakeIndices, turnIdx]);
+
+  const jumpNextMistake = useCallback(() => {
+    const next = mistakeIndices.find((i) => i > turnIdx);
+    if (next !== undefined) setTurnIdx(next);
+  }, [mistakeIndices, turnIdx]);
+
+  // Keyboard navigation inside Review View
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setTurnIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setTurnIdx((i) => Math.min(turns.length - 1, i + 1));
+      } else if (e.key === '[') {
+        e.preventDefault();
+        jumpPrevMistake();
+      } else if (e.key === ']') {
+        e.preventDefault();
+        jumpNextMistake();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        onBack();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [jumpNextMistake, jumpPrevMistake, onBack, turns.length]);
+
+  const currentAnalysis = currentTurn ? analysisCache[currentTurn.turn] : undefined;
+  const bestCandidate = currentAnalysis?.candidates[0];
+  const chosenCandidate = currentTurn
+    ? currentAnalysis?.candidates.find(
+        (c) =>
+          c.discard.kind === currentTurn.chosen_discard.kind &&
+          c.discard.is_red === currentTurn.chosen_discard.is_red,
+      )
+    : undefined;
+
+  const bestTile: Tile | null = bestCandidate?.discard ?? currentTurn?.best_discard ?? null;
+  const chosenIsOptimal =
+    currentTurn &&
+    bestTile &&
+    currentTurn.chosen_discard.kind === bestTile.kind &&
+    currentTurn.chosen_discard.is_red === bestTile.is_red;
+
+  const totalEvLoss = turns.reduce(
+    (acc, tr) => acc + (tr.was_riichi_locked ? 0 : tr.ev_loss),
+    0,
+  );
+
+  if (turns.length === 0) {
+    return (
+      <div className="futari-panel mx-auto max-w-3xl p-6 text-center space-y-4">
+        <p className="text-sm opacity-80">
+          This legacy hand record does not include a saved turn-by-turn log. You can still replay its starting hand.
+        </p>
+        <div className="flex justify-center gap-2">
+          <button type="button" onClick={onBack} className="futari-btn-secondary px-4 py-1.5 text-xs">
+            Back
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const hand14 = currentTurn ? [...currentTurn.hand13, currentTurn.drawn] : [];
+  const unanalyzedCount = turns.filter((tr) => !tr.was_riichi_locked && !tr.ev_computed).length;
+
+  return (
+    <div className="space-y-4">
+      {/* Top Review Header */}
+      <div className="futari-panel flex flex-wrap items-center justify-between gap-3 p-3.5">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back
+          </button>
+
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-extrabold">{t('mahjong:review_title')}</h2>
+              {localRecord.won ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 tabular-nums">
+                  <Trophy className="h-3 w-3" />
+                  {localRecord.score.toLocaleString()} pts ({localRecord.han}h {localRecord.fu}f)
+                </span>
+              ) : (
+                <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold">
+                  {localRecord.tenpai ? 'Draw (Tenpai)' : `Draw (${localRecord.ending_shanten}-shanten)`}
+                </span>
+              )}
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                  mistakeIndices.length > 0
+                    ? 'bg-rose-500/20 text-rose-200 border border-rose-400/30'
+                    : 'bg-emerald-500/15 text-emerald-200 border border-emerald-400/30'
+                }`}
+              >
+                {t('mahjong:review_mistakes_summary', {
+                  count: mistakeIndices.length,
+                  loss: Math.round(totalEvLoss),
+                })}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] opacity-65">
+              {new Date(localRecord.timestamp_ms).toLocaleString()} · Start{' '}
+              {localRecord.starting_shanten}-shanten · Use ← / → for turns, [ / ] for mistakes
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={analyzingAll}
+            onClick={() => void handleAnalyzeAllTurns()}
+            className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+            {analyzingAll && analyzeProgress
+              ? `${t('mahjong:review_analyzing_all')} (${analyzeProgress.done}/${analyzeProgress.total})`
+              : `${t('mahjong:review_analyze_all')}${unanalyzedCount > 0 ? ` (${unanalyzedCount})` : ''}`}
+          </button>
+
+          {currentTurn && (
+            <button
+              type="button"
+              onClick={() =>
+                onPlayFromTurn({
+                  hand: hand14,
+                  dora_indicators: [doraTile],
+                  discards: currentTurn.discards_before.map((d) => d.tile),
+                  turn: currentTurn.turn,
+                })
+              }
+              className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {t('mahjong:review_play_from_here')}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Turn-by-Turn Mistake Timeline Strip */}
+      <div className="futari-panel p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={turnIdx <= 0}
+              onClick={() => setTurnIdx((i) => Math.max(0, i - 1))}
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs disabled:opacity-35"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              {t('mahjong:review_prev_turn')}
+            </button>
+            <button
+              type="button"
+              disabled={turnIdx >= turns.length - 1}
+              onClick={() => setTurnIdx((i) => Math.min(turns.length - 1, i + 1))}
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs disabled:opacity-35"
+            >
+              {t('mahjong:review_next_turn')}
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!mistakeIndices.some((i) => i < turnIdx)}
+              onClick={jumpPrevMistake}
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs text-amber-200 disabled:opacity-35"
+            >
+              <SkipBack className="h-3.5 w-3.5" />
+              {t('mahjong:review_prev_mistake')} ([)
+            </button>
+            <button
+              type="button"
+              disabled={!mistakeIndices.some((i) => i > turnIdx)}
+              onClick={jumpNextMistake}
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs text-amber-200 disabled:opacity-35"
+            >
+              {t('mahjong:review_next_mistake')} (])
+              <SkipForward className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 tabular-nums">
+          {turns.map((tr, idx) => {
+            const active = idx === turnIdx;
+            const badgeStyle = tr.was_riichi_locked
+              ? 'border-white/10 bg-white/5 opacity-60'
+              : tr.ev_computed && tr.grade
+                ? GRADE_PILL_STYLE[tr.grade]
+                : 'border-white/15 bg-white/5 opacity-80';
+
+            return (
+              <button
+                key={tr.turn}
+                type="button"
+                onClick={() => setTurnIdx(idx)}
+                className={`flex flex-col items-center rounded-lg border px-2 py-1 text-[11px] font-bold transition ${badgeStyle} ${
+                  active ? 'ring-2 ring-white scale-105 shadow-lg' : 'hover:brightness-125'
+                }`}
+              >
+                <span>T{tr.turn}</span>
+                <span className="text-[10px] leading-tight">
+                  {tr.was_riichi_locked ? (
+                    <Lock className="inline h-2.5 w-2.5" />
+                  ) : tr.ev_computed && tr.grade ? (
+                    GRADE_SYMBOLS[tr.grade]
+                  ) : (
+                    '·'
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Split: Board State + EV Comparison */}
+      {currentTurn && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          {/* Left: Exact Board Snapshot for Selected Turn */}
+          <div className="futari-table rounded-2xl border border-white/15 p-3 sm:p-5 shadow-2xl xl:col-span-7 space-y-4">
+            {/* Turn & Decision Verdict Banner */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-black/40 px-3 py-1 text-xs font-bold tabular-nums">
+                  Turn {currentTurn.turn} / {turns.length}
+                </span>
+                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
+                  {currentTurn.shanten_before === 0
+                    ? 'Tenpai'
+                    : `${currentTurn.shanten_before}-shanten`}
+                </span>
+                {currentTurn.declared_riichi && (
+                  <span className="rounded-full bg-rose-500/30 border border-rose-400/40 px-2.5 py-0.5 text-xs font-bold text-rose-200">
+                    Declared Riichi
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2.5 rounded-xl bg-black/30 px-3 py-1.5" dir="ltr">
+                <span className="text-[11px] opacity-75">Dora:</span>
+                <TileView
+                  tile={doraTile}
+                  size="xs"
+                  theme={settings.theme}
+                  indicesMode={settings.tileIndices}
+                  colorblindMarkers={settings.colorblindMarkers}
+                />
+                {uradoraTile && (
+                  <>
+                    <span className="text-[11px] opacity-75">Ura:</span>
+                    <TileView
+                      tile={uradoraTile}
+                      size="xs"
+                      theme={settings.theme}
+                      indicesMode={settings.tileIndices}
+                      colorblindMarkers={settings.colorblindMarkers}
+                    />
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Side-by-Side Decision Comparison Card */}
+            {currentTurn.was_riichi_locked ? (
+              <div className="rounded-xl border border-white/15 bg-black/30 px-4 py-3 text-xs font-medium opacity-85">
+                {t('mahjong:review_riichi_auto')} — discarded{' '}
+                <strong className="font-mono">
+                  {kindToMpsz(currentTurn.chosen_discard.kind, currentTurn.chosen_discard.is_red)}
+                </strong>
+                .
+              </div>
+            ) : (
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                  chosenIsOptimal
+                    ? 'border-emerald-400/40 bg-emerald-500/15'
+                    : currentTurn.ev_computed && currentTurn.ev_loss >= 15
+                      ? 'border-rose-400/50 bg-rose-500/15'
+                      : 'border-white/15 bg-black/30'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold opacity-80">{t('mahjong:review_your_pick')}:</span>
+                    <TileView
+                      tile={currentTurn.chosen_discard}
+                      size="xs"
+                      theme={settings.theme}
+                      indicesMode={settings.tileIndices}
+                      colorblindMarkers={settings.colorblindMarkers}
+                    />
+                    <span className="font-mono font-bold">
+                      {kindToMpsz(currentTurn.chosen_discard.kind, currentTurn.chosen_discard.is_red)}
+                    </span>
+                  </div>
+
+                  {bestTile && !chosenIsOptimal && (
+                    <div className="flex items-center gap-2 border-s border-white/15 ps-3">
+                      <span className="font-bold text-emerald-300">
+                        {t('mahjong:review_best_pick')}:
+                      </span>
+                      <TileView
+                        tile={bestTile}
+                        size="xs"
+                        theme={settings.theme}
+                        indicesMode={settings.tileIndices}
+                        colorblindMarkers={settings.colorblindMarkers}
+                      />
+                      <span className="font-mono font-bold text-emerald-200">
+                        {kindToMpsz(bestTile.kind, bestTile.is_red)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 font-bold tabular-nums">
+                  {currentTurn.ev_computed && currentTurn.grade ? (
+                    chosenIsOptimal ? (
+                      <span className="text-emerald-300">☆ Optimal!</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-rose-200">
+                        <AlertTriangle className="h-3.5 w-3.5 text-amber-300" />
+                        Grade {GRADE_SYMBOLS[currentTurn.grade]} · -{Math.round(currentTurn.ev_loss)} EV
+                      </span>
+                    )
+                  ) : (
+                    <span className="opacity-65">
+                      {analyzingTurn ? t('mahjong:engine_computing') : 'Ukeire only (4+ shanten)'}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Discard River up to this turn */}
+            <div className="min-h-[96px] rounded-xl bg-black/20 p-3" dir="ltr">
+              <div className="mb-1 text-[11px] opacity-60">
+                Discards before Turn {currentTurn.turn} ({currentTurn.discards_before.length})
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {[0, 6, 12].map((start) => {
+                  const row = currentTurn.discards_before.slice(start, start + 6);
+                  if (row.length === 0 && start > 0) return null;
+                  return (
+                    <div key={start} className="flex flex-wrap items-center gap-1">
+                      {row.map((d, idx) => (
+                        <TileView
+                          key={`${start}-${idx}-${d.tile.kind}`}
+                          tile={d.tile}
+                          size="xs"
+                          theme={settings.theme}
+                          indicesMode={settings.tileIndices}
+                          colorblindMarkers={settings.colorblindMarkers}
+                          rotated={d.isRiichi}
+                        />
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Hand at This Turn with YOU & BEST Callout Pills */}
+            <div className="pb-2 pt-5" dir="ltr">
+              <div className="mx-auto flex w-full flex-nowrap items-end justify-center gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-6">
+                {(() => {
+                  let markedYou = false;
+                  let markedBest = false;
+                  return hand14.map((tile, idx) => {
+                    const isYou =
+                      !markedYou &&
+                      tile.kind === currentTurn.chosen_discard.kind &&
+                      tile.is_red === currentTurn.chosen_discard.is_red;
+                    if (isYou) markedYou = true;
+
+                    const isBest =
+                      !markedBest &&
+                      bestTile !== null &&
+                      tile.kind === bestTile.kind &&
+                      tile.is_red === bestTile.is_red;
+                    if (isBest) markedBest = true;
+
+                    return (
+                      <div
+                        key={`rev-${idx}-${tile.kind}-${tile.is_red}`}
+                        className={[
+                          'relative inline-flex flex-1 min-w-0 max-w-[3.4rem]',
+                          'max-[460px]:flex-none max-[460px]:w-[calc((100%-20px)/7)]',
+                          idx === 13 ? 'ms-1.5 sm:ms-3 max-[460px]:ms-0' : '',
+                        ].join(' ')}
+                      >
+                        {(isYou || isBest) && (
+                          <span
+                            className={`pointer-events-none absolute -top-5 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded px-1 py-0.5 text-[9px] font-black uppercase shadow ${
+                              isYou && isBest
+                                ? 'bg-emerald-400 text-slate-950'
+                                : isYou
+                                  ? 'bg-rose-500 text-white'
+                                  : 'bg-emerald-400 text-slate-950'
+                            }`}
+                          >
+                            {isYou && isBest ? '★ YOU' : isYou ? 'YOU' : 'BEST'}
+                          </span>
+                        )}
+                        <div className="w-full">
+                          <TileView
+                            tile={tile}
+                            size="hand"
+                            theme={settings.theme}
+                            indicesMode={settings.tileIndices}
+                            colorblindMarkers={settings.colorblindMarkers}
+                            selected={isYou}
+                          />
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Full Exact EV Breakdown Table for This Turn */}
+          <div className="futari-panel flex flex-col p-4 xl:col-span-5">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">
+                  Turn {currentTurn.turn} — <Term id="ev" showTooltip={settings.glossaryTooltips} /> Breakdown
+                </h3>
+                <p className="text-[11px] opacity-70">
+                  {currentTurn.was_riichi_locked
+                    ? 'Hand locked by Riichi'
+                    : analyzingTurn
+                      ? t('mahjong:engine_computing')
+                      : currentAnalysis
+                        ? `${currentAnalysis.states_visited.toLocaleString()} DP states · Best EV: ${Math.round(currentAnalysis.best_ev).toLocaleString()} pts`
+                        : 'Select a turn to analyze'}
+                </p>
+              </div>
+            </div>
+
+            {currentTurn.was_riichi_locked ? (
+              <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-xs opacity-65">
+                {t('mahjong:review_riichi_auto')}
+              </div>
+            ) : (
+              <div className="overflow-x-auto" dir="ltr">
+                <table className="w-full text-left text-xs tabular-nums">
+                  <thead>
+                    <tr className="border-b border-white/10 text-[11px] opacity-70">
+                      <th className="py-1.5 pe-2">{t('mahjong:col_discard')}</th>
+                      <th className="py-1.5 pe-2">{t('mahjong:col_grade')}</th>
+                      <th className="py-1.5 pe-2 text-right">{t('mahjong:col_ev')}</th>
+                      <th className="py-1.5 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
+                      <th className="py-1.5 pe-2 text-right">{t('mahjong:col_tenpai_prob')}</th>
+                      <th className="py-1.5">
+                        <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {currentAnalysis?.candidates.map((cand, idx) => {
+                      const isChosenRow =
+                        cand.discard.kind === currentTurn.chosen_discard.kind &&
+                        cand.discard.is_red === currentTurn.chosen_discard.is_red;
+                      const isBestRow = idx === 0 && cand.ev_computed;
+                      const rowBg = isChosenRow
+                        ? isBestRow
+                          ? 'bg-emerald-500/20'
+                          : 'bg-rose-500/20'
+                        : isBestRow
+                          ? 'bg-emerald-500/10'
+                          : '';
+
+                      return (
+                        <tr key={`${tileKey(cand.discard)}-${idx}`} className={rowBg}>
+                          <td className="py-1.5 pe-2">
+                            <div className="flex items-center gap-1.5">
+                              <TileView
+                                tile={cand.discard}
+                                size="xs"
+                                theme={settings.theme}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                              {isChosenRow && (
+                                <span className="rounded bg-white/15 px-1 py-0.5 text-[9px] font-bold">
+                                  YOU
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-1.5 pe-2 font-bold">
+                            {cand.ev_computed ? GRADE_SYMBOLS[cand.grade] : `S${cand.shanten}`}
+                          </td>
+                          <td className="py-1.5 pe-2 text-right font-semibold">
+                            {cand.ev_computed ? (
+                              <div>
+                                <div>{Math.round(cand.expected_score).toLocaleString()}</div>
+                                {cand.ev_loss >= 1 && (
+                                  <div className="text-[10px] text-rose-300">
+                                    -{Math.round(cand.ev_loss)}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="py-1.5 pe-2 text-right">
+                            {cand.ev_computed ? `${(cand.win_prob * 100).toFixed(1)}%` : '—'}
+                          </td>
+                          <td className="py-1.5 pe-2 text-right">
+                            {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                          </td>
+                          <td className="py-1.5">
+                            <div className="flex flex-wrap items-center gap-0.5">
+                              <span className="me-1 font-bold text-emerald-300">
+                                {cand.ukeire_count}
+                              </span>
+                              {cand.ukeire_tiles.slice(0, 5).map((ukKind) => (
+                                <TileView
+                                  key={ukKind}
+                                  tile={{ kind: ukKind, is_red: false }}
+                                  size="xs"
+                                  theme={settings.theme}
+                                />
+                              ))}
+                              {cand.ukeire_tiles.length > 5 && (
+                                <span className="text-[10px] opacity-60">
+                                  +{cand.ukeire_tiles.length - 5}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

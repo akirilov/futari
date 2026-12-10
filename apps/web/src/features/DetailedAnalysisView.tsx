@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download, Play, Trash2 } from 'lucide-react';
+import { Download, History, Play, Trash2 } from 'lucide-react';
 import { getEngine } from '../engine/adapter';
 import {
   ALL_YAKU_KEYS,
@@ -26,6 +26,7 @@ interface DetailedAnalysisViewProps {
   initialSource?: 'player' | 'com';
   refreshToken: number;
   onReplayHand: (scenario: CustomScenario) => void;
+  onReviewRecord: (record: HandRecord) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -55,6 +56,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
   initialSource = 'player',
   refreshToken,
   onReplayHand,
+  onReviewRecord,
   onNotify,
 }) => {
   const { t } = useTranslation(['mahjong', 'common', 'yaku']);
@@ -63,6 +65,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
   const [source, setSource] = useState<'player' | 'com'>(initialSource);
   const [tab, setTab] = useState<AnalysisTab>('overview');
   const [filter, setFilter] = useState<AnalysisFilter>(DEFAULT_FILTER);
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'mistakes'>('all');
 
   const [playerHands, setPlayerHands] = useState<HandRecord[]>([]);
   const [comHands, setComHands] = useState<HandRecord[]>([]);
@@ -93,10 +96,14 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
 
   useEffect(() => {
     let active = true;
+    const stripLog = (arr: HandRecord[]) =>
+      arr.map(({ turn_log: _tl, dora_indicator_tile: _dt, uradora_indicator_tile: _ut, seed: _s, ...rest }) => rest);
     void (async () => {
       const [rep, comRep] = await Promise.all([
-        engine.computeDetailedAnalysis(activeRecords, filter),
-        comHands.length > 0 ? engine.computeDetailedAnalysis(comHands, filter) : Promise.resolve(null),
+        engine.computeDetailedAnalysis(stripLog(activeRecords), filter),
+        comHands.length > 0
+          ? engine.computeDetailedAnalysis(stripLog(comHands), filter)
+          : Promise.resolve(null),
       ]);
       if (!active) return;
       setReport(rep);
@@ -129,12 +136,15 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
     });
   };
 
-  const blunderHands = useMemo(() => {
-    return [...playerHands]
-      .filter((h) => h.total_ev_loss > 0.5)
-      .sort((a, b) => b.total_ev_loss - a.total_ev_loss)
-      .slice(0, 30);
-  }, [playerHands]);
+  const savedRunList = useMemo(() => {
+    if (historyFilter === 'mistakes') {
+      return [...playerHands]
+        .filter((h) => h.total_ev_loss >= 15)
+        .sort((a, b) => b.total_ev_loss - a.total_ev_loss)
+        .slice(0, 60);
+    }
+    return [...playerHands].reverse().slice(0, 60);
+  }, [historyFilter, playerHands]);
 
   const handleReplay = async (rec: HandRecord) => {
     try {
@@ -725,43 +735,111 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               </div>
             )}
 
-            {/* TAB 7: BLUNDER REVIEW QUEUE */}
+            {/* TAB 7: RUN HISTORY & TURN-BY-TURN REVIEW */}
             {tab === 'blunders' && (
-              <div className="space-y-2">
-                {blunderHands.length === 0 ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setHistoryFilter('all')}
+                      className={`rounded-lg px-3 py-1 text-xs font-semibold ${
+                        historyFilter === 'all' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10'
+                      }`}
+                    >
+                      {t('mahjong:review_filter_all')} ({playerHands.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHistoryFilter('mistakes')}
+                      className={`rounded-lg px-3 py-1 text-xs font-semibold ${
+                        historyFilter === 'mistakes' ? 'bg-amber-400 text-slate-950' : 'bg-white/10'
+                      }`}
+                    >
+                      {t('mahjong:review_filter_mistakes')}
+                    </button>
+                  </div>
+                </div>
+
+                {savedRunList.length === 0 ? (
                   <p className="text-sm opacity-65">
-                    No EV leaks recorded yet! Play with Assist Mode enabled to track cumulative EV loss per hand.
+                    {historyFilter === 'mistakes'
+                      ? 'No mistakes recorded yet (or play with Assist Mode / click Analyze All Turns in Review).'
+                      : 'No saved runs yet. Finish a hand in Play to review it turn-by-turn!'}
                   </p>
                 ) : (
-                  blunderHands.map((rec, idx) => (
-                    <div
-                      key={rec.id ?? idx}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-xs"
-                    >
-                      <div className="space-y-0.5">
-                        <div className="font-mono font-bold text-emerald-200">
-                          {rec.initial_mpsz}
+                  savedRunList.map((rec, idx) => {
+                    const hasLog = Boolean(rec.turn_log && rec.turn_log.length > 0);
+                    const mistakeCount =
+                      rec.turn_log?.filter(
+                        (tr) =>
+                          !tr.was_riichi_locked &&
+                          tr.ev_computed &&
+                          (tr.ev_loss >= 15 ||
+                            (tr.grade !== null &&
+                              tr.grade !== 'optimal' &&
+                              tr.grade !== 'excellent')),
+                      ).length ?? 0;
+
+                    return (
+                      <div
+                        key={rec.id ?? idx}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-emerald-200">
+                              {rec.initial_mpsz}
+                            </span>
+                            <span className="text-[10px] opacity-55">
+                              {new Date(rec.timestamp_ms).toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="opacity-75">
+                            {rec.mode} · Start {rec.starting_shanten}-sh →{' '}
+                            {rec.won
+                              ? `Win ${rec.score.toLocaleString()} pts (${rec.han}h ${rec.fu}f)`
+                              : rec.tenpai
+                                ? 'Draw (Tenpai)'
+                                : `Draw (${rec.ending_shanten}-sh)`}{' '}
+                            {hasLog && `· ${rec.turn_log!.length} turns`}
+                          </div>
                         </div>
-                        <div className="opacity-70">
-                          Start {rec.starting_shanten}-sh → End {rec.ending_shanten === -1 ? 'Win' : `${rec.ending_shanten}-sh`} ·{' '}
-                          {rec.won ? `${rec.score.toLocaleString()} pts` : 'Draw'}
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`font-bold ${
+                              rec.total_ev_loss >= 15 ? 'text-rose-300' : 'text-emerald-300'
+                            }`}
+                          >
+                            {mistakeCount > 0
+                              ? `${mistakeCount} err · -${Math.round(rec.total_ev_loss)} EV`
+                              : rec.total_ev_loss >= 1
+                                ? `-${Math.round(rec.total_ev_loss)} EV`
+                                : '0 EV loss'}
+                          </span>
+                          {hasLog && (
+                            <button
+                              type="button"
+                              onClick={() => onReviewRecord(rec)}
+                              className="futari-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs"
+                            >
+                              <History className="h-3 w-3" />
+                              Review
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleReplay(rec)}
+                            className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+                          >
+                            <Play className="h-3 w-3" />
+                            Replay
+                          </button>
                         </div>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-bold text-rose-300">
-                          -{Math.round(rec.total_ev_loss).toLocaleString()} EV
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void handleReplay(rec)}
-                          className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
-                        >
-                          <Play className="h-3 w-3" />
-                          Replay
-                        </button>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             )}

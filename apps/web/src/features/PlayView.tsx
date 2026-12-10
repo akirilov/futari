@@ -4,6 +4,7 @@ import {
   Copy,
   Flame,
   HelpCircle,
+  History,
   RotateCcw,
   RotateCw,
   Share2,
@@ -28,6 +29,7 @@ import {
   type RiichiDecisionResult,
   type ScoreResult,
   type Tile,
+  type TurnLogEntry,
 } from '../engine/types';
 import type { AppSettings } from '../storage/db';
 import { saveHandRecord } from '../storage/db';
@@ -50,6 +52,7 @@ interface GameSnapshot {
   riichiTurn: number | null;
   tenpaiTurn: number | null;
   shantenByTurn: number[];
+  turnLog: TurnLogEntry[];
   totalEvLoss: number;
   finished: 'playing' | 'win' | 'draw';
   scoreResult: ScoreResult | null;
@@ -60,7 +63,9 @@ interface PlayViewProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   externalScenario: { scenario: CustomScenario; quizMode: boolean; nonce: number } | null;
   onNotify: (msg: string) => void;
-  onHandSaved: () => void;
+  onHandSaved: (saved: HandRecord) => void;
+  onReviewRecord: (record: HandRecord) => void;
+  lastSavedRecord: HandRecord | null;
 }
 
 const SHORTCUT_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '⌫', '↵'];
@@ -71,6 +76,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
   externalScenario,
   onNotify,
   onHandSaved,
+  onReviewRecord,
+  lastSavedRecord,
 }) => {
   const { t } = useTranslation(['mahjong', 'common', 'yaku']);
   const engine = useMemo(() => getEngine(), []);
@@ -90,6 +97,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [quizLocked, setQuizLocked] = useState<boolean>(false);
   const [quizFeedback, setQuizFeedback] = useState<DiscardAnalysis | null>(null);
   const [currentShanten, setCurrentShanten] = useState<number>(3);
+  const [finishedRecord, setFinishedRecord] = useState<HandRecord | null>(null);
 
   const analysisReqId = useRef<number>(0);
   const autoTimerRef = useRef<number | null>(null);
@@ -126,6 +134,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setUndoStack([]);
       setRedoStack([]);
       setQuizFeedback(null);
+      setFinishedRecord(null);
 
       const seed = Math.floor(Math.random() * 2_000_000_000) + 1;
       const d = await engine.dealHand(settings.rules, seed);
@@ -162,6 +171,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           riichiTurn: null,
           tenpaiTurn: sh <= 0 ? sc.turn : null,
           shantenByTurn: [],
+          turnLog: [],
           totalEvLoss: 0,
           finished: sh === -1 ? 'win' : 'playing',
           scoreResult: null,
@@ -209,6 +219,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         riichiTurn: null,
         tenpaiTurn: sh <= 0 ? 1 : null,
         shantenByTurn: [],
+        turnLog: [],
         totalEvLoss: 0,
         finished,
         scoreResult,
@@ -350,10 +361,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
       dora_indicator: dealt.dora_indicator.kind,
       total_ev_loss: game.totalEvLoss,
       initial_mpsz: initialMpsz,
+      dora_indicator_tile: dealt.dora_indicator,
+      uradora_indicator_tile: dealt.uradora_indicator,
+      turn_log: game.turnLog,
+      seed: dealt.seed,
     };
 
-    void saveHandRecord(record).then(() => {
-      onHandSaved();
+    void saveHandRecord(record).then((id) => {
+      const saved: HandRecord = { ...record, id };
+      setFinishedRecord(saved);
+      onHandSaved(saved);
     });
   }, [
     dealt,
@@ -417,16 +434,46 @@ export const PlayView: React.FC<PlayViewProps> = ({
         return;
       }
 
-      // Track EV loss if analysis was computed for this turn
+      // Track EV loss & per-turn decision snapshot for Turn-by-Turn Hand Review
       let evLossDelta = 0;
+      let evComputed = false;
+      let chosenEv: number | null = null;
+      let bestEv: number | null = null;
+      let bestDiscard: Tile | null = null;
+      let turnGrade: DiscardAnalysis['grade'] | null = null;
+
       if (analysis && analysis.turn === game.turn && !game.riichi) {
         const cand = analysis.candidates.find(
           (c) => c.discard.kind === discarded.kind && c.discard.is_red === discarded.is_red,
         );
         if (cand && cand.ev_computed) {
+          evComputed = true;
           evLossDelta = cand.ev_loss;
+          chosenEv = cand.expected_score;
+          bestEv = analysis.best_ev;
+          bestDiscard = analysis.candidates[0]?.discard ?? null;
+          turnGrade = cand.grade;
         }
       }
+
+      const turnEntry: TurnLogEntry = {
+        turn: game.turn,
+        hand13: [...game.hand13],
+        drawn: game.drawn,
+        discards_before: [...game.discards],
+        chosen_discard: discarded,
+        declared_riichi: canRiichi,
+        was_riichi_locked: game.riichi,
+        shanten_before: currentShanten,
+        shanten_after: postShanten,
+        ev_computed: evComputed,
+        chosen_ev: chosenEv,
+        best_ev: bestEv,
+        best_discard: bestDiscard,
+        ev_loss: evLossDelta,
+        grade: turnGrade,
+      };
+      const nextTurnLog = [...game.turnLog, turnEntry];
 
       setUndoStack((prev) => [...prev, game]);
       setRedoStack([]);
@@ -463,6 +510,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           riichiTurn: nextRiichiTurn,
           tenpaiTurn: nextTenpaiTurn,
           shantenByTurn: nextShantenByTurn,
+          turnLog: nextTurnLog,
           totalEvLoss: game.totalEvLoss + evLossDelta,
           finished: 'draw',
           scoreResult: null,
@@ -500,6 +548,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           riichiTurn: nextRiichiTurn,
           tenpaiTurn: nextTenpaiTurn ?? nextTurn,
           shantenByTurn: [...nextShantenByTurn, -1],
+          turnLog: nextTurnLog,
           totalEvLoss: game.totalEvLoss + evLossDelta,
           finished: 'win',
           scoreResult,
@@ -517,6 +566,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         riichiTurn: nextRiichiTurn,
         tenpaiTurn: nextTenpaiTurn,
         shantenByTurn: nextShantenByTurn,
+        turnLog: nextTurnLog,
         totalEvLoss: game.totalEvLoss + evLossDelta,
         finished: 'playing',
         scoreResult: null,
@@ -525,6 +575,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     [
       analysis,
       buildVisibleStats,
+      currentShanten,
       dealt,
       engine,
       game,
@@ -809,6 +860,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
               <Share2 className="h-3.5 w-3.5" />
               {t('common:btn_share_quiz')}
             </button>
+            {lastSavedRecord && (
+              <button
+                type="button"
+                onClick={() => onReviewRecord(lastSavedRecord)}
+                className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs text-amber-200"
+              >
+                <History className="h-3.5 w-3.5" />
+                Last Run
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void startNewHand()}
@@ -1011,14 +1072,40 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 </div>
               )}
 
-              <div className="mt-3 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => void startNewHand()}
-                  className="futari-btn-primary px-4 py-1.5 text-sm"
-                >
-                  {t('common:btn_new_hand')} (Enter / F2)
-                </button>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+                <span className="text-xs text-slate-300 tabular-nums">
+                  {t('mahjong:review_mistakes_summary', {
+                    count: game.turnLog.filter(
+                      (tr) =>
+                        !tr.was_riichi_locked &&
+                        tr.ev_computed &&
+                        (tr.ev_loss >= 15 ||
+                          (tr.grade !== null &&
+                            tr.grade !== 'optimal' &&
+                            tr.grade !== 'excellent')),
+                    ).length,
+                    loss: Math.round(game.totalEvLoss),
+                  })}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {finishedRecord && game.turnLog.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onReviewRecord(finishedRecord)}
+                      className="futari-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs text-amber-200"
+                    >
+                      <History className="h-3.5 w-3.5" />
+                      {t('mahjong:review_btn_open')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void startNewHand()}
+                    className="futari-btn-primary px-4 py-1.5 text-sm"
+                  >
+                    {t('common:btn_new_hand')} (Enter / F2)
+                  </button>
+                </div>
               </div>
             </div>
           )}

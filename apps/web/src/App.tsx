@@ -6,10 +6,12 @@ import {
   parseQuizHash,
   RULES_PRESETS,
   type CustomScenario,
+  type HandRecord,
 } from './engine/types';
 import {
   DEFAULT_SETTINGS,
   loadOrCreateSettings,
+  loadProfileHands,
   saveSettings,
   type AppSettings,
 } from './storage/db';
@@ -19,6 +21,7 @@ import { HandEditorView } from './features/HandEditorView';
 import { DetailedAnalysisView } from './features/DetailedAnalysisView';
 import { SimulationView } from './features/SimulationView';
 import { SettingsView } from './features/SettingsView';
+import { HandReviewView } from './features/HandReviewView';
 
 type ActiveRoute = 'play' | 'editor' | 'analysis' | 'simulation' | 'settings';
 
@@ -39,6 +42,11 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [statsRefreshToken, setStatsRefreshToken] = useState(0);
+  const [lastSavedRecord, setLastSavedRecord] = useState<HandRecord | null>(null);
+  const [reviewState, setReviewState] = useState<{
+    record: HandRecord;
+    returnTo: ActiveRoute;
+  } | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -59,6 +67,20 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme;
   }, [settings.theme]);
+
+  // Load most recent saved hand for the active profile so "Last Run" review is immediately available
+  useEffect(() => {
+    if (!booted) return;
+    let active = true;
+    void loadProfileHands(settings.activeProfileId).then((hands) => {
+      if (!active) return;
+      const latestWithLog = [...hands].reverse().find((h) => h.turn_log && h.turn_log.length > 0);
+      setLastSavedRecord(latestWithLog ?? null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [booted, settings.activeProfileId, statsRefreshToken]);
 
   // Boot IndexedDB settings, i18next, WASM engine, and optional Quiz URL hash
   useEffect(() => {
@@ -178,9 +200,12 @@ export const App: React.FC = () => {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setRoute(item.id)}
+                onClick={() => {
+                  setReviewState(null);
+                  setRoute(item.id);
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  route === item.id
+                  !reviewState && route === item.id
                     ? 'bg-emerald-500 text-slate-950 shadow'
                     : 'hover:bg-white/10 opacity-85 hover:opacity-100'
                 }`}
@@ -205,50 +230,81 @@ export const App: React.FC = () => {
 
       {/* Main Content */}
       <main className="mx-auto max-w-[1440px] px-2 pt-3 sm:px-4 sm:pt-4">
-        {route === 'play' && (
-          <PlayView
+        {reviewState ? (
+          <HandReviewView
+            record={reviewState.record}
             settings={settings}
-            onUpdateSettings={updateSettings}
-            externalScenario={externalScenario}
-            onNotify={notify}
-            onHandSaved={() => setStatsRefreshToken((n) => n + 1)}
-          />
-        )}
-        {route === 'editor' && (
-          <HandEditorView
-            settings={settings}
-            onNotify={notify}
-            onLoadScenario={(scenario, quizMode) => {
-              setExternalScenario({ scenario, quizMode, nonce: Date.now() });
-              setRoute('play');
+            onBack={() => {
+              const target = reviewState.returnTo;
+              setReviewState(null);
+              setRoute(target);
             }}
-          />
-        )}
-        {route === 'analysis' && (
-          <DetailedAnalysisView
-            settings={settings}
-            initialSource={analysisSource}
-            refreshToken={statsRefreshToken}
-            onNotify={notify}
-            onReplayHand={(scenario) => {
+            onPlayFromTurn={(scenario) => {
+              setReviewState(null);
               setExternalScenario({ scenario, quizMode: false, nonce: Date.now() });
               setRoute('play');
             }}
-          />
-        )}
-        {route === 'simulation' && (
-          <SimulationView
-            settings={settings}
-            onNotify={notify}
-            onBenchmarkSaved={() => setStatsRefreshToken((n) => n + 1)}
-          />
-        )}
-        {route === 'settings' && (
-          <SettingsView
-            settings={settings}
-            onUpdateSettings={updateSettings}
+            onRecordUpdated={(updated) => {
+              setReviewState((cur) => (cur ? { ...cur, record: updated } : null));
+              setLastSavedRecord((cur) => (cur && cur.id === updated.id ? updated : cur));
+              setStatsRefreshToken((n) => n + 1);
+            }}
             onNotify={notify}
           />
+        ) : (
+          <>
+            {route === 'play' && (
+              <PlayView
+                settings={settings}
+                onUpdateSettings={updateSettings}
+                externalScenario={externalScenario}
+                onNotify={notify}
+                lastSavedRecord={lastSavedRecord}
+                onHandSaved={(saved) => {
+                  setLastSavedRecord(saved);
+                  setStatsRefreshToken((n) => n + 1);
+                }}
+                onReviewRecord={(record) => setReviewState({ record, returnTo: 'play' })}
+              />
+            )}
+            {route === 'editor' && (
+              <HandEditorView
+                settings={settings}
+                onNotify={notify}
+                onLoadScenario={(scenario, quizMode) => {
+                  setExternalScenario({ scenario, quizMode, nonce: Date.now() });
+                  setRoute('play');
+                }}
+              />
+            )}
+            {route === 'analysis' && (
+              <DetailedAnalysisView
+                settings={settings}
+                initialSource={analysisSource}
+                refreshToken={statsRefreshToken}
+                onNotify={notify}
+                onReviewRecord={(record) => setReviewState({ record, returnTo: 'analysis' })}
+                onReplayHand={(scenario) => {
+                  setExternalScenario({ scenario, quizMode: false, nonce: Date.now() });
+                  setRoute('play');
+                }}
+              />
+            )}
+            {route === 'simulation' && (
+              <SimulationView
+                settings={settings}
+                onNotify={notify}
+                onBenchmarkSaved={() => setStatsRefreshToken((n) => n + 1)}
+              />
+            )}
+            {route === 'settings' && (
+              <SettingsView
+                settings={settings}
+                onUpdateSettings={updateSettings}
+                onNotify={notify}
+              />
+            )}
+          </>
         )}
       </main>
 
