@@ -5,8 +5,11 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Link2,
   Lock,
   Play,
+  Share2,
   SkipBack,
   SkipForward,
   Sparkles,
@@ -15,6 +18,7 @@ import {
 import { getEngine } from '../engine/adapter';
 import {
   classifyFuritenRisk,
+  encodeQuizUrl,
   GRADE_SYMBOLS,
   kindToMpsz,
   tileAkadoraBit,
@@ -381,6 +385,48 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const hand14 = currentTurn ? [...currentTurn.hand13, currentTurn.drawn] : [];
   const unanalyzedCount = turns.filter((tr) => !tr.was_riichi_locked && !tr.ev_computed).length;
 
+  const handleCopyMpsz = async () => {
+    if (hand14.length === 0) return;
+    const str = await engine.formatMpsz(hand14);
+    try {
+      await navigator.clipboard.writeText(str);
+      onNotify(`${t('common:copied_toast')} (${str})`);
+    } catch {
+      onNotify(`MPSZ: ${str}`);
+    }
+  };
+
+  const handleShareTurnUrl = async (quiz: boolean) => {
+    if (!currentTurn || hand14.length === 0) return;
+    const handMpsz = await engine.formatMpsz(hand14);
+    const doraMpsz = kindToMpsz(doraTile.kind, doraTile.is_red);
+    const discardsMpsz = currentTurn.discards_before
+      .map((d) => kindToMpsz(d.tile.kind, d.tile.is_red))
+      .join('');
+    const url = encodeQuizUrl({
+      handMpsz,
+      doraMpsz,
+      turn: currentTurn.turn,
+      preset: reviewRules.preset,
+      quiz,
+      discardsMpsz: discardsMpsz || undefined,
+      mode: reviewRules.mode,
+      evModel: settings.evModel,
+      roundWind: reviewRules.round_wind,
+      seatWind: reviewRules.seat_wind,
+    });
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify(
+        quiz
+          ? `Copied spoiler-free Turn ${currentTurn.turn} Quiz link!`
+          : `Copied Turn ${currentTurn.turn} position link!`,
+      );
+    } catch {
+      onNotify('Clipboard unavailable on this origin.');
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Top Review Header */}
@@ -442,21 +488,48 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
           </button>
 
           {currentTurn && (
-            <button
-              type="button"
-              onClick={() =>
-                onPlayFromTurn({
-                  hand: hand14,
-                  dora_indicators: [doraTile],
-                  discards: currentTurn.discards_before.map((d) => d.tile),
-                  turn: currentTurn.turn,
-                })
-              }
-              className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-            >
-              <Play className="h-3.5 w-3.5" />
-              {t('mahjong:review_play_from_here')}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void handleCopyMpsz()}
+                className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {t('common:btn_copy_mpsz')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleShareTurnUrl(true)}
+                className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                {t('common:btn_share_quiz')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleShareTurnUrl(false)}
+                title="Copy link to this exact turn with EV unlocked"
+                className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                Share Position
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onPlayFromTurn({
+                    hand: hand14,
+                    dora_indicators: [doraTile],
+                    discards: currentTurn.discards_before.map((d) => d.tile),
+                    turn: currentTurn.turn,
+                  })
+                }
+                className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+              >
+                <Play className="h-3.5 w-3.5" />
+                {t('mahjong:review_play_from_here')}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -737,7 +810,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         <div className="w-full">
                           <TileView
                             tile={tile}
-                            size="hand"
+                            size="fill"
                             theme={settings.theme}
                             indicesMode={settings.tileIndices}
                             colorblindMarkers={settings.colorblindMarkers}

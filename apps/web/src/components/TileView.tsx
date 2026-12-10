@@ -15,7 +15,7 @@ import {
 export interface TileViewProps {
   tile?: Tile;
   faceDown?: boolean;
-  size?: 'xs' | 'sm' | 'md' | 'lg' | 'hand';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'hand' | 'fill';
   theme?: ThemeId;
   indicesMode?: TileIndicesMode;
   colorblindMarkers?: boolean;
@@ -41,6 +41,7 @@ const SIZE_CLASSES: Record<NonNullable<TileViewProps['size']>, string> = {
   md: 'w-11 h-15 sm:w-12 sm:h-16',
   lg: 'w-12 h-16 sm:w-14 sm:h-20',
   hand: 'w-full aspect-[3/4]',
+  fill: 'w-full aspect-[3/4]',
 };
 
 const GRADE_COLORS: Record<AssistGrade, string> = {
@@ -108,6 +109,7 @@ export const TileView: React.FC<TileViewProps> = ({
       : null;
 
   const isHand = size === 'hand';
+  const isFill = size === 'fill';
 
   const tileBody = (
     <div
@@ -214,9 +216,11 @@ export const TileView: React.FC<TileViewProps> = ({
         'max-[460px]:flex-none max-[460px]:w-[calc((100%-20px)/7)]',
         isDrawnGap ? 'ms-1.5 sm:ms-3 max-[460px]:ms-0' : '',
       ].join(' ')
-    : isDrawnGap
-      ? 'ms-3 sm:ms-4 inline-flex'
-      : 'inline-flex';
+    : isFill
+      ? 'inline-flex w-full'
+      : isDrawnGap
+        ? 'ms-3 sm:ms-4 inline-flex'
+        : 'inline-flex';
 
   if (interactive) {
     return (
