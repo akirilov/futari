@@ -1024,8 +1024,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
           )}
 
           {/* Player 13 + 1 Hand Rack */}
-          <div className="pb-4 pt-3" dir="ltr">
-            <div className="flex flex-wrap items-end justify-center gap-0.5 sm:gap-1">
+          <div className="pb-5 pt-4 overflow-x-auto" dir="ltr">
+            <div className="flex flex-nowrap items-end justify-center gap-0.5 sm:gap-1 min-w-fit">
               {hand14.map((tile, idx) => {
                 const assistInfo = assistByTile.get(tileKey(tile));
                 return (

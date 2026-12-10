@@ -48,36 +48,37 @@ registry.set('en', {
   terms: EN_TERMS_BY_PRESET,
 });
 
-let initialized = false;
+// Synchronously initialize i18next with bundled English resources BEFORE React renders
+// so useTranslation() never encounters an uninitialized instance.
+void i18n
+  .use(ICU)
+  .use(initReactI18next)
+  .init({
+    lng: 'en',
+    fallbackLng: 'en',
+    defaultNS: 'common',
+    ns: ['common', 'mahjong', 'yaku', 'terms'],
+    initImmediate: false,
+    interpolation: {
+      escapeValue: false,
+    },
+    react: {
+      useSuspense: false,
+    },
+    resources: {
+      en: {
+        common: EN_BASE_RESOURCES.common,
+        mahjong: EN_BASE_RESOURCES.mahjong,
+        yaku: EN_BASE_RESOURCES.yaku,
+        terms: EN_TERMS_BY_PRESET.romaji,
+      },
+    },
+  });
 
 export async function initI18n(
   initialLanguage: string,
   initialTerminology: TerminologyPreset,
 ): Promise<void> {
-  if (!initialized) {
-    await i18n
-      .use(ICU)
-      .use(initReactI18next)
-      .init({
-        lng: 'en',
-        fallbackLng: 'en',
-        defaultNS: 'common',
-        ns: ['common', 'mahjong', 'yaku', 'terms'],
-        interpolation: {
-          escapeValue: false,
-        },
-        resources: {
-          en: {
-            common: EN_BASE_RESOURCES.common,
-            mahjong: EN_BASE_RESOURCES.mahjong,
-            yaku: EN_BASE_RESOURCES.yaku,
-            terms: EN_TERMS_BY_PRESET[initialTerminology],
-          },
-        },
-      });
-    initialized = true;
-  }
-
   // Load any user-imported external packs persisted in IndexedDB
   const stored = await db.languagePacks.toArray();
   for (const item of stored) {

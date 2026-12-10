@@ -34,7 +34,7 @@ const SIZE_CLASSES: Record<NonNullable<TileViewProps['size']>, string> = {
   xs: 'w-7 h-9',
   sm: 'w-9 h-12',
   md: 'w-11 h-15 sm:w-12 sm:h-16',
-  lg: 'w-12 h-16 sm:w-14 sm:h-20',
+  lg: 'w-[clamp(2rem,6vw,3.35rem)] aspect-[3/4]',
 };
 
 const GRADE_COLORS: Record<AssistGrade, string> = {
