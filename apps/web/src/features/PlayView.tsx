@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { getEngine } from '../engine/adapter';
 import {
+  classifyFuritenRisk,
   encodeQuizUrl,
   GRADE_SYMBOLS,
   kindToMpsz,
@@ -33,7 +34,7 @@ import {
   type TurnLogEntry,
 } from '../engine/types';
 import type { AppSettings } from '../storage/db';
-import { buildEvOptions, saveHandRecord } from '../storage/db';
+import { buildEvOptions, saveHandRecord, updateHandRecord } from '../storage/db';
 import { TileView } from '../components/TileView';
 import { TableWindBadge, TableWindModal } from '../components/TableWindBadge';
 import { playRiichiSound, playTileDiscardSound, playTsumoWinSound } from '../components/sound';
@@ -62,6 +63,8 @@ interface GameSnapshot {
 }
 
 interface PlayViewProps {
+  isActive?: boolean;
+  resetNonce?: number;
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   externalScenario: { scenario: CustomScenario; quizMode: boolean; nonce: number } | null;
@@ -71,9 +74,42 @@ interface PlayViewProps {
   lastSavedRecord: HandRecord | null;
 }
 
+type ModeHelpId = 'normal' | 'realistic_4p' | 'chinitsu' | 'honitsu' | 'kokushi';
+
+const MODE_HELP_CONTENT: Record<ModeHelpId, { title: string; body: string }> = {
+  normal: {
+    title: 'Normal (136) — Classic Solo Trainer',
+    body: 'Full 136-tile deck (manzu, pinzu, souzu, honors). Evaluates optimal tile efficiency and expected value assuming solo self-draw (Tsumo-only) play, matching classic Hitori Mahjong Renshuki.',
+  },
+  realistic_4p: {
+    title: 'Realistic 4P Mode (Tenhou Houou Calibration)',
+    body: 'Full 136-tile deck modeling elite 4-player Houou opponents: closed Ron scoring without free Menzen Tsumo (yaku required to Ron), Riichi k=2.2 (~45% Tsumo / 55% Ron under defense), Dama k=3.0 (~33% Tsumo / 67% Ron), 85% unbroken Ippatsu, Tsumo-only furiten waits, and opponent-win round cutoff.',
+  },
+  chinitsu: {
+    title: 'Chinitsu (36) — Pure Flush Drill',
+    body: 'Single-suit 36-tile deck (1–9m only). Focused drill for mastering complex multi-sided waits (tamenchan), full-flush shape recognition, and high-value closed hand building.',
+  },
+  honitsu: {
+    title: 'Honitsu (64) — Half-Flush Drill',
+    body: 'Single suit plus all 7 honor tiles (64 tiles total). Trains balancing suit shapes with yakuhai/wind triplets, pair selection, and Chinitsu vs. Honitsu transitions.',
+  },
+  kokushi: {
+    title: 'Kokushi (52) — Thirteen Orphans Drill',
+    body: 'Terminals and honors only (13 tile kinds, 52 tiles total). Practices spotting Kokushi Musou draws, maximizing terminal/honor acceptance, and timing Yakuman chases.',
+  },
+};
+
+function clearUrlHashIfPresent(): void {
+  if (typeof window !== 'undefined' && window.location.hash) {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  }
+}
+
 const SHORTCUT_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '⌫', '↵'];
 
 export const PlayView: React.FC<PlayViewProps> = ({
+  isActive = true,
+  resetNonce = 0,
   settings,
   onUpdateSettings,
   externalScenario,
@@ -96,17 +132,23 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [analysis, setAnalysis] = useState<HandAnalysisResult | null>(null);
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [showEvPanel, setShowEvPanel] = useState<boolean>(true);
+  const [manualEvTurn, setManualEvTurn] = useState<number | null>(null);
   const [riichiModal, setRiichiModal] = useState<RiichiDecisionResult | null>(null);
   const [windModalOpen, setWindModalOpen] = useState<boolean>(false);
-  const [realisticInfoOpen, setRealisticInfoOpen] = useState<boolean>(false);
+  const [openModeHelp, setOpenModeHelp] = useState<ModeHelpId | null>(null);
   const [quizLocked, setQuizLocked] = useState<boolean>(false);
-  const [quizFeedback, setQuizFeedback] = useState<DiscardAnalysis | null>(null);
+  const [quizPickedTile, setQuizPickedTile] = useState<Tile | null>(null);
   const [currentShanten, setCurrentShanten] = useState<number>(3);
   const [finishedRecord, setFinishedRecord] = useState<HandRecord | null>(null);
 
   const analysisReqId = useRef<number>(0);
+  const dealReqId = useRef<number>(0);
   const autoTimerRef = useRef<number | null>(null);
+  const modeHelpTimerRef = useRef<number | null>(null);
+  const modeHelpHoverOpenedAtRef = useRef<{ id: ModeHelpId; at: number } | null>(null);
   const savedHandRef = useRef<boolean>(false);
+  const savedHandIdRef = useRef<number | null>(null);
+  const initialMountRef = useRef<boolean>(true);
 
   const clearAutoTimer = () => {
     if (autoTimerRef.current !== null) {
@@ -114,6 +156,49 @@ export const PlayView: React.FC<PlayViewProps> = ({
       autoTimerRef.current = null;
     }
   };
+
+  const cancelCloseModeHelp = useCallback(() => {
+    if (modeHelpTimerRef.current !== null) {
+      window.clearTimeout(modeHelpTimerRef.current);
+      modeHelpTimerRef.current = null;
+    }
+  }, []);
+
+  const openModeHelpNow = useCallback(
+    (id: ModeHelpId) => {
+      cancelCloseModeHelp();
+      setOpenModeHelp((cur) => {
+        if (cur !== id) {
+          modeHelpHoverOpenedAtRef.current = { id, at: Date.now() };
+        }
+        return id;
+      });
+    },
+    [cancelCloseModeHelp],
+  );
+
+  const scheduleCloseModeHelp = useCallback(() => {
+    cancelCloseModeHelp();
+    modeHelpTimerRef.current = window.setTimeout(() => {
+      setOpenModeHelp(null);
+      modeHelpTimerRef.current = null;
+    }, 140);
+  }, [cancelCloseModeHelp]);
+
+  useEffect(() => {
+    return cancelCloseModeHelp;
+  }, [cancelCloseModeHelp]);
+
+  useEffect(() => {
+    if (!openModeHelp) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-mode-help]')) return;
+      setOpenModeHelp(null);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [openModeHelp]);
 
   const buildVisibleStats = useCallback(
     (doraInd: Tile, discards: DiscardEntry[]) => {
@@ -131,18 +216,25 @@ export const PlayView: React.FC<PlayViewProps> = ({
   );
 
   const startNewHand = useCallback(
-    async (custom?: { scenario: CustomScenario; quizMode: boolean }) => {
+    async (custom?: { scenario: CustomScenario; quizMode: boolean }, clearHash = false) => {
+      const reqId = ++dealReqId.current;
       clearAutoTimer();
       savedHandRef.current = false;
+      savedHandIdRef.current = null;
+      if (!custom && clearHash) {
+        clearUrlHashIfPresent();
+      }
       setAnalysis(null);
+      setManualEvTurn(null);
       setRiichiModal(null);
       setUndoStack([]);
       setRedoStack([]);
-      setQuizFeedback(null);
+      setQuizPickedTile(null);
       setFinishedRecord(null);
 
       const seed = Math.floor(Math.random() * 2_000_000_000) + 1;
       const d = await engine.dealHand(settings.rules, seed);
+      if (dealReqId.current !== reqId) return;
 
       if (custom) {
         const sc = custom.scenario;
@@ -175,6 +267,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         const all14 = drawn ? [...h13, drawn] : h13;
         const sh = await engine.computeShanten(all14);
         const mpsz = await engine.formatMpsz(h13);
+        if (dealReqId.current !== reqId) return;
 
         setDealt(customDealt);
         setStartingShanten(sh);
@@ -206,6 +299,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       const all14 = firstDraw ? [...h13, firstDraw] : h13;
       const sh = await engine.computeShanten(all14);
       const mpsz = await engine.formatMpsz(h13);
+      if (dealReqId.current !== reqId) return;
 
       let scoreResult: ScoreResult | null = null;
       let finished: 'playing' | 'win' | 'draw' = 'playing';
@@ -222,6 +316,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           is_tenhou: true,
           rules: settings.rules,
         });
+        if (dealReqId.current !== reqId) return;
         finished = 'win';
         playTsumoWinSound(settings.soundEnabled);
       }
@@ -251,12 +346,27 @@ export const PlayView: React.FC<PlayViewProps> = ({
     [engine, settings.rules, settings.soundEnabled],
   );
 
-  // Boot first hand or reload when rule preset / practice mode changes
+  // Boot first hand or reload when tile-deck rules (practice mode / akadora) change.
+  // Scoring-only preset or rule changes keep the current hand so EV updates live!
   useEffect(() => {
-    void startNewHand();
+    if (initialMountRef.current) {
+      initialMountRef.current = false;
+      if (externalScenario) return clearAutoTimer;
+      void startNewHand(undefined, false);
+      return clearAutoTimer;
+    }
+    void startNewHand(undefined, true);
     return clearAutoTimer;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.rules.mode, settings.rules.preset, settings.rules.akadora]);
+  }, [settings.rules.mode, settings.rules.akadora]);
+
+  // Explicit reset triggered from header logo (clears sticky Quiz mode & deals fresh hand)
+  useEffect(() => {
+    if (resetNonce > 0) {
+      void startNewHand(undefined, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetNonce]);
 
   // Load external custom scenario (from Hand Editor or Quiz URL)
   useEffect(() => {
@@ -285,9 +395,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
         const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
         const maxEvShanten = forceDeep
           ? 3
-          : settings.assistEnabled
-            ? settings.assistShantenThreshold
-            : 3;
+          : quizLocked || !settings.assistEnabled
+            ? -1
+            : settings.assistShantenThreshold;
         const res = await engine.analyzeDiscards({
           hand14: all14,
           dora_indicators: [dealt.dora_indicator.kind],
@@ -308,20 +418,22 @@ export const PlayView: React.FC<PlayViewProps> = ({
         }
       }
     },
-    [buildVisibleStats, dealt, engine, game, settings],
+    [buildVisibleStats, dealt, engine, game, quizLocked, settings],
   );
 
   useEffect(() => {
     if (!game || !dealt || game.finished !== 'playing' || !game.drawn) return;
     if (game.riichi) return;
-    if (settings.assistEnabled || showEvPanel || quizLocked) {
-      void runAnalysis(false);
+    const isManualReveal = manualEvTurn !== null && manualEvTurn === game.turn;
+    if (settings.assistEnabled || showEvPanel || isManualReveal) {
+      void runAnalysis(isManualReveal);
     }
   }, [
     game?.turn,
     game?.finished,
     game?.riichi,
     dealt?.seed,
+    manualEvTurn,
     settings.assistEnabled,
     settings.assistShantenThreshold,
     settings.deepTegawari,
@@ -334,6 +446,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
     settings.realisticKRiichi,
     settings.realisticKDama,
     settings.realisticIppatsuKeep,
+    settings.rules.preset,
+    settings.rules.round_wind,
+    settings.rules.seat_wind,
+    settings.rules.kiriage_mangan,
+    settings.rules.double_riichi,
+    settings.rules.ippatsu,
+    settings.rules.uradora,
+    settings.rules.tenpai_exact_without_replacement,
+    settings.rules.max_turns,
     showEvPanel,
     quizLocked,
     runAnalysis,
@@ -342,7 +463,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   // Persist completed hand to IndexedDB once
   useEffect(() => {
     if (!game || !dealt || game.finished === 'playing' || savedHandRef.current) return;
-    if (quizLocked || quizFeedback) return; // Don't pollute player stats with single-shot quiz puzzles
+    if (quizLocked || quizPickedTile) return; // Don't pollute player stats with single-shot quiz puzzles
     savedHandRef.current = true;
 
     const counts = new Array<number>(34).fill(0);
@@ -386,19 +507,34 @@ export const PlayView: React.FC<PlayViewProps> = ({
       seed: dealt.seed,
     };
 
-    void saveHandRecord(record).then((id) => {
-      const saved: HandRecord = { ...record, id };
-      setFinishedRecord(saved);
-      onHandSaved(saved);
-    });
+    const currentDealReq = dealReqId.current;
+    const existingId = savedHandIdRef.current;
+    if (existingId !== null && existingId >= 0) {
+      const updated: HandRecord = { ...record, id: existingId };
+      void updateHandRecord(updated).then(() => {
+        if (dealReqId.current !== currentDealReq) return;
+        setFinishedRecord(updated);
+        onHandSaved(updated);
+      });
+    } else {
+      void saveHandRecord(record).then((id) => {
+        if (dealReqId.current !== currentDealReq) return;
+        if (id >= 0) {
+          savedHandIdRef.current = id;
+        }
+        const saved: HandRecord = { ...record, id };
+        setFinishedRecord(saved);
+        onHandSaved(saved);
+      });
+    }
   }, [
     dealt,
     game,
     hand14,
     initialMpsz,
     onHandSaved,
-    quizFeedback,
     quizLocked,
+    quizPickedTile,
     settings.activeProfileId,
     settings.rules.mode,
     settings.rules.preset,
@@ -414,7 +550,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
       // Spoiler-Free Quiz Mode reveal on first discard
       if (quizLocked) {
-        let res = analysis;
+        let res =
+          analysis && analysis.turn === game.turn && analysis.candidates.some((c) => c.ev_computed)
+            ? analysis
+            : null;
         if (!res) {
           const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
           res = await engine.analyzeDiscards({
@@ -433,8 +572,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
           (c) => c.discard.kind === discarded.kind && c.discard.is_red === discarded.is_red,
         );
         setQuizLocked(false);
+        setManualEvTurn(game.turn);
         setShowEvPanel(true);
-        setQuizFeedback(match ?? null);
+        setQuizPickedTile(match ? match.discard : discarded);
         playTileDiscardSound(settings.soundEnabled);
         return;
       }
@@ -493,6 +633,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setUndoStack((prev) => [...prev, game]);
       setRedoStack([]);
       setRiichiModal(null);
+      setManualEvTurn(null);
 
       if (canRiichi) {
         playRiichiSound(settings.soundEnabled);
@@ -506,9 +647,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       ];
       const nextShantenByTurn = [...game.shantenByTurn, postShanten];
       const nextRiichi = game.riichi || canRiichi;
-      const chosenCandidate = analysis?.candidates.find(
-        (c) => c.discard.kind === discarded.kind && c.discard.is_red === discarded.is_red,
-      );
+      const chosenCandidate =
+        analysis && analysis.turn === game.turn
+          ? analysis.candidates.find(
+              (c) => c.discard.kind === discarded.kind && c.discard.is_red === discarded.is_red,
+            )
+          : undefined;
       const nextRiichiFuriten = game.riichi
         ? game.riichiFuriten
         : canRiichi && Boolean(chosenCandidate?.is_furiten);
@@ -612,12 +756,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
   // Auto-tsumogiri loop after Riichi is declared
   useEffect(() => {
     clearAutoTimer();
-    if (!game || !dealt || game.finished !== 'playing' || !game.riichi || !game.drawn) return;
+    if (!isActive || !game || !dealt || game.finished !== 'playing' || !game.riichi || !game.drawn) {
+      return;
+    }
     autoTimerRef.current = window.setTimeout(() => {
       void performDiscard(13, false);
     }, 170);
     return clearAutoTimer;
-  }, [game, dealt, performDiscard]);
+  }, [isActive, game, dealt, performDiscard]);
 
   const handleUndo = useCallback(() => {
     clearAutoTimer();
@@ -626,6 +772,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setUndoStack((s) => s.slice(0, -1));
     setRedoStack((s) => [...s, game]);
     savedHandRef.current = false;
+    setFinishedRecord(null);
+    setManualEvTurn(null);
     setGame(prev);
   }, [game, undoStack]);
 
@@ -635,6 +783,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const next = redoStack[redoStack.length - 1];
     setRedoStack((s) => s.slice(0, -1));
     setUndoStack((s) => [...s, game]);
+    setManualEvTurn(null);
     setGame(next);
   }, [game, redoStack]);
 
@@ -679,6 +828,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   // Keyboard shortcuts matching classic HMR + modern single-key discards
   useEffect(() => {
+    if (!isActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (windModalOpen) return;
       if (riichiModal) {
@@ -688,12 +838,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
         }
         return;
       }
+      if (openModeHelp && e.key === 'Escape') {
+        e.preventDefault();
+        setOpenModeHelp(null);
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
 
       if (e.key === 'F2') {
         e.preventDefault();
-        void startNewHand();
+        void startNewHand(undefined, true);
         return;
       }
       if (e.key === 'F5') {
@@ -719,7 +874,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         if (e.key === 'Enter' || e.key === ' ') {
           if (game && game.finished !== 'playing') {
             e.preventDefault();
-            void startNewHand();
+            void startNewHand(undefined, true);
           }
         }
         return;
@@ -778,8 +933,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
     hand14,
     handleRedo,
     handleUndo,
+    isActive,
     onNotify,
     onUpdateSettings,
+    openModeHelp,
     performDiscard,
     riichiModal,
     settings.rules,
@@ -787,18 +944,43 @@ export const PlayView: React.FC<PlayViewProps> = ({
     windModalOpen,
   ]);
 
+  // Current-turn analysis snapshot (never show stale EV/badges from a previous turn)
+  const currentAnalysis =
+    analysis && game && analysis.turn === game.turn ? analysis : null;
+
+  // Live Quiz pick feedback (re-evaluates automatically whenever EV toggles change)
+  const quizFeedback = useMemo(() => {
+    if (!quizPickedTile || !currentAnalysis) return null;
+    return (
+      currentAnalysis.candidates.find(
+        (c) =>
+          c.discard.kind === quizPickedTile.kind && c.discard.is_red === quizPickedTile.is_red,
+      ) ?? null
+    );
+  }, [currentAnalysis, quizPickedTile]);
+
   // Build quick lookup map from tileKey -> DiscardAnalysis for Assist Badges
   const assistByTile = useMemo(() => {
     const map = new Map<string, DiscardAnalysis>();
-    if (!analysis || !settings.assistEnabled || quizLocked) return map;
-    if (analysis.current_shanten > settings.assistShantenThreshold) return map;
-    for (const c of analysis.candidates) {
+    if (!currentAnalysis || !game || !settings.assistEnabled || quizLocked) return map;
+    const isManualReveal = manualEvTurn !== null && manualEvTurn === game.turn;
+    if (!isManualReveal && currentAnalysis.current_shanten > settings.assistShantenThreshold) {
+      return map;
+    }
+    for (const c of currentAnalysis.candidates) {
       if (c.ev_computed) {
         map.set(tileKey(c.discard), c);
       }
     }
     return map;
-  }, [analysis, quizLocked, settings.assistEnabled, settings.assistShantenThreshold]);
+  }, [
+    currentAnalysis,
+    game,
+    manualEvTurn,
+    quizLocked,
+    settings.assistEnabled,
+    settings.assistShantenThreshold,
+  ]);
 
   const handleCopyMpsz = async () => {
     if (hand14.length === 0) return;
@@ -815,12 +997,20 @@ export const PlayView: React.FC<PlayViewProps> = ({
     if (!dealt || !game || hand14.length === 0) return;
     const handMpsz = await engine.formatMpsz(hand14);
     const doraMpsz = kindToMpsz(dealt.dora_indicator.kind, dealt.dora_indicator.is_red);
+    const discardsMpsz = game.discards
+      .map((d) => kindToMpsz(d.tile.kind, d.tile.is_red))
+      .join('');
     const url = encodeQuizUrl({
       handMpsz,
       doraMpsz,
       turn: game.turn,
       preset: settings.rules.preset,
       quiz: true,
+      discardsMpsz: discardsMpsz || undefined,
+      mode: settings.rules.mode,
+      evModel: settings.evModel,
+      roundWind: settings.rules.round_wind,
+      seatWind: settings.rules.seat_wind,
     });
     try {
       await navigator.clipboard.writeText(url);
@@ -842,102 +1032,149 @@ export const PlayView: React.FC<PlayViewProps> = ({
         // Middle-click anywhere on play surface advances to next hand (HMR parity)
         if (e.button === 1 && !windModalOpen && !riichiModal) {
           e.preventDefault();
-          void startNewHand();
+          void startNewHand(undefined, true);
         }
       }}
     >
       {/* Left / Primary Solo Table */}
       <div className="space-y-4 xl:col-span-7">
         {/* Top Toolbar: Mode Pills + Controls */}
-        <div
-          className="futari-panel relative z-30 flex flex-wrap items-center justify-between gap-2 p-3"
-          onMouseLeave={() => setRealisticInfoOpen(false)}
-        >
+        <div className="futari-panel relative z-30 flex flex-wrap items-center justify-between gap-2 p-3">
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateSettings({
-                  evModel: 'solo',
-                  rules: { ...settings.rules, mode: 'normal' },
-                })
-              }
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
-                settings.rules.mode === 'normal' && settings.evModel === 'solo'
-                  ? 'bg-emerald-500 text-slate-950 shadow'
-                  : 'bg-white/5 hover:bg-white/15'
-              }`}
-            >
-              {t('mahjong:mode_normal')}
-            </button>
-
-            {/* Realistic (4P / Houou) Mode Pill + Hoverable/Clickable ? */}
-            <div className="inline-flex items-center">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    evModel: 'realistic_4p',
-                    rules: { ...settings.rules, mode: 'normal' },
-                  })
-                }
-                className={`rounded-l-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
-                  settings.rules.mode === 'normal' && settings.evModel === 'realistic_4p'
-                    ? 'bg-sky-400 text-slate-950 shadow'
-                    : 'bg-white/5 hover:bg-white/15'
-                }`}
-              >
-                {t('mahjong:mode_realistic_4p')}
-              </button>
-              <button
-                type="button"
-                aria-label={t('mahjong:realistic_banner_title')}
-                aria-expanded={realisticInfoOpen}
-                onMouseEnter={() => setRealisticInfoOpen(true)}
-                onClick={() => setRealisticInfoOpen((v) => !v)}
-                className={`rounded-r-lg border-l border-black/15 px-1.5 py-1 text-xs font-bold transition cursor-pointer ${
-                  settings.rules.mode === 'normal' && settings.evModel === 'realistic_4p'
-                    ? 'bg-sky-500/90 text-slate-950 hover:bg-sky-300'
-                    : 'bg-white/10 hover:bg-white/20'
-                }`}
-              >
-                <HelpCircle className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {(['chinitsu', 'honitsu', 'kokushi'] as PracticeMode[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    evModel: 'solo',
-                    rules: { ...settings.rules, mode },
-                  })
-                }
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
-                  settings.rules.mode === mode
-                    ? 'bg-emerald-500 text-slate-950 shadow'
-                    : 'bg-white/5 hover:bg-white/15'
-                }`}
-              >
-                {t(`mahjong:mode_${mode}`)}
-              </button>
+            {(
+              [
+                {
+                  id: 'normal' as ModeHelpId,
+                  label: t('mahjong:mode_normal'),
+                  active: settings.rules.mode === 'normal' && settings.evModel === 'solo',
+                  accent: 'emerald' as const,
+                  onSelect: () =>
+                    onUpdateSettings({
+                      evModel: 'solo',
+                      rules: { ...settings.rules, mode: 'normal' },
+                    }),
+                },
+                {
+                  id: 'realistic_4p' as ModeHelpId,
+                  label: t('mahjong:mode_realistic_4p'),
+                  active: settings.rules.mode === 'normal' && settings.evModel === 'realistic_4p',
+                  accent: 'sky' as const,
+                  onSelect: () =>
+                    onUpdateSettings({
+                      evModel: 'realistic_4p',
+                      rules: { ...settings.rules, mode: 'normal' },
+                    }),
+                },
+                {
+                  id: 'chinitsu' as ModeHelpId,
+                  label: t('mahjong:mode_chinitsu'),
+                  active: settings.rules.mode === 'chinitsu',
+                  accent: 'emerald' as const,
+                  onSelect: () =>
+                    onUpdateSettings({
+                      evModel: 'solo',
+                      rules: { ...settings.rules, mode: 'chinitsu' },
+                    }),
+                },
+                {
+                  id: 'honitsu' as ModeHelpId,
+                  label: t('mahjong:mode_honitsu'),
+                  active: settings.rules.mode === 'honitsu',
+                  accent: 'emerald' as const,
+                  onSelect: () =>
+                    onUpdateSettings({
+                      evModel: 'solo',
+                      rules: { ...settings.rules, mode: 'honitsu' },
+                    }),
+                },
+                {
+                  id: 'kokushi' as ModeHelpId,
+                  label: t('mahjong:mode_kokushi'),
+                  active: settings.rules.mode === 'kokushi',
+                  accent: 'emerald' as const,
+                  onSelect: () =>
+                    onUpdateSettings({
+                      evModel: 'solo',
+                      rules: { ...settings.rules, mode: 'kokushi' },
+                    }),
+                },
+              ]
+            ).map((item) => (
+              <div key={item.id} className="inline-flex h-7 items-stretch" data-mode-help>
+                <button
+                  type="button"
+                  onClick={item.onSelect}
+                  className={`inline-flex h-full items-center rounded-l-lg px-2.5 text-xs font-semibold leading-none transition cursor-pointer ${
+                    item.active
+                      ? item.accent === 'sky'
+                        ? 'bg-sky-400 text-slate-950 shadow'
+                        : 'bg-emerald-500 text-slate-950 shadow'
+                      : 'bg-white/5 hover:bg-white/15'
+                  }`}
+                >
+                  {item.label}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`About ${item.label}`}
+                  aria-expanded={openModeHelp === item.id}
+                  onPointerEnter={(e) => {
+                    if (e.pointerType !== 'touch') {
+                      openModeHelpNow(item.id);
+                    }
+                  }}
+                  onPointerLeave={(e) => {
+                    if (e.pointerType !== 'touch') {
+                      scheduleCloseModeHelp();
+                    }
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    cancelCloseModeHelp();
+                    const recentHover = modeHelpHoverOpenedAtRef.current;
+                    if (recentHover && recentHover.id === item.id && Date.now() - recentHover.at < 350) {
+                      modeHelpHoverOpenedAtRef.current = null;
+                      setOpenModeHelp(item.id);
+                      return;
+                    }
+                    modeHelpHoverOpenedAtRef.current = null;
+                    setOpenModeHelp((cur) => (cur === item.id ? null : item.id));
+                  }}
+                  className={`inline-flex h-full items-center justify-center rounded-r-lg border-l border-black/15 px-1.5 text-xs font-bold leading-none transition cursor-pointer ${
+                    item.active
+                      ? item.accent === 'sky'
+                        ? 'bg-sky-500/90 text-slate-950 hover:bg-sky-300'
+                        : 'bg-emerald-600/90 text-slate-950 hover:bg-emerald-400'
+                      : 'bg-white/10 hover:bg-white/20'
+                  }`}
+                >
+                  <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+                </button>
+              </div>
             ))}
           </div>
 
-          {realisticInfoOpen && (
+          {openModeHelp && (
             <div
               role="tooltip"
-              className="absolute left-2 right-2 top-full z-50 mt-2 sm:left-3 sm:right-auto sm:w-96 rounded-xl border border-sky-400/55 bg-slate-950/95 p-3.5 text-xs text-slate-100 shadow-2xl backdrop-blur"
+              data-mode-help
+              onMouseEnter={cancelCloseModeHelp}
+              onMouseLeave={scheduleCloseModeHelp}
+              className={`absolute left-2 right-2 top-full z-50 mt-2 sm:left-3 sm:right-auto sm:w-96 rounded-xl border bg-slate-950/95 p-3.5 text-xs text-slate-100 shadow-2xl backdrop-blur ${
+                openModeHelp === 'realistic_4p' ? 'border-sky-400/55' : 'border-emerald-400/50'
+              }`}
             >
               <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="font-bold text-sky-300">
-                  {t('mahjong:realistic_banner_title')}
+                <span
+                  className={`font-bold ${
+                    openModeHelp === 'realistic_4p' ? 'text-sky-300' : 'text-emerald-300'
+                  }`}
+                >
+                  {MODE_HELP_CONTENT[openModeHelp].title}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setRealisticInfoOpen(false)}
+                  onClick={() => setOpenModeHelp(null)}
                   aria-label={t('common:btn_close')}
                   className="rounded p-0.5 text-slate-400 hover:text-white cursor-pointer"
                 >
@@ -945,20 +1182,22 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 </button>
               </div>
               <p className="leading-relaxed text-slate-200/95">
-                {t('mahjong:realistic_banner_body')}
+                {MODE_HELP_CONTENT[openModeHelp].body}
               </p>
-              {settings.evModel === 'realistic_4p' && settings.realisticBannerDismissed && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateSettings({ realisticBannerDismissed: false });
-                    setRealisticInfoOpen(false);
-                  }}
-                  className="mt-2 inline-block text-[11px] font-semibold text-sky-300 underline hover:text-sky-200 cursor-pointer"
-                >
-                  Show top banner again
-                </button>
-              )}
+              {openModeHelp === 'realistic_4p' &&
+                settings.evModel === 'realistic_4p' &&
+                settings.realisticBannerDismissed && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings({ realisticBannerDismissed: false });
+                      setOpenModeHelp(null);
+                    }}
+                    className="mt-2 inline-block text-[11px] font-semibold text-sky-300 underline hover:text-sky-200 cursor-pointer"
+                  >
+                    Show top banner again
+                  </button>
+                )}
             </div>
           )}
 
@@ -1010,7 +1249,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
             )}
             <button
               type="button"
-              onClick={() => void startNewHand()}
+              onClick={() => void startNewHand(undefined, true)}
               className="futari-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs"
             >
               <SkipForward className="h-3.5 w-3.5" />
@@ -1049,18 +1288,30 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
         {/* Spoiler-Free Quiz Banner */}
         {quizLocked && (
-          <div className="flex items-center justify-between rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2.5 text-sm font-medium text-amber-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2.5 text-sm font-medium text-amber-200">
             <span>{t('mahjong:editor_quiz_banner')}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setQuizLocked(false);
-                setShowEvPanel(true);
-              }}
-              className="rounded bg-amber-400 px-2.5 py-1 text-xs font-bold text-slate-950"
-            >
-              Reveal Answer
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void startNewHand(undefined, true)}
+                className="rounded border border-amber-300/40 bg-black/25 px-2.5 py-1 text-xs font-semibold text-amber-100 hover:bg-black/40 cursor-pointer"
+              >
+                Exit Quiz
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuizLocked(false);
+                  if (game) {
+                    setManualEvTurn(game.turn);
+                  }
+                  setShowEvPanel(true);
+                }}
+                className="rounded bg-amber-400 px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-amber-300 cursor-pointer"
+              >
+                Reveal Answer
+              </button>
+            </div>
           </div>
         )}
 
@@ -1077,8 +1328,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setQuizFeedback(null)}
-              className="text-xs underline opacity-80 hover:opacity-100"
+              onClick={() => setQuizPickedTile(null)}
+              className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer"
             >
               Dismiss
             </button>
@@ -1274,7 +1525,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => void startNewHand()}
+                    onClick={() => void startNewHand(undefined, true)}
                     className="futari-btn-primary px-4 py-1.5 text-sm"
                   >
                     {t('common:btn_new_hand')} (Enter / F2)
@@ -1303,6 +1554,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     assistGrade={assistInfo?.grade}
                     assistEvLoss={assistInfo?.ev_loss}
                     assistBadgeStyle={settings.assistBadgeStyle}
+                    furitenRisk={classifyFuritenRisk(assistInfo)}
+                    furitenProb={assistInfo?.furiten_prob}
                     shortcutLabel={SHORTCUT_KEYS[idx]}
                     onClick={() => {
                       setCursorIdx(idx);
@@ -1325,9 +1578,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 type="button"
                 onClick={() => {
                   setShowEvPanel(true);
-                  void runAnalysis(true);
+                  if (game) {
+                    setManualEvTurn(game.turn);
+                  }
                 }}
-                disabled={game?.finished !== 'playing' || quizLocked}
+                disabled={game?.finished !== 'playing' || game?.riichi || quizLocked}
                 className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-40"
               >
                 <Sparkles className="h-3.5 w-3.5" />
@@ -1359,20 +1614,27 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   <input
                     type="checkbox"
                     checked={settings.assistEnabled}
-                    onChange={(e) => onUpdateSettings({ assistEnabled: e.target.checked })}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      if (!next) {
+                        setManualEvTurn(null);
+                      }
+                      onUpdateSettings({ assistEnabled: next });
+                    }}
                     className="rounded accent-emerald-500"
                   />
                   <span>{t('mahjong:assist_toggle')}</span>
                 </label>
 
                 <label className="inline-flex items-center gap-1.5">
-                  <span className="opacity-75">≤</span>
+                  <span className={settings.assistEnabled ? 'opacity-75' : 'opacity-40'}>≤</span>
                   <select
                     value={settings.assistShantenThreshold}
+                    disabled={!settings.assistEnabled}
                     onChange={(e) =>
                       onUpdateSettings({ assistShantenThreshold: Number(e.target.value) })
                     }
-                    className="futari-select text-xs"
+                    className="futari-select text-xs disabled:opacity-45"
                     aria-label={t('mahjong:assist_threshold')}
                   >
                     <option value={0}>0-shanten</option>
@@ -1523,18 +1785,28 @@ export const PlayView: React.FC<PlayViewProps> = ({
             <p className="text-[11px] opacity-70">
               {analyzing
                 ? t('mahjong:engine_computing')
-                : analysis
-                  ? `${analysis.states_visited.toLocaleString()} DP states · ${
-                      analysis.candidates.some((c) => c.ev_computed)
-                        ? `Best EV: ${Math.round(analysis.best_ev).toLocaleString()} pts`
-                        : 'Ukeire mode (click "What to Discard?" for deep EV)'
+                : currentAnalysis
+                  ? `${currentAnalysis.states_visited.toLocaleString()} DP states · ${
+                      currentAnalysis.candidates.some((c) => c.ev_computed)
+                        ? `Best EV: ${Math.round(currentAnalysis.best_ev).toLocaleString()} pts`
+                        : !settings.assistEnabled
+                          ? 'Assist OFF · Ukeire only (click "What to Discard?" to reveal EV)'
+                          : `Above ≤${settings.assistShantenThreshold}-shanten · Ukeire only (click "What to Discard?" for deep EV)`
                     }${
                       settings.evModel === 'realistic_4p'
-                        ? ` · Realistic 4P (k=${settings.realisticKRiichi.toFixed(1)})`
+                        ? ` · Realistic 4P (${[
+                            settings.realisticRon
+                              ? `Ron k=${settings.realisticKRiichi.toFixed(1)}`
+                              : 'Tsumo-only',
+                            settings.realisticFuriten ? 'Furiten' : null,
+                            settings.realisticCutoff ? 'Cutoff' : null,
+                          ]
+                            .filter(Boolean)
+                            .join(', ')})`
                         : settings.furitenAware
                           ? ` · Furiten k=${settings.furitenK.toFixed(1)}`
                           : ''
-                    }`
+                    }${settings.deepTegawari ? ' · Deep Tegawari' : ''}`
                   : 'Click "What to Discard?" or enable Assist Mode'}
             </p>
           </div>
@@ -1572,8 +1844,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/5">
-                {analysis?.candidates.map((cand, idx) => (
+              <tbody
+                className={`divide-y divide-white/5 transition-opacity ${
+                  analyzing ? 'opacity-60' : 'opacity-100'
+                }`}
+              >
+                {currentAnalysis?.candidates.map((cand, idx) => (
                   <tr
                     key={`${tileKey(cand.discard)}-${idx}`}
                     onClick={() => {
@@ -1601,14 +1877,31 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     <td className="py-1.5 pe-2 font-bold">
                       <div className="flex flex-col items-start gap-0.5">
                         <span>{cand.ev_computed ? GRADE_SYMBOLS[cand.grade] : `S${cand.shanten}`}</span>
-                        {cand.is_furiten && (
-                          <span
-                            className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-slate-950"
-                            title="Tenpai wait includes a tile from your discard river"
-                          >
-                            {t('mahjong:furiten_badge')}
-                          </span>
-                        )}
+                        {(() => {
+                          const risk = classifyFuritenRisk(cand);
+                          if (risk === 'guaranteed') {
+                            return (
+                              <span
+                                className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none tracking-wide text-slate-950"
+                                title="Guaranteed furiten wait — Tsumo-only (cannot win by Ron)"
+                              >
+                                F · {t('mahjong:furiten_badge')}
+                              </span>
+                            );
+                          }
+                          if (risk === 'likely') {
+                            const pct = Math.round((cand.furiten_prob ?? 0) * 100);
+                            return (
+                              <span
+                                className="rounded border border-amber-500/80 bg-amber-200 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-amber-950 tabular-nums"
+                                title={`Likely furiten: ~${pct}% of optimal tenpai paths from this discard end in a furiten wait`}
+                              >
+                                F {pct}%
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
                       </div>
                     </td>
                     <td className="py-1.5 pe-2 text-right font-semibold">

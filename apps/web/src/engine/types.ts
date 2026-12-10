@@ -113,12 +113,20 @@ export interface EvOptions {
   realistic_ippatsu_keep?: number;
 }
 
+export type FuritenRisk = 'guaranteed' | 'likely';
+
+/** Threshold (conditional probability of furiten tenpai) above which a discard gets the likely `F` marker. */
+export const FURITEN_LIKELY_THRESHOLD = 0.25;
+export const FURITEN_GUARANTEED_THRESHOLD = 0.99;
+
 export interface DiscardAnalysis {
   discard: Tile;
   shanten: number;
   ukeire_tiles: number[];
   ukeire_count: number;
   is_furiten?: boolean;
+  /** Conditional probability (0..1) that optimal tenpai paths from this discard end in a furiten wait. */
+  furiten_prob?: number;
   ev_computed: boolean;
   expected_score: number;
   win_prob: number;
@@ -126,6 +134,14 @@ export interface DiscardAnalysis {
   avg_win_score: number;
   ev_loss: number;
   grade: AssistGrade;
+}
+
+export function classifyFuritenRisk(cand?: DiscardAnalysis | null): FuritenRisk | undefined {
+  if (!cand) return undefined;
+  const prob = cand.furiten_prob ?? (cand.is_furiten ? 1 : 0);
+  if (cand.is_furiten || prob >= FURITEN_GUARANTEED_THRESHOLD) return 'guaranteed';
+  if (prob >= FURITEN_LIKELY_THRESHOLD) return 'likely';
+  return undefined;
 }
 
 export interface HandAnalysisResult {
@@ -365,31 +381,37 @@ export function indicatorToDoraKind(ind: number): number {
   return ind === 33 ? 31 : ind + 1;
 }
 
-export function encodeQuizUrl(params: {
+export interface QuizUrlParams {
   handMpsz: string;
   doraMpsz: string;
   turn: number;
   preset: RulePreset;
   quiz: boolean;
-}): string {
+  discardsMpsz?: string;
+  mode?: PracticeMode;
+  evModel?: EvModel;
+  roundWind?: Wind;
+  seatWind?: Wind;
+}
+
+export function encodeQuizUrl(params: QuizUrlParams): string {
   const sp = new URLSearchParams();
   sp.set('h', params.handMpsz);
   sp.set('d', params.doraMpsz);
   sp.set('t', String(params.turn));
   sp.set('p', params.preset);
+  if (params.discardsMpsz) sp.set('r', params.discardsMpsz);
+  if (params.mode && params.mode !== 'normal') sp.set('m', params.mode);
+  if (params.evModel && params.evModel !== 'solo') sp.set('e', params.evModel);
+  if (params.roundWind && params.roundWind !== 'east') sp.set('rw', params.roundWind);
+  if (params.seatWind && params.seatWind !== 'east') sp.set('sw', params.seatWind);
   if (params.quiz) sp.set('quiz', '1');
   return `${window.location.origin}${window.location.pathname}#${sp.toString()}`;
 }
 
-export function parseQuizHash(hash: string): {
-  handMpsz: string;
-  doraMpsz: string;
-  turn: number;
-  preset: RulePreset;
-  quiz: boolean;
-} | null {
+export function parseQuizHash(hash: string): QuizUrlParams | null {
   const clean = hash.replace(/^#/, '');
-  if (clean.length > 256 || !clean.includes('h=')) return null;
+  if (clean.length > 512 || !clean.includes('h=')) return null;
   const sp = new URLSearchParams(clean);
   const handMpsz = (sp.get('h') || '').trim();
   if (!handMpsz || handMpsz.length > 64) return null;
@@ -402,7 +424,30 @@ export function parseQuizHash(hash: string): {
       ? presetRaw
       : 'mahjong_soul';
   const quiz = sp.get('quiz') === '1';
-  return { handMpsz, doraMpsz, turn, preset, quiz };
+
+  const result: QuizUrlParams = { handMpsz, doraMpsz, turn, preset, quiz };
+
+  const discardsMpsz = (sp.get('r') || '').trim();
+  if (discardsMpsz && discardsMpsz.length <= 96) {
+    result.discardsMpsz = discardsMpsz;
+  }
+  const modeRaw = sp.get('m') as PracticeMode | null;
+  if (modeRaw && ['normal', 'chinitsu', 'honitsu', 'kokushi'].includes(modeRaw)) {
+    result.mode = modeRaw;
+  }
+  const evRaw = sp.get('e');
+  if (evRaw === 'realistic_4p' || evRaw === 'solo') {
+    result.evModel = evRaw;
+  }
+  const rwRaw = sp.get('rw') as Wind | null;
+  if (rwRaw && ['east', 'south'].includes(rwRaw)) {
+    result.roundWind = rwRaw;
+  }
+  const swRaw = sp.get('sw') as Wind | null;
+  if (swRaw && ['east', 'south', 'west', 'north'].includes(swRaw)) {
+    result.seatWind = swRaw;
+  }
+  return result;
 }
 
 export const ALL_YAKU_KEYS = [

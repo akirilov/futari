@@ -6,6 +6,7 @@ import {
   tileSvgFilename,
   type AssistBadgeStyle,
   type AssistGrade,
+  type FuritenRisk,
   type ThemeId,
   type Tile,
   type TileIndicesMode,
@@ -25,6 +26,8 @@ export interface TileViewProps {
   assistGrade?: AssistGrade;
   assistEvLoss?: number;
   assistBadgeStyle?: AssistBadgeStyle;
+  furitenRisk?: FuritenRisk;
+  furitenProb?: number;
   onClick?: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
   shortcutLabel?: string;
@@ -61,6 +64,8 @@ export const TileView: React.FC<TileViewProps> = ({
   assistGrade,
   assistEvLoss,
   assistBadgeStyle = 'classic',
+  furitenRisk,
+  furitenProb,
   onClick,
   onContextMenu,
   shortcutLabel,
@@ -140,13 +145,30 @@ export const TileView: React.FC<TileViewProps> = ({
         </span>
       )}
 
-      {/* Assist EV Badge */}
-      {badgeText && assistGrade && (
+      {/* Assist EV Badge + Optional Furiten (F) Marker */}
+      {((badgeText && assistGrade) || furitenRisk) && (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[10px] font-extrabold leading-none shadow-md tabular-nums ${GRADE_COLORS[assistGrade]}`}
+          className="pointer-events-none absolute -top-2.5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap"
         >
-          {badgeText}
+          {badgeText && assistGrade && (
+            <span
+              className={`rounded-full border px-1.5 py-0.5 text-[10px] font-extrabold leading-none shadow-md tabular-nums ${GRADE_COLORS[assistGrade]}`}
+            >
+              {badgeText}
+            </span>
+          )}
+          {furitenRisk && (
+            <span
+              className={`rounded-full border px-1 py-0.5 text-[9px] font-black leading-none shadow-md ${
+                furitenRisk === 'guaranteed'
+                  ? 'border-amber-200 bg-amber-400 text-slate-950'
+                  : 'border-amber-500 bg-amber-200 text-amber-950'
+              }`}
+            >
+              F
+            </span>
+          )}
         </span>
       )}
 
@@ -183,7 +205,22 @@ export const TileView: React.FC<TileViewProps> = ({
             onContextMenu(e);
           }
         }}
-        aria-label={faceDown || !tile ? 'Tile back' : tileAccessibleName(tile)}
+        aria-label={
+          faceDown || !tile
+            ? 'Tile back'
+            : furitenRisk === 'guaranteed'
+              ? `${tileAccessibleName(tile)} (Furiten)`
+              : furitenRisk === 'likely'
+                ? `${tileAccessibleName(tile)} (Likely furiten ${Math.round((furitenProb ?? 0) * 100)}%)`
+                : tileAccessibleName(tile)
+        }
+        title={
+          furitenRisk === 'guaranteed'
+            ? 'Furiten wait (Tsumo-only)'
+            : furitenRisk === 'likely'
+              ? `Likely furiten (~${Math.round((furitenProb ?? 0) * 100)}% of optimal tenpai paths)`
+              : undefined
+        }
         className={`group ${wrapperClass} cursor-pointer bg-transparent p-0 border-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}
       >
         {tileBody}

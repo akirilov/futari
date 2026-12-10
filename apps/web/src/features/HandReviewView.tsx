@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { getEngine } from '../engine/adapter';
 import {
+  classifyFuritenRisk,
   GRADE_SYMBOLS,
   kindToMpsz,
   tileAkadoraBit,
@@ -34,6 +35,7 @@ import { Term } from '../i18n/Term';
 interface HandReviewViewProps {
   record: HandRecord;
   settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onBack: () => void;
   onPlayFromTurn: (scenario: CustomScenario) => void;
   onRecordUpdated: (updated: HandRecord) => void;
@@ -57,6 +59,7 @@ function isMistakeTurn(entry: TurnLogEntry): boolean {
 export const HandReviewView: React.FC<HandReviewViewProps> = ({
   record,
   settings,
+  onUpdateSettings,
   onBack,
   onPlayFromTurn,
   onRecordUpdated,
@@ -88,6 +91,36 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     const firstMistake = tList.findIndex(isMistakeTurn);
     setTurnIdx(firstMistake >= 0 ? firstMistake : 0);
   }, [record.id, record.timestamp_ms]);
+
+  const evSettingsKey = useMemo(
+    () =>
+      JSON.stringify([
+        settings.evModel,
+        settings.deepTegawari,
+        settings.furitenAware,
+        settings.furitenK,
+        settings.realisticFuriten,
+        settings.realisticRon,
+        settings.realisticCutoff,
+        settings.realisticKRiichi,
+        settings.realisticKDama,
+        settings.realisticIppatsuKeep,
+        settings.rules.preset,
+        settings.rules.round_wind,
+        settings.rules.seat_wind,
+        settings.rules.akadora,
+        settings.rules.kiriage_mangan,
+        settings.rules.double_riichi,
+        settings.rules.ippatsu,
+        settings.rules.uradora,
+        settings.rules.max_turns,
+      ]),
+    [settings],
+  );
+
+  useEffect(() => {
+    setAnalysisCache({});
+  }, [evSettingsKey]);
 
   const currentTurn = turns[turnIdx] ?? null;
   const doraTile: Tile = localRecord.dora_indicator_tile ?? {
@@ -721,20 +754,133 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
 
           {/* Right: Full Exact EV Breakdown Table for This Turn */}
           <div className="futari-panel flex flex-col p-4 xl:col-span-5">
-            <div className="mb-3 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold">
-                  Turn {currentTurn.turn} — <Term id="ev" showTooltip={settings.glossaryTooltips} /> Breakdown
-                </h3>
-                <p className="text-[11px] opacity-70">
-                  {currentTurn.was_riichi_locked
-                    ? 'Hand locked by Riichi'
-                    : analyzingTurn
-                      ? t('mahjong:engine_computing')
-                      : currentAnalysis
-                        ? `${currentAnalysis.states_visited.toLocaleString()} DP states · Best EV: ${Math.round(currentAnalysis.best_ev).toLocaleString()} pts`
-                        : 'Select a turn to analyze'}
-                </p>
+            <div className="mb-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold">
+                    Turn {currentTurn.turn} — <Term id="ev" showTooltip={settings.glossaryTooltips} /> Breakdown
+                  </h3>
+                  <p className="text-[11px] opacity-70">
+                    {currentTurn.was_riichi_locked
+                      ? 'Hand locked by Riichi'
+                      : analyzingTurn
+                        ? t('mahjong:engine_computing')
+                        : currentAnalysis
+                          ? `${currentAnalysis.states_visited.toLocaleString()} DP states · Best EV: ${Math.round(currentAnalysis.best_ev).toLocaleString()} pts`
+                          : 'Select a turn to analyze'}
+                  </p>
+                </div>
+                <div className="inline-flex rounded-lg bg-white/5 p-0.5 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ evModel: 'solo' })}
+                    className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
+                      settings.evModel === 'solo'
+                        ? 'bg-emerald-500 text-slate-950 shadow'
+                        : 'opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    Solo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ evModel: 'realistic_4p' })}
+                    className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
+                      settings.evModel === 'realistic_4p'
+                        ? 'bg-sky-400 text-slate-950 shadow'
+                        : 'opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    Realistic 4P
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 border-b border-white/10 pb-2 text-[11px]">
+                <label className="inline-flex cursor-pointer items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={settings.deepTegawari}
+                    onChange={(e) => onUpdateSettings({ deepTegawari: e.target.checked })}
+                    className="rounded accent-emerald-500"
+                  />
+                  <span>{t('mahjong:tegawari_toggle')}</span>
+                </label>
+
+                {settings.evModel === 'realistic_4p' ? (
+                  <>
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={settings.realisticFuriten}
+                        onChange={(e) => onUpdateSettings({ realisticFuriten: e.target.checked })}
+                        className="rounded accent-sky-400"
+                      />
+                      <span>{t('mahjong:realistic_opt_furiten')}</span>
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={settings.realisticRon}
+                        onChange={(e) => onUpdateSettings({ realisticRon: e.target.checked })}
+                        className="rounded accent-sky-400"
+                      />
+                      <span>{t('mahjong:realistic_opt_ron')}</span>
+                    </label>
+                    {settings.realisticRon && (
+                      <select
+                        value={settings.realisticKRiichi}
+                        onChange={(e) =>
+                          onUpdateSettings({ realisticKRiichi: Number(e.target.value) })
+                        }
+                        className="futari-select py-0 text-[11px] tabular-nums"
+                        aria-label="Riichi Draw Factor"
+                      >
+                        <option value={1.8}>k=1.8</option>
+                        <option value={2.0}>k=2.0</option>
+                        <option value={2.2}>k=2.2</option>
+                        <option value={2.5}>k=2.5</option>
+                        <option value={3.0}>k=3.0</option>
+                        <option value={4.0}>k=4.0</option>
+                      </select>
+                    )}
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={settings.realisticCutoff}
+                        onChange={(e) => onUpdateSettings({ realisticCutoff: e.target.checked })}
+                        className="rounded accent-sky-400"
+                      />
+                      <span>{t('mahjong:realistic_opt_cutoff')}</span>
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={settings.furitenAware}
+                        onChange={(e) => onUpdateSettings({ furitenAware: e.target.checked })}
+                        className="rounded accent-amber-400"
+                      />
+                      <span>{t('mahjong:furiten_toggle')}</span>
+                    </label>
+                    {settings.furitenAware && (
+                      <select
+                        value={settings.furitenK}
+                        onChange={(e) => onUpdateSettings({ furitenK: Number(e.target.value) })}
+                        className="futari-select py-0 text-[11px] tabular-nums"
+                        aria-label={t('mahjong:furiten_k_label')}
+                      >
+                        <option value={2.0}>k=2.0</option>
+                        <option value={2.5}>k=2.5</option>
+                        <option value={3.0}>k=3.0</option>
+                        <option value={3.5}>k=3.5</option>
+                        <option value={4.0}>k=4.0</option>
+                      </select>
+                    )}
+                  </>
+                )}
               </div>
             </div>
 
@@ -757,7 +903,11 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/5">
+                  <tbody
+                    className={`divide-y divide-white/5 transition-opacity ${
+                      analyzingTurn ? 'opacity-60' : 'opacity-100'
+                    }`}
+                  >
                     {currentAnalysis?.candidates.map((cand, idx) => {
                       const isChosenRow =
                         cand.discard.kind === currentTurn.chosen_discard.kind &&
@@ -794,14 +944,31 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                               <span>
                                 {cand.ev_computed ? GRADE_SYMBOLS[cand.grade] : `S${cand.shanten}`}
                               </span>
-                              {cand.is_furiten && (
-                                <span
-                                  className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-slate-950"
-                                  title="Tenpai wait includes a tile from your discard river"
-                                >
-                                  {t('mahjong:furiten_badge')}
-                                </span>
-                              )}
+                              {(() => {
+                                const risk = classifyFuritenRisk(cand);
+                                if (risk === 'guaranteed') {
+                                  return (
+                                    <span
+                                      className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none tracking-wide text-slate-950"
+                                      title="Guaranteed furiten wait — Tsumo-only (cannot win by Ron)"
+                                    >
+                                      F · {t('mahjong:furiten_badge')}
+                                    </span>
+                                  );
+                                }
+                                if (risk === 'likely') {
+                                  const pct = Math.round((cand.furiten_prob ?? 0) * 100);
+                                  return (
+                                    <span
+                                      className="rounded border border-amber-500/80 bg-amber-200 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-amber-950 tabular-nums"
+                                      title={`Likely furiten: ~${pct}% of optimal tenpai paths from this discard end in a furiten wait`}
+                                    >
+                                      F {pct}%
+                                    </span>
+                                  );
+                                }
+                                return null;
+                              })()}
                             </div>
                           </td>
                           <td className="py-1.5 pe-2 text-right font-semibold">

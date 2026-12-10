@@ -184,12 +184,18 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     }
     const handMpsz = await engine.formatMpsz(hand);
     const doraMpsz = kindToMpsz(doraIndicator.kind, doraIndicator.is_red);
+    const discardsMpsz = discards.map((t) => kindToMpsz(t.kind, t.is_red)).join('');
     const url = encodeQuizUrl({
       handMpsz,
       doraMpsz,
       turn,
       preset: settings.rules.preset,
       quiz: true,
+      discardsMpsz: discardsMpsz || undefined,
+      mode: settings.rules.mode,
+      evModel: settings.evModel,
+      roundWind: settings.rules.round_wind,
+      seatWind: settings.rules.seat_wind,
     });
     try {
       await navigator.clipboard.writeText(url);

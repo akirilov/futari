@@ -74,7 +74,7 @@ pub fn compute_ukeire_js(tiles_js: JsValue, visible_js: JsValue) -> Result<JsVal
 }
 
 fn sanitize_ev_options(opts: &mut EvOptions) {
-    opts.max_ev_shanten = opts.max_ev_shanten.clamp(0, 4);
+    opts.max_ev_shanten = opts.max_ev_shanten.clamp(-1, 4);
     opts.max_cache_states = opts.max_cache_states.min(MAX_CACHE_STATES_CAP);
     opts.furiten_k = if opts.furiten_k.is_finite() {
         opts.furiten_k.clamp(1.5, 4.0)

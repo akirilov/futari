@@ -88,6 +88,22 @@ describe('Language Pack Schema, Security & Translator Tools', () => {
       preset: 'tenhou',
       quiz: true,
     });
+
+    const extended = parseQuizHash(
+      '#h=23456m456p789s234s&d=4m&t=6&p=mahjong_soul&r=3m1z7z&m=normal&e=realistic_4p&rw=south&sw=west&quiz=1',
+    );
+    expect(extended).toEqual({
+      handMpsz: '23456m456p789s234s',
+      doraMpsz: '4m',
+      turn: 6,
+      preset: 'mahjong_soul',
+      quiz: true,
+      discardsMpsz: '3m1z7z',
+      mode: 'normal',
+      evModel: 'realistic_4p',
+      roundWind: 'south',
+      seatWind: 'west',
+    });
     expect(typeof encodeQuizUrl).toBe('function');
   });
 

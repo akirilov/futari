@@ -67,6 +67,8 @@ struct TurnEval {
     tenpai_prob: f32,
     win_prob: f32,
     expected_score: f32,
+    /// Unconditional probability of reaching tenpai in a furiten state along optimal EV play.
+    furiten_tenpai_prob: f32,
 }
 
 /// Controls which EV calculation model is used.
@@ -187,13 +189,68 @@ pub fn is_tenpai_furiten(counts: &[u8; NUM_TILES], discarded_mask: u64) -> bool 
     false
 }
 
-/// Upper-bound bitmask of tile kinds that could still become a winning wait within `cur_shanten`
-/// draws from `counts`. Used to keep DP cache keys compact without missing any furiten branch.
-#[inline]
-fn relevant_wait_mask(counts: &[u8; NUM_TILES], cur_shanten: i8) -> u64 {
-    if cur_shanten >= 2 {
-        return ALL_TILES_MASK;
+/// Fast 1-step estimate of the fraction of 1-shanten -> tenpai advances whose best tenpai wait
+/// lands in furiten against `discarded_mask` (used when full-tree furiten tracking is disabled).
+fn estimate_1shanten_furiten_prob(
+    hand13: &HandCounts,
+    wall: &[u8; NUM_TILES],
+    uk: &crate::shanten::UkeireResult,
+    discarded_mask: u64,
+) -> f64 {
+    if discarded_mask == 0 || uk.total_count == 0 {
+        return 0.0;
     }
+    let mut fur_w = 0u32;
+    let mut tot_w = 0u32;
+    for ut in &uk.tiles {
+        let c = ut.kind as usize;
+        if ut.remaining == 0 || hand13.counts[c] >= 4 {
+            continue;
+        }
+        let mut h14 = *hand13;
+        h14.counts[c] += 1;
+        let mut best_uk = 0u8;
+        let mut best_any_clean = false;
+        let mut found = false;
+        for d in 0..NUM_TILES {
+            if d == c || h14.counts[d] == 0 {
+                continue;
+            }
+            h14.counts[d] -= 1;
+            if shanten(&h14.counts) == 0 {
+                let mut w13 = *wall;
+                w13[c] = w13[c].saturating_sub(1);
+                let uk13 = ukeire(&h14.counts, &w13).total_count;
+                let next_mask = discarded_mask | (1u64 << d);
+                let is_fur = is_tenpai_furiten(&h14.counts, next_mask);
+                if !found || uk13 > best_uk {
+                    found = true;
+                    best_uk = uk13;
+                    best_any_clean = !is_fur;
+                } else if uk13 == best_uk && !is_fur {
+                    best_any_clean = true;
+                }
+            }
+            h14.counts[d] += 1;
+        }
+        if found {
+            tot_w += ut.remaining as u32;
+            if !best_any_clean {
+                fur_w += ut.remaining as u32;
+            }
+        }
+    }
+    if tot_w == 0 {
+        0.0
+    } else {
+        (fur_w as f64) / (tot_w as f64)
+    }
+}
+
+/// Bitmask of tile kinds connected to `counts` (within +/-2 in suits, existing honors, or
+/// yaochuu if close to Kokushi). Used for both furiten tracking and tegawari draw filtering.
+#[inline]
+fn connected_tiles_mask(counts: &[u8; NUM_TILES], cur_shanten: i8) -> u64 {
     let mut mask = 0u64;
     for suit in 0..3usize {
         let base = suit * 9;
@@ -223,6 +280,16 @@ fn relevant_wait_mask(counts: &[u8; NUM_TILES], cur_shanten: i8) -> u64 {
         mask |= YAOCHUU_MASK;
     }
     mask
+}
+
+/// Upper-bound bitmask of tile kinds that could still become a winning wait within `cur_shanten`
+/// draws from `counts`. Used to keep DP cache keys compact without missing any furiten branch.
+#[inline]
+fn relevant_wait_mask(counts: &[u8; NUM_TILES], cur_shanten: i8) -> u64 {
+    if cur_shanten >= 2 {
+        return ALL_TILES_MASK;
+    }
+    connected_tiles_mask(counts, cur_shanten)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,6 +364,8 @@ pub struct DiscardAnalysis {
     pub ukeire_tiles: Vec<u8>,
     pub ukeire_count: u8,
     pub is_furiten: bool,
+    /// Conditional probability (0.0..=1.0) that optimal tenpai paths from this discard end in furiten.
+    pub furiten_prob: f64,
     pub ev_computed: bool,
     pub expected_score: f64,
     pub win_prob: f64,
@@ -442,11 +511,15 @@ impl<'a> EvSolver<'a> {
         discarded_mask: u64,
     ) -> [TurnEval; MAX_TURNS_CAP + 1] {
         let mut out = [TurnEval::default(); MAX_TURNS_CAP + 1];
+        let is_furiten_now =
+            self.tracks_furiten() && is_tenpai_furiten(&hand.counts, discarded_mask);
+        let fur_tp = if is_furiten_now { 1.0f32 } else { 0.0f32 };
         // At rem_draws == 0, still tenpai (1.0) but 0 draws left to win
         out[0] = TurnEval {
             tenpai_prob: 1.0,
             win_prob: 0.0,
             expected_score: 0.0,
+            furiten_tenpai_prob: fur_tp,
         };
 
         let (wall, total_unseen) = self.wall_for_hand(hand);
@@ -672,6 +745,7 @@ impl<'a> EvSolver<'a> {
                     tenpai_prob: 1.0,
                     win_prob: win_prob as f32,
                     expected_score: ev_score as f32,
+                    furiten_tenpai_prob: if is_furiten { 1.0 } else { 0.0 },
                 };
             }
 
@@ -721,6 +795,7 @@ impl<'a> EvSolver<'a> {
                 tenpai_prob: 1.0,
                 win_prob: win_prob as f32,
                 expected_score: ev_score as f32,
+                furiten_tenpai_prob: if is_furiten { 1.0 } else { 0.0 },
             };
         }
 
@@ -823,9 +898,13 @@ impl<'a> EvSolver<'a> {
                     }
 
                     if shanten(&h13.counts) == target_sh {
-                        let next_budget = if target_sh == 1
-                            && (self.options.allow_tegawari || self.options.improve_1shanten)
-                        {
+                        let next_budget = if self.options.allow_tegawari {
+                            if target_sh >= 1 {
+                                tegawari_budget
+                            } else {
+                                0
+                            }
+                        } else if target_sh == 1 && self.options.improve_1shanten {
                             tegawari_budget
                         } else {
                             0
@@ -849,11 +928,22 @@ impl<'a> EvSolver<'a> {
             }
         }
 
-        // 1-step same-shanten improvement (tegawari) at cur_shanten == 1:
-        // Considers connected non-effective draws (e.g. drawing 5m onto 24m -> discard 2m -> 45m ryanmen).
+        // Same-shanten improvement (tegawari):
+        // - Always enabled at cur_shanten == 1 when tegawari_budget > 0 (1-step by default; 2-step with allow_tegawari).
+        // - With deep `allow_tegawari`, also evaluates 1-step shape/dora upgrades at cur_shanten == 2.
         let mut tegawari_list: Vec<DrawBranches> = Vec::new();
-        if cur_shanten == 1 && tegawari_budget > 0 && !self.truncated && !self.is_cancelled() {
-            let mut conn_mask = relevant_wait_mask(&hand.counts, 1) & !eff_kind_mask;
+        let run_tegawari_here = tegawari_budget > 0
+            && !self.truncated
+            && !self.is_cancelled()
+            && (cur_shanten == 1 || (cur_shanten == 2 && self.options.allow_tegawari));
+        if run_tegawari_here {
+            let base_uk_total = if cur_shanten == 2 { uk.total_count } else { 0 };
+            let base_dora_total = if cur_shanten == 2 {
+                count_dora(&hand.counts, self.dora_indicators) + hand.akadora_count()
+            } else {
+                0
+            };
+            let mut conn_mask = connected_tiles_mask(&hand.counts, cur_shanten) & !eff_kind_mask;
             while conn_mask != 0 {
                 let c = conn_mask.trailing_zeros() as usize;
                 conn_mask &= conn_mask - 1;
@@ -897,13 +987,22 @@ impl<'a> EvSolver<'a> {
                         if d_aka != 0 && (h13.akadora & d_aka) != 0 && h13.counts[d] == 0 {
                             h13.akadora &= !d_aka;
                         }
-                        if shanten(&h13.counts) == 1 {
+                        if shanten(&h13.counts) == cur_shanten {
+                            if cur_shanten == 2 {
+                                let (w13, _) = self.wall_for_hand(&h13);
+                                let uk13 = ukeire(&h13.counts, &w13);
+                                let dora13 = count_dora(&h13.counts, self.dora_indicators)
+                                    + h13.akadora_count();
+                                if uk13.total_count <= base_uk_total && dora13 <= base_dora_total {
+                                    continue;
+                                }
+                            }
                             let next_mask = if track_fur {
                                 discarded_mask | (1u64 << d)
                             } else {
                                 0
                             };
-                            let v = self.eval_hand_13(h13, 1, tegawari_budget - 1, next_mask);
+                            let v = self.eval_hand_13(h13, cur_shanten, tegawari_budget - 1, next_mask);
                             cand_vecs.push((d as u8, v));
                         }
                     }
@@ -931,6 +1030,7 @@ impl<'a> EvSolver<'a> {
             let mut sum_tp = non_eff_w * stay_eval.tenpai_prob;
             let mut sum_wp = non_eff_w * stay_eval.win_prob;
             let mut sum_ev = non_eff_w * stay_eval.expected_score;
+            let mut sum_ftp = non_eff_w * stay_eval.furiten_tenpai_prob;
 
             for br in &draw_list {
                 let mut best_eval = TurnEval::default();
@@ -961,6 +1061,7 @@ impl<'a> EvSolver<'a> {
                 sum_tp += br.weight * best_eval.tenpai_prob;
                 sum_wp += br.weight * best_eval.win_prob;
                 sum_ev += br.weight * best_eval.expected_score;
+                sum_ftp += br.weight * best_eval.furiten_tenpai_prob;
             }
 
             // Same-shanten improvement draws: baseline is tsumogiri (`stay_eval`),
@@ -985,6 +1086,7 @@ impl<'a> EvSolver<'a> {
                 sum_tp += br.weight * best_eval.tenpai_prob;
                 sum_wp += br.weight * best_eval.win_prob;
                 sum_ev += br.weight * best_eval.expected_score;
+                sum_ftp += br.weight * best_eval.furiten_tenpai_prob;
             }
 
             let opp_surv = if use_cutoff {
@@ -998,6 +1100,7 @@ impl<'a> EvSolver<'a> {
                 tenpai_prob: sum_tp * inv_r * opp_surv,
                 win_prob: sum_wp * inv_r * opp_surv,
                 expected_score: sum_ev * inv_r * opp_surv,
+                furiten_tenpai_prob: sum_ftp * inv_r * opp_surv,
             };
         }
 
@@ -1071,11 +1174,13 @@ pub fn analyze_discards(
         let allow_ev = sh13 <= options.max_ev_shanten
             && (options.evaluate_backtrack_at_root || sh13 <= cur_sh);
 
-        let (ev_computed, ev_val, wp_val, tp_val) = if allow_ev && !solver.is_cancelled() {
+        let (ev_computed, ev_val, wp_val, tp_val, dp_fur_tp) = if allow_ev && !solver.is_cancelled() {
             let vec = if sh13 == 0 {
                 solver.eval_tenpai_riichi(&h13, turn == 1, cand_discarded_mask)
             } else {
-                let budget = if options.allow_tegawari || (sh13 <= 2 && options.improve_1shanten) {
+                let budget = if options.allow_tegawari {
+                    if sh13 == 1 { 2 } else { 1 }
+                } else if sh13 <= 2 && options.improve_1shanten {
                     1
                 } else {
                     0
@@ -1088,9 +1193,24 @@ pub fn analyze_discards(
                 te.expected_score as f64,
                 te.win_prob as f64,
                 te.tenpai_prob as f64,
+                te.furiten_tenpai_prob as f64,
             )
         } else {
-            (false, 0.0, 0.0, if sh13 == 0 { 1.0 } else { 0.0 })
+            (false, 0.0, 0.0, if sh13 == 0 { 1.0 } else { 0.0 }, 0.0)
+        };
+
+        let furiten_prob = if is_furiten {
+            1.0
+        } else if ev_computed && solver.tracks_furiten() {
+            if tp_val > 1e-6 {
+                (dp_fur_tp / tp_val).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else if sh13 == 1 {
+            estimate_1shanten_furiten_prob(&h13, &wall, &uk, cand_discarded_mask)
+        } else {
+            0.0
         };
 
         if ev_computed && ev_val > best_ev {
@@ -1105,6 +1225,7 @@ pub fn analyze_discards(
             ukeire_tiles: uk.tiles.iter().map(|t| t.kind).collect(),
             ukeire_count: uk.total_count,
             is_furiten,
+            furiten_prob,
             ev_computed,
             expected_score: ev_val,
             win_prob: wp_val,

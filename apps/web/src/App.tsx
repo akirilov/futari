@@ -1,6 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { BarChart3, Cpu, Edit3, Gamepad2, Keyboard, MessageSquarePlus, Settings } from 'lucide-react';
+import {
+  BarChart3,
+  Cpu,
+  Edit3,
+  Gamepad2,
+  Info,
+  Keyboard,
+  MessageSquarePlus,
+  Settings,
+} from 'lucide-react';
 import { getEngine } from './engine/adapter';
 import {
   parseQuizHash,
@@ -21,11 +30,12 @@ import { HandEditorView } from './features/HandEditorView';
 import { DetailedAnalysisView } from './features/DetailedAnalysisView';
 import { SimulationView } from './features/SimulationView';
 import { SettingsView } from './features/SettingsView';
+import { ContactView } from './features/ContactView';
 import { HandReviewView } from './features/HandReviewView';
 import { FeedbackModal } from './components/FeedbackModal';
 import { AdminFeedbackModal } from './components/AdminFeedbackModal';
 
-type ActiveRoute = 'play' | 'editor' | 'analysis' | 'simulation' | 'settings';
+type ActiveRoute = 'play' | 'editor' | 'analysis' | 'simulation' | 'settings' | 'contact';
 
 export const App: React.FC = () => {
   const { t } = useTranslation(['common', 'mahjong']);
@@ -46,6 +56,7 @@ export const App: React.FC = () => {
   const [showFeedback, setShowFeedback] = useState(false);
   const [showAdminInbox, setShowAdminInbox] = useState(false);
   const [statsRefreshToken, setStatsRefreshToken] = useState(0);
+  const [playResetNonce, setPlayResetNonce] = useState(0);
   const [lastSavedRecord, setLastSavedRecord] = useState<HandRecord | null>(null);
   const [reviewState, setReviewState] = useState<{
     record: HandRecord;
@@ -86,6 +97,67 @@ export const App: React.FC = () => {
     };
   }, [booted, settings.activeProfileId, statsRefreshToken]);
 
+  const applyQuizHash = useCallback(
+    async (hash: string, baseSettings: AppSettings): Promise<boolean> => {
+      const hashQuiz = parseQuizHash(hash);
+      if (!hashQuiz) return false;
+      try {
+        const [handTiles, doraTiles, discardTiles] = await Promise.all([
+          engine.parseMpsz(hashQuiz.handMpsz),
+          engine.parseMpsz(hashQuiz.doraMpsz),
+          hashQuiz.discardsMpsz ? engine.parseMpsz(hashQuiz.discardsMpsz) : Promise.resolve([]),
+        ]);
+        if (handTiles.length !== 13 && handTiles.length !== 14) {
+          throw new Error('Shared link hand must contain 13 or 14 tiles.');
+        }
+        if (discardTiles.length > 24) {
+          throw new Error('Shared link contains too many discard tiles.');
+        }
+        const counts = new Array<number>(34).fill(0);
+        for (const tile of [...handTiles, ...doraTiles, ...discardTiles]) {
+          counts[tile.kind] += 1;
+          if (counts[tile.kind] > 4) {
+            throw new Error('Shared link contains more than 4 copies of a tile.');
+          }
+        }
+        const targetMode = hashQuiz.mode ?? 'normal';
+        const targetEvModel =
+          hashQuiz.evModel ?? (targetMode === 'normal' ? baseSettings.evModel : 'solo');
+        const baseRules =
+          hashQuiz.preset !== 'custom' ? RULES_PRESETS[hashQuiz.preset] : baseSettings.rules;
+        const nextRules = {
+          ...baseRules,
+          mode: targetMode,
+          round_wind: hashQuiz.roundWind ?? baseRules.round_wind,
+          seat_wind: hashQuiz.seatWind ?? baseRules.seat_wind,
+        };
+        const merged: AppSettings = {
+          ...baseSettings,
+          rules: nextRules,
+          evModel: targetEvModel,
+        };
+        setSettings(merged);
+        setReviewState(null);
+        setRoute('play');
+        setExternalScenario({
+          scenario: {
+            hand: handTiles,
+            dora_indicators: doraTiles.slice(0, 1),
+            discards: discardTiles,
+            turn: hashQuiz.turn,
+          },
+          quizMode: hashQuiz.quiz,
+          nonce: Date.now(),
+        });
+        return true;
+      } catch {
+        notify('Ignored invalid quiz link in URL.');
+        return false;
+      }
+    },
+    [engine, notify],
+  );
+
   // Boot IndexedDB settings, i18next, WASM engine, and optional Quiz URL hash
   useEffect(() => {
     let mounted = true;
@@ -95,48 +167,8 @@ export const App: React.FC = () => {
         await initI18n(loaded.language, loaded.terminology);
         await engine.init();
 
-        const hashQuiz = parseQuizHash(window.location.hash);
-        if (hashQuiz) {
-          try {
-            const [handTiles, doraTiles] = await Promise.all([
-              engine.parseMpsz(hashQuiz.handMpsz),
-              engine.parseMpsz(hashQuiz.doraMpsz),
-            ]);
-            if (handTiles.length !== 13 && handTiles.length !== 14) {
-              throw new Error('Shared link hand must contain 13 or 14 tiles.');
-            }
-            const counts = new Array<number>(34).fill(0);
-            for (const tile of [...handTiles, ...doraTiles]) {
-              counts[tile.kind] += 1;
-              if (counts[tile.kind] > 4) {
-                throw new Error('Shared link contains more than 4 copies of a tile.');
-              }
-            }
-            const nextRules =
-              hashQuiz.preset !== 'custom'
-                ? { ...RULES_PRESETS[hashQuiz.preset], mode: 'normal' as const }
-                : loaded.rules;
-            const merged = { ...loaded, rules: nextRules };
-            if (mounted) {
-              setSettings(merged);
-              setExternalScenario({
-                scenario: {
-                  hand: handTiles,
-                  dora_indicators: doraTiles.slice(0, 1),
-                  discards: [],
-                  turn: hashQuiz.turn,
-                },
-                quizMode: hashQuiz.quiz,
-                nonce: Date.now(),
-              });
-            }
-          } catch {
-            if (mounted) {
-              setSettings(loaded);
-              notify('Ignored invalid quiz link in URL.');
-            }
-          }
-        } else if (mounted) {
+        const loadedQuiz = await applyQuizHash(window.location.hash, loaded);
+        if (!loadedQuiz && mounted) {
           setSettings(loaded);
         }
 
@@ -148,7 +180,17 @@ export const App: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [engine]);
+  }, [applyQuizHash, engine]);
+
+  // Also load shared Quiz URLs when the hash changes in an already-open tab
+  useEffect(() => {
+    if (!booted) return;
+    const onHashChange = () => {
+      void applyQuizHash(window.location.hash, settings);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [applyQuizHash, booted, settings]);
 
   // Global navigation shortcuts (F10 Player Analysis, Ctrl+F10 COM Analysis, ? Shortcuts)
   useEffect(() => {
@@ -197,6 +239,7 @@ export const App: React.FC = () => {
     { id: 'analysis', label: t('common:nav_analysis'), icon: <BarChart3 className="h-4 w-4" /> },
     { id: 'simulation', label: t('common:nav_simulation'), icon: <Cpu className="h-4 w-4" /> },
     { id: 'settings', label: t('common:nav_settings'), icon: <Settings className="h-4 w-4" /> },
+    { id: 'contact', label: t('common:nav_contact'), icon: <Info className="h-4 w-4" /> },
   ];
 
   return (
@@ -204,7 +247,30 @@ export const App: React.FC = () => {
       {/* Top Header Bar */}
       <header className="sticky top-0 z-40 border-b border-white/10 bg-black/45 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-          <div className="flex items-center gap-2.5">
+          <a
+            href={`${window.location.pathname}${window.location.search}`}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              const hadHash = Boolean(window.location.hash);
+              if (hadHash) {
+                window.history.replaceState(
+                  null,
+                  '',
+                  `${window.location.pathname}${window.location.search}`,
+                );
+              }
+              const hadExternalQuiz = Boolean(externalScenario?.quizMode);
+              setExternalScenario(null);
+              setReviewState(null);
+              setRoute('play');
+              if (hadHash || hadExternalQuiz || (!reviewState && route === 'play')) {
+                setPlayResetNonce((n) => n + 1);
+              }
+            }}
+            title="Return to Futari home (clears Quiz URL)"
+            className="flex items-center gap-2.5 rounded-lg text-left transition hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-emerald-400/60"
+          >
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500 font-black text-slate-950 shadow">
               二
             </div>
@@ -214,7 +280,7 @@ export const App: React.FC = () => {
               </h1>
               <p className="text-[10px] opacity-65">{t('common:app_tagline')}</p>
             </div>
-          </div>
+          </a>
 
           <nav className="flex flex-wrap items-center gap-1">
             {navItems.map((item) => (
@@ -239,7 +305,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowFeedback(true)}
-              className="ms-1 inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20"
+              className="sm:ms-1 inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20"
             >
               <MessageSquarePlus className="h-3.5 w-3.5 text-emerald-300" />
               <span>Feedback</span>
@@ -260,10 +326,27 @@ export const App: React.FC = () => {
 
       {/* Main Content */}
       <main className="mx-auto max-w-[1440px] px-2 pt-3 sm:px-4 sm:pt-4">
+        <div className={!reviewState && route === 'play' ? '' : 'hidden'}>
+          <PlayView
+            isActive={!reviewState && route === 'play'}
+            resetNonce={playResetNonce}
+            settings={settings}
+            onUpdateSettings={updateSettings}
+            externalScenario={externalScenario}
+            onNotify={notify}
+            lastSavedRecord={lastSavedRecord}
+            onHandSaved={(saved) => {
+              setLastSavedRecord(saved);
+              setStatsRefreshToken((n) => n + 1);
+            }}
+            onReviewRecord={(record) => setReviewState({ record, returnTo: 'play' })}
+          />
+        </div>
         {reviewState ? (
           <HandReviewView
             record={reviewState.record}
             settings={settings}
+            onUpdateSettings={updateSettings}
             onBack={() => {
               const target = reviewState.returnTo;
               setReviewState(null);
@@ -283,20 +366,6 @@ export const App: React.FC = () => {
           />
         ) : (
           <>
-            {route === 'play' && (
-              <PlayView
-                settings={settings}
-                onUpdateSettings={updateSettings}
-                externalScenario={externalScenario}
-                onNotify={notify}
-                lastSavedRecord={lastSavedRecord}
-                onHandSaved={(saved) => {
-                  setLastSavedRecord(saved);
-                  setStatsRefreshToken((n) => n + 1);
-                }}
-                onReviewRecord={(record) => setReviewState({ record, returnTo: 'play' })}
-              />
-            )}
             {route === 'editor' && (
               <HandEditorView
                 settings={settings}
@@ -334,6 +403,9 @@ export const App: React.FC = () => {
                 onNotify={notify}
                 onOpenAdminInbox={() => setShowAdminInbox(true)}
               />
+            )}
+            {route === 'contact' && (
+              <ContactView onOpenFeedback={() => setShowFeedback(true)} />
             )}
           </>
         )}
