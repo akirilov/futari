@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # --- Stage 1: Build cleanroom Rust/WASM solver ---
-FROM rust:1.86-slim-bookworm AS wasm-builder
+FROM rust:1-slim-bookworm AS wasm-builder
 WORKDIR /src
 
 RUN rustup target add wasm32-unknown-unknown && \
@@ -38,12 +38,12 @@ ENV NODE_ENV=production \
     FUTARI_DATA_DIR=/data \
     FUTARI_TRUST_PROXY=true
 
-COPY apps/server/package.json apps/server/package-lock.json ./server/
-RUN npm --prefix ./server ci --omit=dev && \
+COPY apps/server/package.json apps/server/package-lock.json ./apps/server/
+RUN npm --prefix ./apps/server ci --omit=dev && \
     mkdir -p /data && \
     chown -R node:node /app /data
 
-COPY --chown=node:node apps/server/src ./server/src
+COPY --chown=node:node apps/server/src ./apps/server/src
 COPY --chown=node:node scripts/review-feedback.mjs ./scripts/review-feedback.mjs
 COPY --chown=node:node --from=web-builder /src/apps/web/dist ./dist
 
@@ -54,4 +54,4 @@ VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-CMD ["node", "/app/server/src/server.mjs"]
+CMD ["node", "/app/apps/server/src/server.mjs"]

@@ -1,0 +1,12 @@
+.git
+.gitignore
+node_modules
+apps/web/node_modules
+apps/server/node_modules
+apps/web/dist
+apps/web/src/wasm
+apps/server/data
+target
+.env
+*.tsbuildinfo
+*.local
