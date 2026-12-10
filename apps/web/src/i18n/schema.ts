@@ -1,38 +1,75 @@
 import { z } from 'zod';
 
+export const MAX_LANGUAGE_PACK_BYTES = 512 * 1024; // 512 KB
+const MAX_KEYS_PER_NAMESPACE = 1000;
+const MAX_STRING_LEN = 2000;
+const MAX_ICU_BRACE_DEPTH = 8;
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SAFE_LOCALE_ID_RE = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
+
+function isSafeStringMap(obj: Record<string, string>): boolean {
+  const keys = Object.keys(obj);
+  if (keys.length > MAX_KEYS_PER_NAMESPACE) return false;
+  for (const k of keys) {
+    if (FORBIDDEN_KEYS.has(k) || k.length > 120) return false;
+  }
+  return true;
+}
+
+const SafeStringMapSchema = z
+  .record(z.string(), z.string().max(MAX_STRING_LEN))
+  .refine(isSafeStringMap, 'Namespace exceeds key limits or contains forbidden keys');
+
 const GlossaryEntrySchema = z.object({
-  romaji: z.string().optional(),
-  english: z.string().optional(),
-  kanji: z.string().optional(),
-  definition: z.string().min(1),
+  romaji: z.string().max(120).optional(),
+  english: z.string().max(120).optional(),
+  kanji: z.string().max(64).optional(),
+  definition: z.string().min(1).max(600),
 });
 
+const SafeGlossaryMapSchema = z
+  .record(z.string(), GlossaryEntrySchema)
+  .refine(
+    (obj) =>
+      Object.keys(obj).length <= MAX_KEYS_PER_NAMESPACE &&
+      Object.keys(obj).every((k) => !FORBIDDEN_KEYS.has(k) && k.length <= 120),
+    'Glossary exceeds key limits or contains forbidden keys',
+  );
+
 export const LanguagePackManifestSchema = z.object({
-  id: z.string().min(2).max(32),
+  id: z
+    .string()
+    .min(2)
+    .max(32)
+    .regex(SAFE_LOCALE_ID_RE, 'Invalid pack ID (must match BCP-47 style tag without dots)')
+    .refine((id) => !FORBIDDEN_KEYS.has(id), 'Forbidden pack ID'),
   bcp47: z
     .string()
-    .regex(/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/, 'Invalid BCP-47 language tag'),
-  nativeName: z.string().min(1),
-  englishName: z.string().min(1),
+    .min(2)
+    .max(35)
+    .regex(SAFE_LOCALE_ID_RE, 'Invalid BCP-47 language tag'),
+  nativeName: z.string().min(1).max(80),
+  englishName: z.string().min(1).max(80),
   dir: z.enum(['ltr', 'rtl']).default('ltr'),
   schemaVersion: z.literal(1),
-  authors: z.array(z.string()).optional(),
-  version: z.string().optional(),
+  authors: z.array(z.string().max(80)).max(20).optional(),
+  version: z.string().max(32).optional(),
 });
 
 export const LanguagePackSchema = z.object({
   manifest: LanguagePackManifestSchema,
   namespaces: z.object({
-    common: z.record(z.string()).optional(),
-    mahjong: z.record(z.string()).optional(),
-    yaku: z.record(z.string()).optional(),
-    glossary: z.record(GlossaryEntrySchema).optional(),
+    common: SafeStringMapSchema.optional(),
+    mahjong: SafeStringMapSchema.optional(),
+    yaku: SafeStringMapSchema.optional(),
+    glossary: SafeGlossaryMapSchema.optional(),
   }),
   terms: z
     .object({
-      romaji: z.record(z.string()).optional(),
-      translated: z.record(z.string()).optional(),
-      jp_kanji: z.record(z.string()).optional(),
+      romaji: SafeStringMapSchema.optional(),
+      translated: SafeStringMapSchema.optional(),
+      jp_kanji: SafeStringMapSchema.optional(),
     })
     .optional(),
 });
@@ -41,11 +78,13 @@ export type LanguagePackManifest = z.infer<typeof LanguagePackManifestSchema>;
 export type LanguagePack = z.infer<typeof LanguagePackSchema>;
 export type GlossaryEntry = z.infer<typeof GlossaryEntrySchema>;
 
-function hasBalancedBraces(str: string): boolean {
+function validateIcuBraces(str: string): boolean {
   let depth = 0;
   for (const ch of str) {
-    if (ch === '{') depth++;
-    if (ch === '}') {
+    if (ch === '{') {
+      depth++;
+      if (depth > MAX_ICU_BRACE_DEPTH) return false;
+    } else if (ch === '}') {
       depth--;
       if (depth < 0) return false;
     }
@@ -54,6 +93,10 @@ function hasBalancedBraces(str: string): boolean {
 }
 
 export function parseAndValidateLanguagePack(rawJson: string): LanguagePack {
+  if (rawJson.length > MAX_LANGUAGE_PACK_BYTES) {
+    throw new Error('Language pack exceeds 512 KB size limit');
+  }
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -62,18 +105,21 @@ export function parseAndValidateLanguagePack(rawJson: string): LanguagePack {
   }
   const pack = LanguagePackSchema.parse(parsed);
 
-  // Dry-run ICU balanced-brace check across all translated strings
+  // Dry-run ICU balanced-brace & depth checks across all namespaces including terms
   const stringNamespaces = [
     ['common', pack.namespaces.common],
     ['mahjong', pack.namespaces.mahjong],
     ['yaku', pack.namespaces.yaku],
+    ['terms.romaji', pack.terms?.romaji],
+    ['terms.translated', pack.terms?.translated],
+    ['terms.jp_kanji', pack.terms?.jp_kanji],
   ] as const;
 
   for (const [nsName, dict] of stringNamespaces) {
     if (!dict) continue;
     for (const [k, v] of Object.entries(dict)) {
-      if (!hasBalancedBraces(v)) {
-        throw new Error(`Unbalanced ICU braces in ${nsName}.${k}`);
+      if (!validateIcuBraces(v)) {
+        throw new Error(`Unbalanced or overly nested ICU braces in ${nsName}.${k}`);
       }
     }
   }
@@ -119,7 +165,8 @@ export function computePackCompletion(
     const loc = target[ns] ?? {};
     for (const [k, v] of Object.entries(ref)) {
       totalKeys++;
-      if (typeof loc[k] === 'string' && loc[k].trim().length > 0) {
+      const val = Object.hasOwn(loc, k) ? loc[k] : undefined;
+      if (typeof val === 'string' && val.trim().length > 0) {
         translatedKeys++;
       } else {
         missingByNamespace[ns][k] = v;

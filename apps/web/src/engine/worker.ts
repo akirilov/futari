@@ -35,7 +35,10 @@ async function ensureReady(): Promise<void> {
     initPromise = (async () => {
       await initWasm();
       init_engine();
-    })();
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
   }
   await initPromise;
 }

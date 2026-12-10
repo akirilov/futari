@@ -1,0 +1,13 @@
+{
+  "name": "@futari/server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "busboy": "1.6.0"
+  }
+}

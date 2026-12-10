@@ -97,46 +97,74 @@ class FutariDB extends Dexie {
 export const db = new FutariDB();
 
 export async function loadOrCreateSettings(): Promise<AppSettings> {
-  const existing = await db.settings.get('singleton');
-  if (existing) {
-    return { ...DEFAULT_SETTINGS, ...existing, rules: { ...DEFAULT_SETTINGS.rules, ...existing.rules } };
+  try {
+    const existing = await db.settings.get('singleton');
+    if (existing) {
+      return {
+        ...DEFAULT_SETTINGS,
+        ...existing,
+        rules: { ...DEFAULT_SETTINGS.rules, ...existing.rules },
+      };
+    }
+    await db.profiles.put({
+      id: 'default',
+      name: 'Default Player',
+      createdAt: Date.now(),
+    });
+    await db.settings.put(DEFAULT_SETTINGS);
+    return DEFAULT_SETTINGS;
+  } catch {
+    return DEFAULT_SETTINGS;
   }
-  await db.profiles.put({
-    id: 'default',
-    name: 'Default Player',
-    createdAt: Date.now(),
-  });
-  await db.settings.put(DEFAULT_SETTINGS);
-  return DEFAULT_SETTINGS;
 }
 
 export async function saveSettings(next: AppSettings): Promise<void> {
-  await db.settings.put(next);
+  try {
+    await db.settings.put(next);
+  } catch {
+    // Graceful degradation if IndexedDB is restricted or quota-full
+  }
 }
 
 export async function listProfiles(): Promise<UserProfile[]> {
-  const rows = await db.profiles.toArray();
-  if (rows.length === 0) {
-    const def = { id: 'default', name: 'Default Player', createdAt: Date.now() };
-    await db.profiles.put(def);
-    return [def];
+  try {
+    const rows = await db.profiles.toArray();
+    if (rows.length === 0) {
+      const def = { id: 'default', name: 'Default Player', createdAt: Date.now() };
+      await db.profiles.put(def);
+      return [def];
+    }
+    return rows;
+  } catch {
+    return [{ id: 'default', name: 'Default Player', createdAt: Date.now() }];
   }
-  return rows;
 }
 
 export async function saveHandRecord(record: HandRecord): Promise<number> {
-  const copy = { ...record };
-  delete copy.id;
-  return db.hands.add(copy);
+  try {
+    const copy = { ...record };
+    delete copy.id;
+    return await db.hands.add(copy);
+  } catch {
+    return -1;
+  }
 }
 
 export async function updateHandRecord(record: HandRecord): Promise<void> {
-  if (record.id === undefined) return;
-  await db.hands.put(record);
+  if (record.id === undefined || record.id < 0) return;
+  try {
+    await db.hands.put(record);
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
 }
 
 export async function loadProfileHands(profileId: string): Promise<HandRecord[]> {
-  return db.hands.where('profile_id').equals(profileId).sortBy('timestamp_ms');
+  try {
+    return await db.hands.where('profile_id').equals(profileId).sortBy('timestamp_ms');
+  } catch {
+    return [];
+  }
 }
 
 export async function clearProfileHands(profileId: string): Promise<void> {
@@ -165,6 +193,15 @@ export async function loadComBenchmark(
   return db.comBenchmarks.get(`${preset}:${mode}`);
 }
 
+/**
+ * RFC 4180 CSV cell escaping with spreadsheet formula injection neutralization.
+ */
+export function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@\t\r\n]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export function exportHandsToCsv(records: HandRecord[]): string {
   const header = [
     'id',
@@ -191,13 +228,15 @@ export function exportHandsToCsv(records: HandRecord[]): string {
     'initial_mpsz',
   ].join(',');
 
-  const lines = records.map((r) =>
-    [
+  const lines = records.map((r) => {
+    const iso = Number.isFinite(r.timestamp_ms) ? new Date(r.timestamp_ms).toISOString() : '';
+    const evLoss = Number.isFinite(r.total_ev_loss) ? r.total_ev_loss.toFixed(1) : '0.0';
+    return [
       r.id ?? '',
-      new Date(r.timestamp_ms).toISOString(),
-      JSON.stringify(r.profile_id),
-      r.mode,
-      r.preset_name,
+      escapeCsvCell(iso),
+      escapeCsvCell(r.profile_id),
+      escapeCsvCell(r.mode),
+      escapeCsvCell(r.preset_name),
       r.starting_shanten,
       r.ending_shanten,
       r.won,
@@ -209,13 +248,13 @@ export function exportHandsToCsv(records: HandRecord[]): string {
       r.score,
       r.han,
       r.fu,
-      JSON.stringify(r.yaku.join(';')),
+      escapeCsvCell((r.yaku ?? []).join(';')),
       r.dora,
       r.akadora,
       r.uradora,
-      r.total_ev_loss.toFixed(1),
-      JSON.stringify(r.initial_mpsz),
-    ].join(','),
-  );
+      evLoss,
+      escapeCsvCell(r.initial_mpsz),
+    ].join(',');
+  });
   return [header, ...lines].join('\n');
 }

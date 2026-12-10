@@ -145,11 +145,27 @@ export const PlayView: React.FC<PlayViewProps> = ({
         const h13 = sortTiles(handTiles.slice(0, 13));
         const drawn = handTiles.length >= 14 ? handTiles[13] : d.draws[0] ?? null;
         const doraInd = sc.dora_indicators[0] ?? d.dora_indicator;
+        // Filter remaining draws so tiles already placed in custom hand/dora/discards can't exceed 4 copies
+        const placedCounts = new Array<number>(34).fill(0);
+        let placedRed = 0;
+        for (const t of [...h13, ...(drawn ? [drawn] : []), doraInd, ...sc.discards]) {
+          placedCounts[t.kind] += 1;
+          placedRed |= tileAkadoraBit(t);
+        }
+        const safeFutureDraws: Tile[] = [];
+        for (const cand of d.draws) {
+          const rBit = tileAkadoraBit(cand);
+          if (placedCounts[cand.kind] >= 4) continue;
+          if (rBit !== 0 && (placedRed & rBit) !== 0) continue;
+          placedCounts[cand.kind] += 1;
+          placedRed |= rBit;
+          safeFutureDraws.push(cand);
+        }
         const customDealt: DealtHand = {
           ...d,
           hand13: h13,
           dora_indicator: doraInd,
-          draws: drawn ? [drawn, ...d.draws.slice(1)] : d.draws,
+          draws: drawn ? [drawn, ...safeFutureDraws.slice(0, Math.max(0, d.draws.length - 1))] : safeFutureDraws,
         };
         const all14 = drawn ? [...h13, drawn] : h13;
         const sh = await engine.computeShanten(all14);
@@ -768,8 +784,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const handleCopyMpsz = async () => {
     if (hand14.length === 0) return;
     const str = await engine.formatMpsz(hand14);
-    await navigator.clipboard.writeText(str);
-    onNotify(`${t('common:copied_toast')} (${str})`);
+    try {
+      await navigator.clipboard.writeText(str);
+      onNotify(`${t('common:copied_toast')} (${str})`);
+    } catch {
+      onNotify(`MPSZ: ${str}`);
+    }
   };
 
   const handleShareQuiz = async () => {
@@ -783,8 +803,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       preset: settings.rules.preset,
       quiz: true,
     });
-    await navigator.clipboard.writeText(url);
-    onNotify('Copied spoiler-free Quiz link to clipboard!');
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify('Copied spoiler-free Quiz link to clipboard!');
+    } catch {
+      onNotify('Clipboard unavailable on this origin.');
+    }
   };
 
   const canCheckRiichi =

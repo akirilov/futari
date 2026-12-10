@@ -8,12 +8,28 @@ use mahjong_core::{
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+const MAX_CACHE_STATES_CAP: usize = 500_000;
+const MAX_SIM_CHUNK_COUNT: u32 = 1_000;
+const MAX_BATCH_SIM_HANDS: usize = 50_000;
+
 fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsValue> {
     serde_wasm_bindgen::to_value(value).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 fn from_js<T: for<'de> Deserialize<'de>>(value: JsValue) -> Result<T, JsValue> {
     serde_wasm_bindgen::from_value(value).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+fn validate_indicators(inds: &[u8]) -> Result<(), JsValue> {
+    if inds.len() > 5 {
+        return Err(JsValue::from_str("Too many dora indicators (max 5)"));
+    }
+    for &ind in inds {
+        if (ind as usize) >= NUM_TILES {
+            return Err(JsValue::from_str("Dora indicator tile kind out of range 0..33"));
+        }
+    }
+    Ok(())
 }
 
 /// Initializes the 405,350-entry shanten MPHF lookup table in memory (~30-50ms).
@@ -24,7 +40,8 @@ pub fn init_engine() {
 
 #[wasm_bindgen]
 pub fn deal_hand_js(rules_js: JsValue, seed: f64) -> Result<JsValue, JsValue> {
-    let rules: Rules = from_js(rules_js)?;
+    let mut rules: Rules = from_js(rules_js)?;
+    rules.max_turns = rules.max_turns.clamp(1, 24);
     let dealt = deal_hand(&rules, seed as u64);
     to_js(&dealt)
 }
@@ -32,6 +49,9 @@ pub fn deal_hand_js(rules_js: JsValue, seed: f64) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub fn compute_shanten_js(tiles_js: JsValue) -> Result<i8, JsValue> {
     let tiles: Vec<Tile> = from_js(tiles_js)?;
+    if tiles.is_empty() || tiles.len() > 14 {
+        return Err(JsValue::from_str("Hand must contain 1..=14 tiles"));
+    }
     let hand = HandCounts::from_tiles(&tiles).map_err(|e| JsValue::from_str(&e))?;
     Ok(shanten(&hand.counts))
 }
@@ -39,11 +59,14 @@ pub fn compute_shanten_js(tiles_js: JsValue) -> Result<i8, JsValue> {
 #[wasm_bindgen]
 pub fn compute_ukeire_js(tiles_js: JsValue, visible_js: JsValue) -> Result<JsValue, JsValue> {
     let tiles: Vec<Tile> = from_js(tiles_js)?;
+    if tiles.is_empty() || tiles.len() > 13 {
+        return Err(JsValue::from_str("Ukeire requires 1..=13 tiles"));
+    }
     let visible: Vec<u8> = from_js(visible_js)?;
     let hand = HandCounts::from_tiles(&tiles).map_err(|e| JsValue::from_str(&e))?;
     let mut vis_arr = [0u8; NUM_TILES];
     for (i, &v) in visible.iter().take(NUM_TILES).enumerate() {
-        vis_arr[i] = v;
+        vis_arr[i] = v.min(4);
     }
     let res = ukeire_from_hand(&hand, &vis_arr);
     to_js(&res)
@@ -62,18 +85,26 @@ pub struct AnalyzeRequest {
 
 #[wasm_bindgen]
 pub fn analyze_discards_js(req_js: JsValue) -> Result<JsValue, JsValue> {
-    let req: AnalyzeRequest = from_js(req_js)?;
+    let mut req: AnalyzeRequest = from_js(req_js)?;
+    if req.hand14.len() != 14 {
+        return Err(JsValue::from_str("analyze_discards requires exactly 14 tiles"));
+    }
+    validate_indicators(&req.dora_indicators)?;
+    req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
+    req.options.max_ev_shanten = req.options.max_ev_shanten.clamp(0, 4);
+    req.options.max_cache_states = req.options.max_cache_states.min(MAX_CACHE_STATES_CAP);
+
     let hand = HandCounts::from_tiles(&req.hand14).map_err(|e| JsValue::from_str(&e))?;
     let mut vis = [0u8; NUM_TILES];
     for (i, &v) in req.visible_outside.iter().take(NUM_TILES).enumerate() {
-        vis[i] = v;
+        vis[i] = v.min(4);
     }
     let res = analyze_discards(
         &hand,
         &req.dora_indicators,
         &vis,
-        req.visible_akadora,
-        req.turn,
+        req.visible_akadora & 0x07,
+        req.turn.clamp(1, 24),
         &req.rules,
         &req.options,
         None,
@@ -93,18 +124,24 @@ pub struct RiichiDecisionRequest {
 
 #[wasm_bindgen]
 pub fn evaluate_riichi_js(req_js: JsValue) -> Result<JsValue, JsValue> {
-    let req: RiichiDecisionRequest = from_js(req_js)?;
+    let mut req: RiichiDecisionRequest = from_js(req_js)?;
+    if req.hand13.len() != 13 {
+        return Err(JsValue::from_str("evaluate_riichi requires exactly 13 tiles"));
+    }
+    validate_indicators(&req.dora_indicators)?;
+    req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
+
     let hand = HandCounts::from_tiles(&req.hand13).map_err(|e| JsValue::from_str(&e))?;
     let mut vis = [0u8; NUM_TILES];
     for (i, &v) in req.visible_outside.iter().take(NUM_TILES).enumerate() {
-        vis[i] = v;
+        vis[i] = v.min(4);
     }
     let res = evaluate_riichi_decision(
         &hand,
         &req.dora_indicators,
         &vis,
-        req.visible_akadora,
-        req.turn,
+        req.visible_akadora & 0x07,
+        req.turn.clamp(1, 24),
         &req.rules,
     );
     to_js(&res)
@@ -127,6 +164,15 @@ pub struct ScoreRequest {
 #[wasm_bindgen]
 pub fn score_hand_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let req: ScoreRequest = from_js(req_js)?;
+    if req.hand14.len() != 14 {
+        return Err(JsValue::from_str("score_hand requires exactly 14 tiles"));
+    }
+    if (req.win_tile as usize) >= NUM_TILES {
+        return Err(JsValue::from_str("win_tile out of range 0..33"));
+    }
+    validate_indicators(&req.dora_indicators)?;
+    validate_indicators(&req.uradora_indicators)?;
+
     let hand = HandCounts::from_tiles(&req.hand14).map_err(|e| JsValue::from_str(&e))?;
     let dora = count_dora(&hand.counts, &req.dora_indicators);
     let uradora = if req.is_riichi && req.rules.uradora {
@@ -150,9 +196,16 @@ pub fn score_hand_js(req_js: JsValue) -> Result<JsValue, JsValue> {
 }
 
 #[wasm_bindgen]
-pub fn find_isolated_honor_js(hand14_js: JsValue, dora_indicators_js: JsValue) -> Result<JsValue, JsValue> {
+pub fn find_isolated_honor_js(
+    hand14_js: JsValue,
+    dora_indicators_js: JsValue,
+) -> Result<JsValue, JsValue> {
     let tiles: Vec<Tile> = from_js(hand14_js)?;
+    if tiles.is_empty() || tiles.len() > 14 {
+        return Err(JsValue::from_str("Hand must contain 1..=14 tiles"));
+    }
     let dora_inds: Vec<u8> = from_js(dora_indicators_js)?;
+    validate_indicators(&dora_inds)?;
     let hand = HandCounts::from_tiles(&tiles).map_err(|e| JsValue::from_str(&e))?;
     let res = find_isolated_non_dora_honor(&hand, &dora_inds);
     to_js(&res)
@@ -167,6 +220,9 @@ pub fn parse_mpsz_js(input: &str) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub fn format_mpsz_js(tiles_js: JsValue) -> Result<String, JsValue> {
     let tiles: Vec<Tile> = from_js(tiles_js)?;
+    if tiles.len() > 34 {
+        return Err(JsValue::from_str("Too many tiles to format"));
+    }
     let hand = HandCounts::from_tiles(&tiles).map_err(|e| JsValue::from_str(&e))?;
     Ok(hand.to_mpsz())
 }
@@ -185,21 +241,29 @@ pub fn simulate_chunk_js(
     count: u32,
     base_seed: f64,
 ) -> Result<JsValue, JsValue> {
-    let rules: Rules = from_js(rules_js)?;
-    let mut records = Vec::with_capacity(count as usize);
+    let mut rules: Rules = from_js(rules_js)?;
+    rules.max_turns = rules.max_turns.clamp(1, 24);
+    let safe_count = count.min(MAX_SIM_CHUNK_COUNT);
+    let safe_thresh = ev_shanten_threshold.clamp(0, 3);
+
+    let mut records = Vec::with_capacity(safe_count as usize);
     let seed0 = base_seed as u64;
-    for i in 0..count {
-        let idx = (start_index + i) as u64;
+    for i in 0..safe_count {
+        let idx = (start_index as u64) + (i as u64);
         let hand_seed = seed0.wrapping_add(idx.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        records.push(simulate_single_hand(&rules, ev_shanten_threshold, hand_seed, idx + 1));
+        records.push(simulate_single_hand(&rules, safe_thresh, hand_seed, idx + 1));
     }
     to_js(&records)
 }
 
 #[wasm_bindgen]
 pub fn run_batch_simulation_js(rules_js: JsValue, config_js: JsValue) -> Result<JsValue, JsValue> {
-    let rules: Rules = from_js(rules_js)?;
-    let config: SimulationConfig = from_js(config_js)?;
+    let mut rules: Rules = from_js(rules_js)?;
+    rules.max_turns = rules.max_turns.clamp(1, 24);
+    let mut config: SimulationConfig = from_js(config_js)?;
+    config.num_hands = config.num_hands.min(MAX_BATCH_SIM_HANDS);
+    config.ev_shanten_threshold = config.ev_shanten_threshold.clamp(0, 3);
+
     let (records, report) = run_batch_simulation(&rules, &config);
     #[derive(Serialize)]
     struct BatchOut {
@@ -210,7 +274,10 @@ pub fn run_batch_simulation_js(rules_js: JsValue, config_js: JsValue) -> Result<
 }
 
 #[wasm_bindgen]
-pub fn compute_detailed_analysis_js(records_js: JsValue, filter_js: JsValue) -> Result<JsValue, JsValue> {
+pub fn compute_detailed_analysis_js(
+    records_js: JsValue,
+    filter_js: JsValue,
+) -> Result<JsValue, JsValue> {
     let records: Vec<HandRecord> = from_js(records_js)?;
     let filter: AnalysisFilter = from_js(filter_js)?;
     let report = compute_detailed_analysis(&records, &filter);

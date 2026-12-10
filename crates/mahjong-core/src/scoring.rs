@@ -202,6 +202,9 @@ pub const fn points_from_han_fu(
 pub fn count_dora(counts: &[u8; NUM_TILES], dora_indicators: &[u8]) -> u8 {
     let mut total = 0u8;
     for &ind in dora_indicators {
+        if (ind as usize) >= NUM_TILES {
+            continue;
+        }
         let dora_kind = indicator_to_dora(ind as usize);
         total = total.saturating_add(counts[dora_kind]);
     }
@@ -288,6 +291,9 @@ fn decompose_standard(counts: &[u8; NUM_TILES]) -> Vec<([Meld; 4], u8)> {
             if melds.len() == 4 {
                 out.push(([melds[0], melds[1], melds[2], melds[3]], pair));
             }
+            return;
+        }
+        if melds.len() >= 4 {
             return;
         }
         // Try triplet first

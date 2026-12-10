@@ -7,10 +7,12 @@ Cargo.lock
 crates/mahjong-wasm/pkg/
 apps/web/src/wasm/
 
-# Node / Web
+# Node / Web / Server
 node_modules/
 apps/web/dist/
 apps/web/.vite/
+apps/server/data/
+.env
 *.tsbuildinfo
 *.local
 

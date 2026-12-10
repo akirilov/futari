@@ -25,7 +25,7 @@ class ErrorBoundary extends React.Component<
           <div className="futari-panel max-w-xl p-6">
             <h1 className="text-lg font-bold text-rose-400">Futari Runtime Error</h1>
             <p className="mt-2 font-mono text-xs text-rose-200">{this.state.error.message}</p>
-            {this.state.error.stack && (
+            {import.meta.env.DEV && this.state.error.stack && (
               <pre className="mt-3 max-h-64 overflow-auto rounded bg-black/50 p-3 text-[11px] text-slate-300">
                 {this.state.error.stack}
               </pre>

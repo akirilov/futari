@@ -141,6 +141,11 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 32 * 1024) {
+      onNotify('Scenario file exceeds 32 KB limit.');
+      e.target.value = '';
+      return;
+    }
     const content = await file.text();
     setTextInput(content);
     try {
@@ -186,8 +191,12 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       preset: settings.rules.preset,
       quiz: true,
     });
-    await navigator.clipboard.writeText(url);
-    onNotify('Copied spoiler-free Quiz link!');
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify('Copied spoiler-free Quiz link!');
+    } catch {
+      onNotify('Clipboard unavailable; copy the URL from the address bar.');
+    }
   };
 
   return (

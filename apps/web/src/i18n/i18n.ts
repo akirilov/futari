@@ -58,7 +58,7 @@ void i18n
     fallbackLng: 'en',
     defaultNS: 'common',
     ns: ['common', 'mahjong', 'yaku', 'terms'],
-    initImmediate: false,
+    initAsync: false,
     interpolation: {
       escapeValue: false,
     },
@@ -79,15 +79,20 @@ export async function initI18n(
   initialLanguage: string,
   initialTerminology: TerminologyPreset,
 ): Promise<void> {
-  // Load any user-imported external packs persisted in IndexedDB
-  const stored = await db.languagePacks.toArray();
-  for (const item of stored) {
-    try {
-      const pack = parseAndValidateLanguagePack(item.rawJson);
-      registerPackInMemory(pack, initialTerminology);
-    } catch {
-      // Ignore corrupted persisted pack
+  // Load any user-imported external packs persisted in IndexedDB (graceful fallback if IDB unavailable)
+  try {
+    const stored = await db.languagePacks.toArray();
+    for (const item of stored) {
+      try {
+        const pack = parseAndValidateLanguagePack(item.rawJson);
+        if (pack.manifest.id.toLowerCase() === 'en') continue;
+        registerPackInMemory(pack, initialTerminology);
+      } catch {
+        // Ignore corrupted persisted pack
+      }
     }
+  } catch {
+    // IndexedDB unavailable (e.g. restricted private mode); stick with bundled English
   }
 
   await applyLanguageAndTerminology(initialLanguage, initialTerminology);
@@ -134,7 +139,7 @@ export async function importExternalLanguagePack(
   terminology: TerminologyPreset,
 ): Promise<LanguagePack> {
   const pack = parseAndValidateLanguagePack(rawJson);
-  if (pack.manifest.id === 'en') {
+  if (pack.manifest.id.toLowerCase() === 'en') {
     throw new Error('Cannot overwrite built-in "en" pack; use a distinct manifest.id.');
   }
   await db.languagePacks.put({
@@ -155,6 +160,9 @@ export async function removeExternalLanguagePack(
   if (id === 'en') return;
   await db.languagePacks.delete(id);
   registry.delete(id);
+  for (const ns of ['common', 'mahjong', 'yaku', 'terms']) {
+    i18n.removeResourceBundle(id, ns);
+  }
   if (i18n.language === id) {
     await applyLanguageAndTerminology('en', terminology);
   }
@@ -180,10 +188,12 @@ export function getMissingKeysTemplateJson(languageId: string): string {
 
 export function getGlossaryEntry(termId: string, languageId: string): GlossaryEntry | undefined {
   const pack = registry.get(languageId);
-  return (
-    pack?.namespaces.glossary?.[termId] ??
-    registry.get('en')?.namespaces.glossary?.[termId]
-  );
+  const packGloss = pack?.namespaces.glossary;
+  if (packGloss && Object.hasOwn(packGloss, termId)) {
+    return packGloss[termId];
+  }
+  const enGloss = registry.get('en')?.namespaces.glossary;
+  return enGloss && Object.hasOwn(enGloss, termId) ? enGloss[termId] : undefined;
 }
 
 export function isKeyMissingInPack(ns: 'common' | 'mahjong' | 'yaku', key: string, languageId: string): boolean {

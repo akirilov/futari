@@ -307,6 +307,7 @@ export function kindToMpsz(kind: number, isRed = false): string {
 
 export function tileSvgFilename(tile: Tile): string {
   const k = tile.kind;
+  if (!Number.isInteger(k) || k < 0 || k > 33) return 'Back.svg';
   if (k < 9) return tile.is_red && k === 4 ? 'Man5-Dora.svg' : `Man${k + 1}.svg`;
   if (k < 18) return tile.is_red && k === 13 ? 'Pin5-Dora.svg' : `Pin${k - 8}.svg`;
   if (k < 27) return tile.is_red && k === 22 ? 'Sou5-Dora.svg' : `Sou${k - 17}.svg`;
@@ -373,12 +374,13 @@ export function parseQuizHash(hash: string): {
   quiz: boolean;
 } | null {
   const clean = hash.replace(/^#/, '');
-  if (!clean.includes('h=')) return null;
+  if (clean.length > 256 || !clean.includes('h=')) return null;
   const sp = new URLSearchParams(clean);
-  const handMpsz = sp.get('h');
-  if (!handMpsz) return null;
-  const doraMpsz = sp.get('d') || '1m';
-  const turn = Math.max(1, Math.min(18, Number(sp.get('t') || '6') || 6));
+  const handMpsz = (sp.get('h') || '').trim();
+  if (!handMpsz || handMpsz.length > 64) return null;
+  const doraMpsz = (sp.get('d') || '1m').trim().slice(0, 16);
+  const parsedTurn = Math.trunc(Number(sp.get('t') || '6'));
+  const turn = Number.isFinite(parsedTurn) ? Math.max(1, Math.min(18, parsedTurn)) : 6;
   const presetRaw = sp.get('p') as RulePreset | null;
   const preset: RulePreset =
     presetRaw && ['mahjong_soul', 'tenhou', 'classic_hmr'].includes(presetRaw)

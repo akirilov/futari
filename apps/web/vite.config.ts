@@ -14,7 +14,7 @@ export default defineConfig({
       ? [
           VitePWA({
             registerType: 'autoUpdate',
-            includeAssets: ['tiles/*.svg'],
+            includeAssets: ['tiles/**/*.svg'],
             manifest: {
               name: 'Futari — Solo Riichi Mahjong Trainer',
               short_name: 'Futari',
@@ -26,6 +26,13 @@ export default defineConfig({
             },
             workbox: {
               maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+              navigateFallbackDenylist: [/^\/api\//],
+              runtimeCaching: [
+                {
+                  urlPattern: /^\/api\//,
+                  handler: 'NetworkOnly',
+                },
+              ],
             },
           }),
         ]
@@ -42,6 +49,12 @@ export default defineConfig({
   server: {
     fs: {
       allow: [path.resolve(__dirname, '../..')],
+    },
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8080',
+        changeOrigin: false,
+      },
     },
   },
 });

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download, Globe, Plus, Trash2, Upload, User } from 'lucide-react';
+import { Download, Globe, Plus, ShieldCheck, Trash2, Upload, User } from 'lucide-react';
 import {
   RULES_PRESETS,
   type AssistBadgeStyle,
@@ -19,18 +19,21 @@ import {
   listInstalledPacks,
   removeExternalLanguagePack,
 } from '../i18n/i18n';
+import { MAX_LANGUAGE_PACK_BYTES } from '../i18n/schema';
 import { db, listProfiles, type AppSettings, type UserProfile } from '../storage/db';
 
 interface SettingsViewProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onNotify: (msg: string) => void;
+  onOpenAdminInbox: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   onUpdateSettings,
   onNotify,
+  onOpenAdminInbox,
 }) => {
   const { t } = useTranslation(['common', 'mahjong']);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
@@ -64,9 +67,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleAddProfile = async () => {
-    const trimmed = newProfileName.trim();
+    const trimmed = newProfileName.trim().slice(0, 64);
     if (!trimmed) return;
-    const id = `profile_${Date.now()}`;
+    const id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `profile_${crypto.randomUUID()}`
+        : `profile_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const prof: UserProfile = { id, name: trimmed, createdAt: Date.now() };
     await db.profiles.put(prof);
     setProfiles((p) => [...p, prof]);
@@ -97,6 +103,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handlePackFile = async (file: File) => {
+    if (file.size > MAX_LANGUAGE_PACK_BYTES) {
+      onNotify(
+        t('common:pack_import_error', { error: 'File exceeds 512 KB maximum language pack size.' }),
+      );
+      return;
+    }
     const raw = await file.text();
     await processPackJson(raw);
   };
@@ -441,6 +453,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex gap-2 pt-1">
             <input
               type="text"
+              maxLength={64}
               value={newProfileName}
               onChange={(e) => setNewProfileName(e.target.value)}
               placeholder={t('common:profile_new_placeholder')}
@@ -453,6 +466,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               <Plus className="h-3.5 w-3.5" />
               {t('common:profile_add')}
+            </button>
+          </div>
+
+          <div className="border-t border-white/10 pt-4">
+            <div className="mb-1.5 flex items-center gap-1.5 font-bold">
+              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <span>Site Owner Tools</span>
+            </div>
+            <p className="mb-2 opacity-70">
+              Review submitted bug reports and screenshots (requires FUTARI_ADMIN_TOKEN configured on the server).
+            </p>
+            <button
+              type="button"
+              onClick={onOpenAdminInbox}
+              className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Open Feedback Inbox (Admin)
             </button>
           </div>
         </section>

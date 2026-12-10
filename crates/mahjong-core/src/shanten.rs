@@ -253,12 +253,13 @@ impl ShantenTables {
     }
 
     /// Combinatorial minimal perfect hash for 9-rank suit slice with sum <= 14.
+    /// Clamps defensively if called with > 14 tiles so underflow/OOB is impossible.
     #[inline]
     fn suit_index(&self, suit: &[u8]) -> usize {
         let mut idx = 0usize;
         let mut rem = 14usize;
         for i in 0..9 {
-            let c = suit[i] as usize;
+            let c = (suit[i] as usize).min(4).min(rem);
             for v in 0..c {
                 idx += self.comb[8 - i][rem - v] as usize;
             }
@@ -440,7 +441,8 @@ pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> Uke
     let base_kok = kokushi_shanten(counts);
     let base_sh = base_std.min(base_chi).min(base_kok);
 
-    if base_sh < 0 {
+    let total_tiles: usize = counts.iter().map(|&c| c as usize).sum();
+    if base_sh < 0 || total_tiles >= 14 {
         return UkeireResult {
             shanten: base_sh,
             tiles: Vec::new(),

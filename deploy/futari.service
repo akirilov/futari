@@ -1,0 +1,31 @@
+[Unit]
+Description=Futari Solo Riichi Mahjong Trainer (Internal HTTP Server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=futari
+Group=futari
+WorkingDirectory=/opt/futari/apps/server
+EnvironmentFile=/etc/futari/futari.env
+ExecStart=/usr/bin/node /opt/futari/apps/server/src/server.mjs
+Restart=on-failure
+RestartSec=3
+
+# Hardened Linux systemd sandboxing
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+ReadWritePaths=/var/lib/futari
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

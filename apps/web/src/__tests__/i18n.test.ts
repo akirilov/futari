@@ -5,8 +5,9 @@ import {
   parseAndValidateLanguagePack,
 } from '../i18n/schema';
 import { encodeQuizUrl, parseQuizHash } from '../engine/types';
+import { escapeCsvCell } from '../storage/db';
 
-describe('Language Pack Schema & Translator Tools', () => {
+describe('Language Pack Schema, Security & Translator Tools', () => {
   const baseEn = {
     common: { app_name: 'Futari', btn_new_hand: 'Next Hand' },
     mahjong: { turn_counter: 'Turn {turn} / {max}' },
@@ -42,7 +43,25 @@ describe('Language Pack Schema & Translator Tools', () => {
     expect(template.namespaces.yaku).toEqual({ riichi: 'Riichi' });
   });
 
-  it('rejects packs with unbalanced ICU braces', () => {
+  it('rejects dotted manifest IDs (en.common overwrite bypass) and prototype keys', () => {
+    const dotted = JSON.stringify({
+      manifest: {
+        id: 'en.common',
+        bcp47: 'en',
+        nativeName: 'Evil',
+        englishName: 'Evil',
+        dir: 'ltr',
+        schemaVersion: 1,
+      },
+      namespaces: { common: { app_name: 'Hacked' } },
+    });
+    expect(() => parseAndValidateLanguagePack(dotted)).toThrow();
+
+    const protoKey = '{"manifest":{"id":"fr","bcp47":"fr","nativeName":"Français","englishName":"French","dir":"ltr","schemaVersion":1},"namespaces":{"common":{"constructor":"evil"}}}';
+    expect(() => parseAndValidateLanguagePack(protoKey)).toThrow();
+  });
+
+  it('rejects packs with unbalanced or deeply nested ICU braces', () => {
     const bad = JSON.stringify({
       manifest: {
         id: 'es',
@@ -56,11 +75,11 @@ describe('Language Pack Schema & Translator Tools', () => {
         mahjong: { turn_counter: 'Turno {turn / {max}' },
       },
     });
-    expect(() => parseAndValidateLanguagePack(bad)).toThrow(/Unbalanced ICU braces/);
+    expect(() => parseAndValidateLanguagePack(bad)).toThrow(/Unbalanced or overly nested ICU braces/);
   });
 
-  it('parses shareable quiz URL hash round-trip', () => {
-    const hash = '#h=234m406p235678s11z&d=5m&t=7&p=tenhou&quiz=1';
+  it('parses shareable quiz URL hash safely and truncates fractional turn values', () => {
+    const hash = '#h=234m406p235678s11z&d=5m&t=7.8&p=tenhou&quiz=1';
     const parsed = parseQuizHash(hash);
     expect(parsed).toEqual({
       handMpsz: '234m406p235678s11z',
@@ -70,5 +89,13 @@ describe('Language Pack Schema & Translator Tools', () => {
       quiz: true,
     });
     expect(typeof encodeQuizUrl).toBe('function');
+  });
+
+  it('neutralizes CSV formula injection and escapes quotes per RFC 4180', () => {
+    expect(escapeCsvCell('=CMD("calc")')).toBe('"\'=CMD(""calc"")"');
+    expect(escapeCsvCell('+1+1')).toBe('"\'+1+1"');
+    expect(escapeCsvCell('-2+3')).toBe('"\'-2+3"');
+    expect(escapeCsvCell('@SUM(A1)')).toBe('"\'@SUM(A1)"');
+    expect(escapeCsvCell('Normal "Player"')).toBe('"Normal ""Player"""');
   });
 });

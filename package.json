@@ -6,11 +6,14 @@
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
     "dev": "npm --prefix apps/web run dev",
+    "start": "npm --prefix apps/server run start",
     "build": "npm run build:wasm && npm --prefix apps/web run build",
     "test:rust": "cargo test --release",
     "test:web": "npm --prefix apps/web run test",
+    "test:server": "npm --prefix apps/server run test",
     "test:diff": "node scripts/diff-test-scoring.mjs",
     "validate:i18n": "node scripts/validate-i18n.mjs",
+    "review:feedback": "node scripts/review-feedback.mjs",
     "download:tiles": "node scripts/download-tiles.mjs"
   }
 }

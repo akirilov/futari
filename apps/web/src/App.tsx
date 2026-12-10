@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { BarChart3, Cpu, Edit3, Gamepad2, Keyboard, Settings } from 'lucide-react';
+import { BarChart3, Cpu, Edit3, Gamepad2, Keyboard, MessageSquarePlus, Settings } from 'lucide-react';
 import { getEngine } from './engine/adapter';
 import {
   parseQuizHash,
@@ -22,6 +22,8 @@ import { DetailedAnalysisView } from './features/DetailedAnalysisView';
 import { SimulationView } from './features/SimulationView';
 import { SettingsView } from './features/SettingsView';
 import { HandReviewView } from './features/HandReviewView';
+import { FeedbackModal } from './components/FeedbackModal';
+import { AdminFeedbackModal } from './components/AdminFeedbackModal';
 
 type ActiveRoute = 'play' | 'editor' | 'analysis' | 'simulation' | 'settings';
 
@@ -41,6 +43,8 @@ export const App: React.FC = () => {
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showFeedback, setShowFeedback] = useState(false);
+  const [showAdminInbox, setShowAdminInbox] = useState(false);
   const [statsRefreshToken, setStatsRefreshToken] = useState(0);
   const [lastSavedRecord, setLastSavedRecord] = useState<HandRecord | null>(null);
   const [reviewState, setReviewState] = useState<{
@@ -93,27 +97,44 @@ export const App: React.FC = () => {
 
         const hashQuiz = parseQuizHash(window.location.hash);
         if (hashQuiz) {
-          const [handTiles, doraTiles] = await Promise.all([
-            engine.parseMpsz(hashQuiz.handMpsz),
-            engine.parseMpsz(hashQuiz.doraMpsz),
-          ]);
-          const nextRules =
-            hashQuiz.preset !== 'custom'
-              ? { ...RULES_PRESETS[hashQuiz.preset], mode: 'normal' as const }
-              : loaded.rules;
-          const merged = { ...loaded, rules: nextRules };
-          if (mounted) {
-            setSettings(merged);
-            setExternalScenario({
-              scenario: {
-                hand: handTiles,
-                dora_indicators: doraTiles,
-                discards: [],
-                turn: hashQuiz.turn,
-              },
-              quizMode: hashQuiz.quiz,
-              nonce: Date.now(),
-            });
+          try {
+            const [handTiles, doraTiles] = await Promise.all([
+              engine.parseMpsz(hashQuiz.handMpsz),
+              engine.parseMpsz(hashQuiz.doraMpsz),
+            ]);
+            if (handTiles.length !== 13 && handTiles.length !== 14) {
+              throw new Error('Shared link hand must contain 13 or 14 tiles.');
+            }
+            const counts = new Array<number>(34).fill(0);
+            for (const tile of [...handTiles, ...doraTiles]) {
+              counts[tile.kind] += 1;
+              if (counts[tile.kind] > 4) {
+                throw new Error('Shared link contains more than 4 copies of a tile.');
+              }
+            }
+            const nextRules =
+              hashQuiz.preset !== 'custom'
+                ? { ...RULES_PRESETS[hashQuiz.preset], mode: 'normal' as const }
+                : loaded.rules;
+            const merged = { ...loaded, rules: nextRules };
+            if (mounted) {
+              setSettings(merged);
+              setExternalScenario({
+                scenario: {
+                  hand: handTiles,
+                  dora_indicators: doraTiles.slice(0, 1),
+                  discards: [],
+                  turn: hashQuiz.turn,
+                },
+                quizMode: hashQuiz.quiz,
+                nonce: Date.now(),
+              });
+            }
+          } catch {
+            if (mounted) {
+              setSettings(loaded);
+              notify('Ignored invalid quiz link in URL.');
+            }
           }
         } else if (mounted) {
           setSettings(loaded);
@@ -217,9 +238,18 @@ export const App: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => setShowFeedback(true)}
+              className="ms-1 inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5 text-emerald-300" />
+              <span>Feedback</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowShortcuts(true)}
               title="Keyboard Shortcuts (?)"
-              className="ms-1 inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20"
+              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20"
             >
               <Keyboard className="h-3.5 w-3.5" />
               <span>?</span>
@@ -302,6 +332,7 @@ export const App: React.FC = () => {
                 settings={settings}
                 onUpdateSettings={updateSettings}
                 onNotify={notify}
+                onOpenAdminInbox={() => setShowAdminInbox(true)}
               />
             )}
           </>
@@ -314,6 +345,21 @@ export const App: React.FC = () => {
           {toast}
         </div>
       )}
+
+      {/* Feedback / Bug Report Modal */}
+      <FeedbackModal
+        open={showFeedback}
+        onClose={() => setShowFeedback(false)}
+        route={reviewState ? 'review' : route}
+        settings={settings}
+        onNotify={notify}
+      />
+
+      {/* Owner Admin Feedback Inbox Modal */}
+      <AdminFeedbackModal
+        open={showAdminInbox}
+        onClose={() => setShowAdminInbox(false)}
+      />
 
       {/* Keyboard Shortcuts Modal (?) */}
       {showShortcuts && (

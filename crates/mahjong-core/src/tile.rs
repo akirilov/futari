@@ -422,6 +422,9 @@ impl HandCounts {
 
 /// Parses MPSZ notation into an ordered list of `Tile`s (preserving order for rivers/hands).
 pub fn parse_mpsz_tiles(input: &str) -> Result<Vec<Tile>, String> {
+    if input.len() > 1024 {
+        return Err("MPSZ input exceeds 1024 bytes".to_string());
+    }
     let mut tiles = Vec::new();
     let mut digits: Vec<u8> = Vec::new();
 
@@ -492,6 +495,9 @@ pub struct CustomScenario {
 /// - Multi-line MPSZ (line 1: hand, optional line 2: dora indicator, optional line 3: discards)
 /// - Classic numeric HMR integer tokens (0..33 tile IDs separated by whitespace/commas)
 pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
+    if text.len() > 32_768 {
+        return Err("Scenario input exceeds 32 KB limit".to_string());
+    }
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
@@ -518,10 +524,10 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
                     "dora" | "doraindicator" | "dora_indicator" => dora = parse_mpsz_tiles(val)?,
                     "discards" | "river" | "kawa" => discards = parse_mpsz_tiles(val)?,
                     "turn" | "junme" => {
-                        turn = Some(
-                            val.parse::<u8>()
-                                .map_err(|_| format!("Invalid turn value '{}'", val))?,
-                        );
+                        let parsed = val
+                            .parse::<u8>()
+                            .map_err(|_| format!("Invalid turn value '{}'", val))?;
+                        turn = Some(parsed.clamp(1, 18));
                     }
                     _ => {}
                 }
@@ -530,10 +536,11 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
         if hand.is_empty() {
             return Err("Scenario missing hand tiles".to_string());
         }
-        let resolved_turn = turn.unwrap_or((discards.len() + 1).clamp(1, 18) as u8);
+        discards.truncate(17);
+        let resolved_turn = turn.unwrap_or((discards.len() + 1).clamp(1, 18) as u8).clamp(1, 18);
         return Ok(CustomScenario {
-            hand,
-            dora_indicators: dora,
+            hand: hand.into_iter().take(14).collect(),
+            dora_indicators: dora.into_iter().take(5).collect(),
             discards,
             turn: resolved_turn,
         });
@@ -544,14 +551,14 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
         .chars()
         .any(|c| matches!(c.to_ascii_lowercase(), 'm' | 'p' | 's' | 'z'))
     {
-        let hand = parse_mpsz_tiles(lines[0])?;
-        let dora = if lines.len() >= 2 {
-            parse_mpsz_tiles(lines[1])?
+        let hand: Vec<Tile> = parse_mpsz_tiles(lines[0])?.into_iter().take(14).collect();
+        let dora: Vec<Tile> = if lines.len() >= 2 {
+            parse_mpsz_tiles(lines[1])?.into_iter().take(5).collect()
         } else {
             Vec::new()
         };
-        let discards = if lines.len() >= 3 {
-            parse_mpsz_tiles(lines[2])?
+        let discards: Vec<Tile> = if lines.len() >= 3 {
+            parse_mpsz_tiles(lines[2])?.into_iter().take(17).collect()
         } else {
             Vec::new()
         };
