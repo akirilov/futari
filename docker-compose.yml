@@ -3,16 +3,16 @@ services:
     build: .
     container_name: futari
     restart: unless-stopped
-    # Bind strictly to localhost so only nginx on the host can reach internal HTTP
+    # Expose internal HTTP on all host interfaces (restrict access to nginx via firewall / Tailscale)
     ports:
-      - "127.0.0.1:8080:8080"
+      - "8080:8080"
     environment:
       HOST: "0.0.0.0"
       PORT: "8080"
       FUTARI_DATA_DIR: "/data"
       FUTARI_TRUST_PROXY: "true"
-      # Allow Docker host gateway IPs when nginx proxies from the host
-      FUTARI_TRUSTED_PROXIES: "127.0.0.1,::1,::ffff:127.0.0.1,172.17.0.1,172.18.0.1"
+      # Allow Docker host gateway IPs (override in .env to include a remote nginx/Tailscale IP if needed)
+      FUTARI_TRUSTED_PROXIES: "${FUTARI_TRUSTED_PROXIES:-127.0.0.1,::1,::ffff:127.0.0.1,172.17.0.1,172.18.0.1}"
       FUTARI_MAX_STORAGE_MB: "250"
       # Set a strong random token (>= 32 chars) in .env to enable the Admin Feedback Inbox:
       #   openssl rand -hex 32

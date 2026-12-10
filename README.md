@@ -62,9 +62,9 @@ npm run build           # Full production WASM + Vite PWA build
 ## Production Deployment (Internal HTTP Behind Nginx)
 
 See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for complete production instructions covering:
-- **Docker Compose** (`Dockerfile` + `docker-compose.yml`, multi-stage build, non-root runtime, read-only rootfs)
+- **Docker Compose** (`Dockerfile` + `docker-compose.yml` + `.env.example`, multi-stage build, non-root runtime, read-only rootfs, port `8080` exposed for local or remote/Tailscale nginx)
 - **Bare-Metal Linux + systemd** (`deploy/futari.service`, hardened unit)
-- **Nginx Reverse Proxy** (`deploy/nginx-futari.conf`, internal HTTP proxy to `127.0.0.1:8080`, 18 MB upload cap, `X-Real-IP` forwarding)
+- **Nginx Reverse Proxy** (`deploy/nginx-futari.conf`, internal HTTP proxy to port `8080`, 18 MB upload cap, `X-Real-IP` forwarding)
 - **Reviewing Feedback & Screenshots** (in-browser Admin Feedback Inbox or `npm run review:feedback`)
 
 ---

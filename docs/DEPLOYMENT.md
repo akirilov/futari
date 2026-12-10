@@ -13,7 +13,7 @@ It is designed to run **plain HTTP on localhost / an internal network** behind y
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `HOST` | `127.0.0.1` | Bind address (keep `127.0.0.1` on bare metal, or `0.0.0.0` inside Docker with `127.0.0.1:8080:8080` host publish). |
+| `HOST` | `127.0.0.1` | Bind address (keep `127.0.0.1` on bare metal, or `0.0.0.0` inside Docker with `8080:8080` host publish). |
 | `PORT` | `8080` | Internal HTTP port proxied by nginx. |
 | `FUTARI_DIST_DIR` | `apps/web/dist` | Path to the built Vite frontend bundle. |
 | `FUTARI_DATA_DIR` | `apps/server/data` | Writable directory where `feedback/reports/` and `feedback/uploads/` are stored. |
@@ -26,12 +26,16 @@ It is designed to run **plain HTTP on localhost / an internal network** behind y
 
 ## Option A — Docker Compose Behind Nginx (Recommended)
 
-1. Generate a strong admin token in `.env` next to `docker-compose.yml`:
+1. Create `.env` next to `docker-compose.yml` (see [`.env.example`](../.env.example)) with a strong admin token, and optionally `FUTARI_TRUSTED_PROXIES` if nginx connects from another host (e.g. over Tailscale):
    ```bash
-   echo "FUTARI_ADMIN_TOKEN=$(openssl rand -hex 32)" > .env
+   cat <<EOF > .env
+   FUTARI_ADMIN_TOKEN=$(openssl rand -hex 32)
+   # Optional: include your remote nginx / Tailscale IP (overrides the default list, so keep 172.17.0.1,172.18.0.1)
+   # FUTARI_TRUSTED_PROXIES=127.0.0.1,::1,::ffff:127.0.0.1,172.17.0.1,172.18.0.1,100.x.y.z
+   EOF
    chmod 600 .env
    ```
-2. Build and start the hardened non-root container (published only to `127.0.0.1:8080`):
+2. Build and start the hardened non-root container (published on host port `8080`; restrict access to nginx via firewall/Tailscale, or change to `127.0.0.1:8080:8080` if nginx is local):
    ```bash
    docker compose up -d --build
    ```
@@ -40,12 +44,12 @@ It is designed to run **plain HTTP on localhost / an internal network** behind y
    curl -s http://127.0.0.1:8080/api/health
    # {"status":"ok"}
    ```
-4. Point your existing HTTPS nginx server block at `http://127.0.0.1:8080` using [`deploy/nginx-futari.conf`](../deploy/nginx-futari.conf) as a template, then reload nginx:
+4. Point your existing HTTPS nginx server block at `<futari-host>:8080` (e.g. `127.0.0.1:8080` locally or your host's Tailscale IP) using [`deploy/nginx-futari.conf`](../deploy/nginx-futari.conf) as a template, then reload nginx:
    ```bash
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
-> **Docker proxy IP note:** Check the source IP seen by the container (usually `172.17.0.1` or your compose bridge gateway) and ensure it is included in `FUTARI_TRUSTED_PROXIES` in `docker-compose.yml` so per-IP rate limiting reads nginx's `X-Real-IP`.
+> **Docker proxy IP note:** Check the source IP seen by the container (e.g., `172.17.0.1` / your compose bridge gateway, or your remote nginx/Tailscale IP) and set `FUTARI_TRUSTED_PROXIES` in `.env` if needed so per-IP rate limiting and `X-Forwarded-Host` checks trust nginx's forwarded headers. Setting `FUTARI_TRUSTED_PROXIES` in `.env` replaces the default list, so keep the local/bridge gateway IPs alongside any remote proxy IP.
 
 ---
 
