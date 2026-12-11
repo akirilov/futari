@@ -5,6 +5,7 @@ import { getGlossaryEntry } from './i18n';
 
 interface TermProps {
   id: string;
+  label?: string;
   showTooltip?: boolean;
   className?: string;
 }
@@ -19,7 +20,12 @@ const VIEWPORT_MARGIN = 8;
  * Uses a fixed portal into `document.body` so tooltips are never clipped by
  * `overflow-x-auto` tables or occluded behind sibling stacking contexts (e.g. toolbars/headers).
  */
-export const Term: React.FC<TermProps> = ({ id, showTooltip = true, className = '' }) => {
+export const Term: React.FC<TermProps> = ({
+  id,
+  label: labelOverride,
+  showTooltip = true,
+  className = '',
+}) => {
   const { t, i18n } = useTranslation('terms');
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLSpanElement | null>(null);
@@ -28,7 +34,7 @@ export const Term: React.FC<TermProps> = ({ id, showTooltip = true, className = 
     null,
   );
 
-  const label = t(id, { defaultValue: id });
+  const label = labelOverride ?? t(id, { defaultValue: id });
   const entry = showTooltip ? getGlossaryEntry(id, i18n.language) : undefined;
 
   useLayoutEffect(() => {

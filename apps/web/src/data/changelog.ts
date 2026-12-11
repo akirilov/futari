@@ -7,7 +7,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.5.1';
+export const APP_VERSION = '0.5.2';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -17,6 +17,15 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.5.2',
+    date: '2026-12-11',
+    major: [],
+    minor: [],
+    bugfixes: [
+      'Corrected the Dora / Uradora indicator labels in Play View, Hand Review, and "What are the odds...?" to accurately say "Dora Indicator" and "Uradora Indicator" (matching the Hand Editor and the actual indicator tiles displayed).',
+    ],
+  },
   {
     version: '0.5.1',
     date: '2026-12-11',

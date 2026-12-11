@@ -248,7 +248,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
               ))}
             </div>
             <div className="flex items-center gap-1.5 text-[11px] opacity-80">
-              <span>{t('yaku:dora')}:</span>
+              <span>{t('mahjong:dora_indicator')}:</span>
               <TileView
                 tile={doraIndicator}
                 size="xs"

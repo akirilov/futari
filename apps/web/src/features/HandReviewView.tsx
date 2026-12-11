@@ -852,10 +852,17 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
               </div>
 
               <div
-                className="flex items-center gap-2.5 rounded-xl bg-black/30 px-3 py-1.5"
+                className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl bg-black/30 px-3 py-1.5"
                 dir="ltr"
               >
-                <span className="text-[11px] opacity-75">Dora:</span>
+                <span className="text-[11px] opacity-75">
+                  <Term
+                    id="dora"
+                    label={t('mahjong:dora_indicator')}
+                    showTooltip={settings.glossaryTooltips}
+                  />
+                  :
+                </span>
                 <TileView
                   tile={doraTile}
                   size="xs"
@@ -866,7 +873,14 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                 />
                 {uradoraTile && (
                   <>
-                    <span className="text-[11px] opacity-75">Ura:</span>
+                    <span className="text-[11px] opacity-75">
+                      <Term
+                        id="uradora"
+                        label={t('mahjong:uradora_indicator')}
+                        showTooltip={settings.glossaryTooltips}
+                      />
+                      :
+                    </span>
                     <TileView
                       tile={uradoraTile}
                       size="xs"

@@ -1730,10 +1730,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </div>
 
             {/* Dora + Uradora Indicators */}
-            <div className="flex items-center gap-3 rounded-xl bg-black/30 px-3 py-1.5" dir="ltr">
+            <div
+              className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl bg-black/30 px-3 py-1.5"
+              dir="ltr"
+            >
               <div className="flex items-center gap-1.5">
                 <span className="text-[11px] font-medium opacity-75">
-                  <Term id="dora" showTooltip={settings.glossaryTooltips} />:
+                  <Term
+                    id="dora"
+                    label={t('mahjong:dora_indicator')}
+                    showTooltip={settings.glossaryTooltips}
+                  />
+                  :
                 </span>
                 {dealt && (
                   <TileView
@@ -1748,7 +1756,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-[11px] font-medium opacity-75">
-                  <Term id="uradora" showTooltip={settings.glossaryTooltips} />:
+                  <Term
+                    id="uradora"
+                    label={t('mahjong:uradora_indicator')}
+                    showTooltip={settings.glossaryTooltips}
+                  />
+                  :
                 </span>
                 {dealt && (
                   <TileView
