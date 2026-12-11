@@ -99,7 +99,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
     setErrorMsg(null);
 
     const timer = window.setTimeout(() => {
-      const evOptions = buildEvOptions(settings, 3, 300_000);
+      const evOptions = buildEvOptions(settings, 3);
       void engine
         .estimateYakuOdds({
           hand14,

@@ -7,7 +7,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.6.1';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -17,6 +17,24 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.1',
+    date: '2026-12-11',
+    title: 'Background Auto-Analyze, DP Cache Cap & Hand Review Reliability',
+    major: [],
+    minor: [
+      'Cleaned up the Play toolbar into three orthogonal controls: Players (4P | 3P), Deck Mode (Normal | Chinitsu | Honitsu | Kokushi), and Analysis Engine (Realistic | Classic)—automatically enforcing Classic analysis on reduced-deck drills while preserving your Realistic preference when returning to Normal mode.',
+      'Decoupled background EV precomputation from live visual hints: "Auto-Analyze (A)" controls whether the EV engine runs automatically, while "Hide Hints / Show Hints (H)" toggles tile grade badges, Okuri-kan EV spoilers, and the "What to Discard?" EV table/summary together—letting you challenge yourself with hints off while getting instant post-hand feedback and zero-delay peeks.',
+      "Added a local Classic ↔ Realistic (4P/3P) engine switcher inside Turn-by-Turn Hand Review so you can compare any recorded hand under either engine without altering your Play mode, and persisted each saved hand's original EV model (Classic vs. Realistic).",
+      'Added a collapsible "Advanced Engine / Performance" section in Settings & Packs with a persisted DP State Cap selector (100k Mobile, 300k Default, 500k Deep, and 1M Desktop Ultra) and raised the WASM solver cap to 1,000,000 states.',
+    ],
+    bugfixes: [
+      'Fixed Hand Review for 3P Sanma Kita (北) and Closed Kan (Ankan) turns: Review now renders Kita and Ankan rows directly in the EV Breakdown table, tracks per-turn Kita counts and visible Kita tiles, highlights Kita/Ankan when optimal (preventing a discard from being marked best while showing -EV loss), and preserves 3P Sanma & Kita counts in shared Review URLs.',
+      'Fixed Hand Review defaulting to Realistic mode when reviewing Classic, Chinitsu, Honitsu, or Kokushi hands played while Realistic mode was active.',
+      'Fixed a race condition when starting a second hand under Random/Tonpuu/Hanchan wind progression where the previous finished hand could be re-saved under the new deal and overwrite "Review Hand" / "Last Run" with the prior hand.',
+      'Hardened all hand-loading, Replay, and "Play From This Turn" paths: synced 4P/3P mode, winds, red-5 dora indicators, and locked Ankans when loading recorded hands, forced clean Hand Review remounts per record, cleared "Last Run" when profile history is cleared, and guarded in-flight discard/Kita/Ankan awaits against rapid Next Hand switches.',
+    ],
+  },
   {
     version: '0.6.0',
     date: '2026-12-11',

@@ -64,6 +64,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [packs, setPacks] = useState(() => listInstalledPacks());
   const [dragActive, setDragActive] = useState(false);
   const [realisticExpanded, setRealisticExpanded] = useState(false);
+  const [engineExpanded, setEngineExpanded] = useState(false);
 
   useEffect(() => {
     void listProfiles().then(setProfiles);
@@ -648,6 +649,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </select>
                 </label>
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* Collapsible Advanced Engine / Performance Settings */}
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] text-xs overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={engineExpanded}
+            onClick={() => setEngineExpanded((v) => !v)}
+            className="flex w-full items-center justify-between gap-3 p-3.5 text-left transition hover:bg-white/5 cursor-pointer"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold">{t('mahjong:engine_perf_card_title')}</span>
+              </div>
+              <p className="text-[11px] opacity-75 tabular-nums">
+                {(() => {
+                  const presetLabel =
+                    settings.maxCacheStates <= 100_000
+                      ? t('mahjong:engine_cache_cap_100k')
+                      : settings.maxCacheStates <= 300_000
+                        ? t('mahjong:engine_cache_cap_300k')
+                        : settings.maxCacheStates <= 500_000
+                          ? t('mahjong:engine_cache_cap_500k')
+                          : t('mahjong:engine_cache_cap_1m');
+                  return `${t('mahjong:engine_cache_cap_label')}: ${presetLabel} · ${t('mahjong:realistic_advanced_toggle_hint')}`;
+                })()}
+              </p>
+            </div>
+            {engineExpanded ? (
+              <ChevronUp className="h-4 w-4 shrink-0 opacity-75" />
+            ) : (
+              <ChevronDown className="h-4 w-4 shrink-0 opacity-75" />
+            )}
+          </button>
+
+          {engineExpanded && (
+            <div className="space-y-3 border-t border-[var(--border-subtle)] p-3.5">
+              <p className="max-w-2xl text-[11px] opacity-80">{t('mahjong:engine_perf_desc')}</p>
+              <label className="block max-w-md">
+                <span className="mb-1 block opacity-75">{t('mahjong:engine_cache_cap_label')}</span>
+                <select
+                  value={settings.maxCacheStates}
+                  onChange={(e) => onUpdateSettings({ maxCacheStates: Number(e.target.value) })}
+                  className="futari-select w-full tabular-nums"
+                >
+                  <option value={100_000}>{t('mahjong:engine_cache_cap_100k')}</option>
+                  <option value={300_000}>{t('mahjong:engine_cache_cap_300k')}</option>
+                  <option value={500_000}>{t('mahjong:engine_cache_cap_500k')}</option>
+                  <option value={1_000_000}>{t('mahjong:engine_cache_cap_1m')}</option>
+                </select>
+              </label>
             </div>
           )}
         </div>

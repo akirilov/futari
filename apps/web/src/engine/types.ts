@@ -303,7 +303,7 @@ export interface ScoreResult {
   kita_dora?: number;
 }
 
-export type TurnActionKind = 'discard' | 'riichi' | 'dama' | 'ankan';
+export type TurnActionKind = 'discard' | 'riichi' | 'dama' | 'ankan' | 'kita';
 
 export interface TurnLogEntry {
   turn: number;
@@ -312,6 +312,8 @@ export interface TurnLogEntry {
   discards_before: { tile: Tile; isRiichi: boolean; turn: number }[];
   chosen_discard: Tile;
   declared_riichi: boolean;
+  called_kita?: boolean;
+  kita_count_before?: number;
   called_ankan?: boolean;
   ankans_before?: Tile[][];
   dora_indicators_before?: Tile[];
@@ -343,6 +345,7 @@ export interface HandRecord {
   timestamp_ms: number;
   profile_id: string;
   mode: PracticeMode;
+  ev_model?: EvModel;
   sanma?: boolean;
   kita_count?: number;
   preset_name: string;
@@ -443,6 +446,11 @@ export interface CustomScenario {
   discards: Tile[];
   turn: number;
   kita_count?: number;
+  ankans?: Tile[][];
+  mode?: PracticeMode;
+  sanma?: boolean;
+  round_wind?: Wind;
+  seat_wind?: Wind;
 }
 
 export const GRADE_SYMBOLS: Record<AssistGrade, string> = {

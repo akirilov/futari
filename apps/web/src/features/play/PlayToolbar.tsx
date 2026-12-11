@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { getWindSequence, type HandRecord } from '../../engine/types';
-import type { AppSettings } from '../../storage/db';
+import { effectiveEvModel, type AppSettings } from '../../storage/db';
 
 export type ModeHelpId = 'normal' | 'realistic_4p' | 'chinitsu' | 'honitsu' | 'kokushi';
 
@@ -59,6 +59,9 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
   const isSanma = Boolean(settings.rules.sanma);
+  const isNormalMode = settings.rules.mode === 'normal';
+  const activeEvModel = effectiveEvModel(settings);
+  const isRealisticActive = activeEvModel === 'realistic_4p';
 
   const handleSetSanma = (nextSanma: boolean) => {
     if (nextSanma === isSanma) return;
@@ -81,31 +84,17 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
   };
 
   const modeItems: {
-    id: ModeHelpId;
+    id: Exclude<ModeHelpId, 'realistic_4p'>;
     label: string;
     active: boolean;
-    accent: 'emerald' | 'sky';
     onSelect: () => void;
   }[] = [
     {
-      id: 'realistic_4p',
-      label: isSanma ? t('mahjong:mode_realistic_3p') : t('mahjong:mode_realistic_4p'),
-      active: settings.rules.mode === 'normal' && settings.evModel === 'realistic_4p',
-      accent: 'sky',
-      onSelect: () =>
-        onUpdateSettings({
-          evModel: 'realistic_4p',
-          rules: { ...settings.rules, mode: 'normal' },
-        }),
-    },
-    {
       id: 'normal',
       label: isSanma ? t('mahjong:mode_normal_3p') : t('mahjong:mode_normal'),
-      active: settings.rules.mode === 'normal' && settings.evModel === 'solo',
-      accent: 'emerald',
+      active: settings.rules.mode === 'normal',
       onSelect: () =>
         onUpdateSettings({
-          evModel: 'solo',
           rules: { ...settings.rules, mode: 'normal' },
         }),
     },
@@ -113,10 +102,8 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
       id: 'chinitsu',
       label: t('mahjong:mode_chinitsu'),
       active: settings.rules.mode === 'chinitsu',
-      accent: 'emerald',
       onSelect: () =>
         onUpdateSettings({
-          evModel: 'solo',
           rules: { ...settings.rules, mode: 'chinitsu' },
         }),
     },
@@ -124,10 +111,8 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
       id: 'honitsu',
       label: t('mahjong:mode_honitsu'),
       active: settings.rules.mode === 'honitsu',
-      accent: 'emerald',
       onSelect: () =>
         onUpdateSettings({
-          evModel: 'solo',
           rules: { ...settings.rules, mode: 'honitsu' },
         }),
     },
@@ -135,10 +120,8 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
       id: 'kokushi',
       label: t('mahjong:mode_kokushi'),
       active: settings.rules.mode === 'kokushi',
-      accent: 'emerald',
       onSelect: () =>
         onUpdateSettings({
-          evModel: 'solo',
           rules: { ...settings.rules, mode: 'kokushi' },
         }),
     },
@@ -190,9 +173,7 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
               onClick={item.onSelect}
               className={`inline-flex h-full items-center rounded-l-lg px-2.5 text-xs font-semibold leading-none transition cursor-pointer ${
                 item.active
-                  ? item.accent === 'sky'
-                    ? 'bg-sky-400 text-slate-950 shadow'
-                    : 'bg-emerald-500 text-slate-950 shadow'
+                  ? 'bg-emerald-500 text-slate-950 shadow'
                   : 'bg-white/5 hover:bg-white/15'
               }`}
             >
@@ -218,9 +199,7 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
               }}
               className={`inline-flex h-full items-center justify-center rounded-r-lg border-l border-black/15 px-1.5 text-xs font-bold leading-none transition cursor-pointer ${
                 item.active
-                  ? item.accent === 'sky'
-                    ? 'bg-sky-500/90 text-slate-950 hover:bg-sky-300'
-                    : 'bg-emerald-600/90 text-slate-950 hover:bg-emerald-400'
+                  ? 'bg-emerald-600/90 text-slate-950 hover:bg-emerald-400'
                   : 'bg-white/10 hover:bg-white/20'
               }`}
             >
@@ -228,6 +207,79 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
             </button>
           </div>
         ))}
+
+        <span className="mx-0.5 h-5 w-px bg-white/15" aria-hidden="true" />
+
+        {/* Realistic | Classic Analysis Engine Segmented Toggle */}
+        <div className="inline-flex h-7 items-stretch" data-mode-help>
+          <div
+            role="group"
+            aria-label={t('mahjong:analysis_toggle_label')}
+            className="inline-flex h-full items-stretch overflow-hidden rounded-l-lg border border-white/15 bg-black/25 p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={isRealisticActive}
+              disabled={!isNormalMode}
+              onClick={() => onUpdateSettings({ evModel: 'realistic_4p' })}
+              title={
+                isNormalMode
+                  ? isSanma
+                    ? t('mahjong:mode_help_realistic_3p_title')
+                    : t('mahjong:mode_help_realistic_4p_title')
+                  : t('mahjong:analysis_realistic_normal_only')
+              }
+              className={`inline-flex items-center rounded-md px-2 text-xs font-bold leading-none transition ${
+                isRealisticActive
+                  ? 'bg-sky-400 text-slate-950 shadow-sm cursor-pointer'
+                  : isNormalMode
+                    ? 'text-slate-200/80 hover:bg-white/10 cursor-pointer'
+                    : 'text-slate-400/45 cursor-not-allowed'
+              }`}
+            >
+              {t('mahjong:analysis_realistic_short')}
+            </button>
+            <button
+              type="button"
+              aria-pressed={!isRealisticActive}
+              onClick={() => onUpdateSettings({ evModel: 'solo' })}
+              title={t('mahjong:mode_help_normal_title')}
+              className={`inline-flex items-center rounded-md px-2 text-xs font-bold leading-none transition cursor-pointer ${
+                !isRealisticActive
+                  ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                  : 'text-slate-200/80 hover:bg-white/10'
+              }`}
+            >
+              {t('mahjong:analysis_classic_short')}
+            </button>
+          </div>
+          <button
+            type="button"
+            aria-label={t('mahjong:analysis_toggle_label')}
+            aria-expanded={openModeHelp === 'realistic_4p'}
+            onPointerEnter={(e) => {
+              if (e.pointerType !== 'touch') {
+                onOpenModeHelp('realistic_4p');
+              }
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType !== 'touch') {
+                onScheduleCloseModeHelp();
+              }
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleModeHelp('realistic_4p');
+            }}
+            className={`inline-flex h-full items-center justify-center rounded-r-lg border border-l-0 border-white/15 px-1.5 text-xs font-bold leading-none transition cursor-pointer ${
+              isRealisticActive
+                ? 'bg-sky-500/85 text-slate-950 hover:bg-sky-400'
+                : 'bg-white/10 hover:bg-white/20'
+            }`}
+          >
+            <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+          </button>
+        </div>
       </div>
 
       {openModeHelp && (
@@ -269,7 +321,7 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
               : t(`mahjong:mode_help_${openModeHelp}_body`)}
           </p>
           {openModeHelp === 'realistic_4p' &&
-            settings.evModel === 'realistic_4p' &&
+            isRealisticActive &&
             settings.realisticBannerDismissed && (
               <button
                 type="button"

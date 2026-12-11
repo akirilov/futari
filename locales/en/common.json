@@ -151,9 +151,9 @@
   "shortcut_honor": "Auto-discard isolated non-dora honor",
   "shortcut_next": "Start next hand",
   "shortcut_undo": "Undo last discard",
-  "shortcut_modes": "Switch Classic / Chinitsu / Honitsu / Kokushi modes",
+  "shortcut_modes": "Switch Normal / Chinitsu / Honitsu / Kokushi modes",
   "shortcut_analysis": "Open Detailed Analysis (Player / COM)",
-  "shortcut_assist": "Toggle Assist Mode",
-  "shortcut_ev_panel": "Toggle EV analysis panel",
+  "shortcut_assist": "Toggle background Auto-Analyze",
+  "shortcut_ev_panel": "Toggle hints & EV analysis panel",
   "shortcut_help": "Toggle shortcuts overlay"
 }

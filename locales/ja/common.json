@@ -151,9 +151,9 @@
   "shortcut_honor": "孤立した非ドラ字牌を自動切り",
   "shortcut_next": "次の局を開始",
   "shortcut_undo": "直前の打牌を取り消す",
-  "shortcut_modes": "クラシック / 清一色 / 混一色 / 国士モード切替",
+  "shortcut_modes": "通常 / 清一色 / 混一色 / 国士モード切替",
   "shortcut_analysis": "詳細解析を開く（プレイヤー / COM）",
-  "shortcut_assist": "アシストモード切替",
-  "shortcut_ev_panel": "期待値パネルの表示切替",
+  "shortcut_assist": "バックグラウンド自動解析の切替",
+  "shortcut_ev_panel": "ヒント・期待値パネルの表示切替",
   "shortcut_help": "ショートカット一覧を表示"
 }

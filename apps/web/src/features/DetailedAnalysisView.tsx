@@ -28,6 +28,7 @@ interface DetailedAnalysisViewProps {
   refreshToken: number;
   onReplayHand: (scenario: CustomScenario) => void;
   onReviewRecord: (record: HandRecord) => void;
+  onHistoryCleared?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -81,6 +82,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
   refreshToken,
   onReplayHand,
   onReviewRecord,
+  onHistoryCleared,
   onNotify,
 }) => {
   const { t } = useTranslation(['mahjong', 'common', 'yaku']);
@@ -214,9 +216,13 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
       const tiles = await engine.parseMpsz(rec.initial_mpsz);
       onReplayHand({
         hand: tiles,
-        dora_indicators: [{ kind: rec.dora_indicator, is_red: false }],
+        dora_indicators: [rec.dora_indicator_tile ?? { kind: rec.dora_indicator, is_red: false }],
         discards: [],
         turn: 1,
+        mode: rec.mode,
+        sanma: Boolean(rec.sanma),
+        round_wind: rec.round_wind,
+        seat_wind: rec.seat_wind,
       });
     } catch {
       onNotify('Unable to parse hand replay notation.');
@@ -227,6 +233,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
     if (!window.confirm('Clear all recorded hands for the active profile?')) return;
     await clearProfileHands(settings.activeProfileId);
     setPlayerHands([]);
+    onHistoryCleared?.();
     onNotify('Cleared profile hand history.');
   };
 

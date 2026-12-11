@@ -11,7 +11,7 @@ use mahjong_core::{
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
-const MAX_CACHE_STATES_CAP: usize = 500_000;
+const MAX_CACHE_STATES_CAP: usize = 1_000_000;
 const MAX_SIM_CHUNK_COUNT: u32 = 1_000;
 const MAX_BATCH_SIM_HANDS: usize = 50_000;
 

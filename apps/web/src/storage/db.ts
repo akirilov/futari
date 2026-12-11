@@ -60,9 +60,11 @@ export interface AppSettings {
   glossaryTooltips: boolean;
   translatorMode: boolean;
   assistEnabled: boolean;
+  showHints: boolean;
   assistShantenThreshold: number;
   assistBadgeStyle: AssistBadgeStyle;
   deepTegawari: boolean;
+  maxCacheStates: number;
   evModel: EvModel;
   furitenAware: boolean;
   furitenK: number;
@@ -96,9 +98,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   glossaryTooltips: true,
   translatorMode: false,
   assistEnabled: true,
+  showHints: true,
   assistShantenThreshold: 2,
   assistBadgeStyle: 'classic',
   deepTegawari: false,
+  maxCacheStates: 300_000,
   evModel: 'realistic_4p',
   furitenAware: false,
   furitenK: 3.0,
@@ -117,19 +121,31 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastSeenVersion: APP_VERSION,
 };
 
+/** Returns the effective EV model for a ruleset (reduced-deck drills always use Classic/solo). */
+export function effectiveEvModel(settings: Pick<AppSettings, 'evModel' | 'rules'>): EvModel {
+  return settings.rules.mode === 'normal' ? settings.evModel : 'solo';
+}
+
 /** Builds consistent Rust/WASM EvOptions from persisted AppSettings. */
 export function buildEvOptions(
   settings: AppSettings,
   maxEvShanten: number,
-  maxCacheStates = 300_000,
+  maxCacheStates?: number,
 ): EvOptions {
+  const effectiveCacheStates = Math.max(
+    100_000,
+    Math.min(
+      1_000_000,
+      maxCacheStates ?? settings.maxCacheStates ?? DEFAULT_SETTINGS.maxCacheStates,
+    ),
+  );
   return {
     evaluate_backtrack_at_root: true,
     allow_tegawari: settings.deepTegawari,
     improve_1shanten: true,
     max_ev_shanten: maxEvShanten,
-    max_cache_states: maxCacheStates,
-    ev_model: settings.evModel,
+    max_cache_states: effectiveCacheStates,
+    ev_model: effectiveEvModel(settings),
     furiten_mode: settings.furitenAware ? 'penalize' : 'ignore',
     furiten_k: settings.furitenK,
     realistic_furiten: settings.realisticFuriten,

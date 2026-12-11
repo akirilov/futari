@@ -10,7 +10,7 @@ import {
   type CustomScenario,
   type Tile,
 } from '../engine/types';
-import type { AppSettings } from '../storage/db';
+import { effectiveEvModel, type AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
 
 interface HandEditorViewProps {
@@ -315,7 +315,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       quiz: quizMode,
       discardsMpsz: discardsMpsz || undefined,
       mode: settings.rules.mode,
-      evModel: settings.evModel,
+      evModel: effectiveEvModel(settings),
       roundWind: settings.rules.round_wind,
       seatWind: settings.rules.seat_wind,
       sanma: isSanma || undefined,

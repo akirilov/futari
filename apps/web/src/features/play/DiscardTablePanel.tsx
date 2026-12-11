@@ -12,7 +12,7 @@ import {
   type Tile,
 } from '../../engine/types';
 import type { EnrichedDiscardCandidate, EnrichedHandAnalysis } from '../../engine/riichiAnalysis';
-import type { AppSettings } from '../../storage/db';
+import { effectiveEvModel, type AppSettings } from '../../storage/db';
 import { TileView } from '../../components/TileView';
 import { UkeirePopover } from '../../components/UkeirePopover';
 import { Term } from '../../i18n/Term';
@@ -110,45 +110,59 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
             <Term id="ev" showTooltip={settings.glossaryTooltips} />
           </h2>
           <p className="text-[11px] opacity-70">
-            {analyzing
-              ? t('mahjong:engine_computing')
-              : currentEnriched && currentAnalysis
-                ? `${currentAnalysis.states_visited.toLocaleString()} DP states · ${
-                    currentEnriched.candidates.some((c) => c.cand.ev_computed) ||
-                    currentEnriched.kitaCandidate?.ev_computed ||
-                    currentEnriched.ankanCandidates.some((a) => a.ev_computed)
-                      ? `Best EV: ${Math.round(currentEnriched.bestEv).toLocaleString()} pts${
-                          currentEnriched.bestIsKita
-                            ? ` (${t('mahjong:kita_short')})`
-                            : currentEnriched.bestAnkan
-                              ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(currentEnriched.bestAnkan.tile.kind, false)})`
-                              : currentEnriched.bestCandidate?.recommendedAction === 'riichi'
-                                ? ` (${t('mahjong:ev_riichi_badge')})`
-                                : currentEnriched.bestCandidate?.recommendedAction === 'dama'
-                                  ? ` (${t('mahjong:ev_dama_badge')})`
-                                  : ''
-                        }`
-                      : !settings.assistEnabled
-                        ? t('mahjong:ev_panel_assist_off')
-                        : t('mahjong:ev_panel_above_shanten', {
-                            shanten: settings.assistShantenThreshold,
-                          })
-                  }${
-                    settings.evModel === 'realistic_4p'
-                      ? ` · ${
-                          isSanma ? t('mahjong:mode_realistic_3p') : t('mahjong:mode_realistic_4p')
-                        } (${[
-                          settings.realisticRon ? `Ron k=${effKRiichi.toFixed(1)}` : 'Tsumo-only',
-                          settings.realisticFuriten ? t('mahjong:realistic_opt_furiten') : null,
-                          settings.realisticCutoff ? t('mahjong:realistic_opt_cutoff') : null,
-                        ]
-                          .filter(Boolean)
-                          .join(', ')})`
-                      : settings.furitenAware
-                        ? ` · Furiten k=${settings.furitenK.toFixed(1)}`
-                        : ''
-                  }${settings.deepTegawari ? ` · ${t('mahjong:tegawari_toggle')}` : ''}`
-                : t('mahjong:ev_panel_prompt')}
+            {quizLocked
+              ? t('mahjong:ev_panel_quiz_locked_sub')
+              : !showEvPanel
+                ? analyzing
+                  ? t('mahjong:ev_panel_hidden_precomputing')
+                  : settings.assistEnabled && currentAnalysis
+                    ? t('mahjong:ev_panel_hidden_ready')
+                    : settings.assistEnabled
+                      ? t('mahjong:ev_panel_hidden_auto_on')
+                      : t('mahjong:ev_panel_hidden_auto_off')
+                : analyzing
+                  ? t('mahjong:engine_computing')
+                  : currentEnriched && currentAnalysis
+                    ? `${currentAnalysis.states_visited.toLocaleString()} DP states · ${
+                        currentEnriched.candidates.some((c) => c.cand.ev_computed) ||
+                        currentEnriched.kitaCandidate?.ev_computed ||
+                        currentEnriched.ankanCandidates.some((a) => a.ev_computed)
+                          ? `Best EV: ${Math.round(currentEnriched.bestEv).toLocaleString()} pts${
+                              currentEnriched.bestIsKita
+                                ? ` (${t('mahjong:kita_short')})`
+                                : currentEnriched.bestAnkan
+                                  ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(currentEnriched.bestAnkan.tile.kind, false)})`
+                                  : currentEnriched.bestCandidate?.recommendedAction === 'riichi'
+                                    ? ` (${t('mahjong:ev_riichi_badge')})`
+                                    : currentEnriched.bestCandidate?.recommendedAction === 'dama'
+                                      ? ` (${t('mahjong:ev_dama_badge')})`
+                                      : ''
+                            }`
+                          : !settings.assistEnabled
+                            ? t('mahjong:ev_panel_assist_off')
+                            : t('mahjong:ev_panel_above_shanten', {
+                                shanten: settings.assistShantenThreshold,
+                              })
+                      }${
+                        effectiveEvModel(settings) === 'realistic_4p'
+                          ? ` · ${
+                              isSanma
+                                ? t('mahjong:mode_realistic_3p')
+                                : t('mahjong:mode_realistic_4p')
+                            } (${[
+                              settings.realisticRon
+                                ? `Ron k=${effKRiichi.toFixed(1)}`
+                                : 'Tsumo-only',
+                              settings.realisticFuriten ? t('mahjong:realistic_opt_furiten') : null,
+                              settings.realisticCutoff ? t('mahjong:realistic_opt_cutoff') : null,
+                            ]
+                              .filter(Boolean)
+                              .join(', ')})`
+                          : settings.furitenAware
+                            ? ` · Furiten k=${settings.furitenK.toFixed(1)}`
+                            : ''
+                      }${settings.deepTegawari ? ` · ${t('mahjong:tegawari_toggle')}` : ''}`
+                    : t('mahjong:ev_panel_prompt')}
           </p>
         </div>
         <button
@@ -165,8 +179,10 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
           {t('mahjong:editor_quiz_banner')}
         </div>
       ) : !showEvPanel ? (
-        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-sm opacity-60">
-          {t('mahjong:ev_panel_hidden')}
+        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-sm opacity-65">
+          {settings.assistEnabled
+            ? t('mahjong:ev_panel_hidden_precompute_body')
+            : t('mahjong:ev_panel_hidden')}
         </div>
       ) : (
         <div className="space-y-2.5">

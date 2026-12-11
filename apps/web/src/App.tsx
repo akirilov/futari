@@ -73,6 +73,46 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const scenarioNonceRef = useRef<number>(1);
+  const nextScenarioNonce = useCallback(() => {
+    scenarioNonceRef.current += 1;
+    return scenarioNonceRef.current;
+  }, []);
+
+  const loadExternalScenario = useCallback(
+    (scenario: CustomScenario, quizMode: boolean) => {
+      const hasRulePatch =
+        scenario.mode !== undefined ||
+        scenario.sanma !== undefined ||
+        scenario.round_wind !== undefined ||
+        scenario.seat_wind !== undefined;
+      if (hasRulePatch) {
+        setSettings((prev) => {
+          const nextSanma = scenario.sanma ?? Boolean(prev.rules.sanma);
+          const nextMode = scenario.mode ?? prev.rules.mode;
+          const rawSeat = scenario.seat_wind ?? prev.rules.seat_wind;
+          const nextRules = {
+            ...prev.rules,
+            mode: nextMode,
+            sanma: nextSanma,
+            round_wind: scenario.round_wind ?? prev.rules.round_wind,
+            seat_wind: nextSanma && rawSeat === 'north' ? ('west' as const) : rawSeat,
+          };
+          const next: AppSettings = {
+            ...prev,
+            rules: nextRules,
+            ...(scenario.round_wind || scenario.seat_wind ? { windMode: 'fixed' as const } : {}),
+          };
+          void saveSettings(next);
+          return next;
+        });
+      }
+      setReviewState(null);
+      setExternalScenario({ scenario, quizMode, nonce: nextScenarioNonce() });
+      setRoute('play');
+    },
+    [nextScenarioNonce],
+  );
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -179,7 +219,7 @@ export const App: React.FC = () => {
             kita_count: kitaCount > 0 ? kitaCount : undefined,
           },
           quizMode: hashQuiz.quiz,
-          nonce: Date.now(),
+          nonce: nextScenarioNonce(),
         });
         return true;
       } catch {
@@ -187,7 +227,7 @@ export const App: React.FC = () => {
         return false;
       }
     },
-    [engine, notify],
+    [engine, nextScenarioNonce, notify],
   );
 
   // Boot IndexedDB settings, i18next, WASM engine, and optional Quiz URL hash
@@ -471,15 +511,13 @@ export const App: React.FC = () => {
             settings={settings}
             onUpdateSettings={updateSettings}
             onNotify={notify}
-            onLoadScenario={(scenario, quizMode) => {
-              setExternalScenario({ scenario, quizMode, nonce: Date.now() });
-              setRoute('play');
-            }}
+            onLoadScenario={(scenario, quizMode) => loadExternalScenario(scenario, quizMode)}
           />
         </div>
 
         {reviewState ? (
           <HandReviewView
+            key={`${reviewState.record.id ?? 'new'}-${reviewState.record.timestamp_ms}`}
             record={reviewState.record}
             settings={settings}
             onUpdateSettings={updateSettings}
@@ -488,11 +526,7 @@ export const App: React.FC = () => {
               setReviewState(null);
               setRoute(target);
             }}
-            onPlayFromTurn={(scenario) => {
-              setReviewState(null);
-              setExternalScenario({ scenario, quizMode: false, nonce: Date.now() });
-              setRoute('play');
-            }}
+            onPlayFromTurn={(scenario) => loadExternalScenario(scenario, false)}
             onRecordUpdated={(updated) => {
               setReviewState((cur) => (cur ? { ...cur, record: updated } : null));
               setLastSavedRecord((cur) => (cur && cur.id === updated.id ? updated : cur));
@@ -509,9 +543,10 @@ export const App: React.FC = () => {
                 refreshToken={statsRefreshToken}
                 onNotify={notify}
                 onReviewRecord={(record) => setReviewState({ record, returnTo: 'analysis' })}
-                onReplayHand={(scenario) => {
-                  setExternalScenario({ scenario, quizMode: false, nonce: Date.now() });
-                  setRoute('play');
+                onReplayHand={(scenario) => loadExternalScenario(scenario, false)}
+                onHistoryCleared={() => {
+                  setLastSavedRecord(null);
+                  setStatsRefreshToken((n) => n + 1);
                 }}
               />
             )}
