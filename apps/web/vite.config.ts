@@ -14,7 +14,13 @@ export default defineConfig({
       ? [
           VitePWA({
             registerType: 'autoUpdate',
-            includeAssets: ['tiles/**/*.svg'],
+            includeAssets: [
+              'favicon.ico',
+              'favicon.svg',
+              'icon-192.png',
+              'icon-512.png',
+              'tiles/**/*.svg',
+            ],
             manifest: {
               name: 'Futari — Solo Riichi Mahjong Trainer',
               short_name: 'Futari',
@@ -23,6 +29,18 @@ export default defineConfig({
               theme_color: '#0f2922',
               background_color: '#0b1e19',
               display: 'standalone',
+              icons: [
+                {
+                  src: '/icon-192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
+                },
+                {
+                  src: '/icon-512.png',
+                  sizes: '512x512',
+                  type: 'image/png',
+                },
+              ],
             },
             workbox: {
               maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,

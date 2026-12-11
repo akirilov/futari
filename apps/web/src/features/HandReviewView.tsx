@@ -16,7 +16,7 @@ import {
   Sparkles,
   Trophy,
 } from 'lucide-react';
-import { getEngine } from '../engine/adapter';
+import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
 import {
   classifyFuritenRisk,
   encodeQuizUrl,
@@ -395,7 +395,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   // Auto-compute full EV + Riichi vs. Dama breakdown for the currently viewed turn
   useEffect(() => {
     if (!currentTurn || currentTurn.was_riichi_locked) return;
-    if (analysisCache[turnIdx]) return;
+    if (analyzingAll || analysisCache[turnIdx]) return;
 
     let active = true;
     setAnalyzingTurn(true);
@@ -450,17 +450,23 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
           void updateHandRecord(updated).then(() => onRecordUpdated(updated));
         }
       })
+      .catch((err) => {
+        if (!isAnalysisCancelledError(err)) throw err;
+      })
       .finally(() => {
         if (active) setAnalyzingTurn(false);
       });
 
     return () => {
       active = false;
+      engine.cancelAnalysis();
     };
   }, [
     analysisCache,
+    analyzingAll,
     computeTurnAnalysis,
     currentTurn,
+    engine,
     localRecord,
     onRecordUpdated,
     originalEvModel,
@@ -545,6 +551,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         onRecordUpdated(updated);
       }
       onNotify('Finished analyzing all turns!');
+    } catch (err) {
+      if (!isAnalysisCancelledError(err)) throw err;
     } finally {
       setAnalyzingAll(false);
       setAnalyzeProgress(null);
@@ -554,8 +562,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   useEffect(() => {
     return () => {
       cancelAllRef.current = true;
+      engine.cancelAnalysis();
     };
-  }, []);
+  }, [engine]);
 
   const mistakeIndices = useMemo(
     () => turns.map((tr, idx) => (isMistakeTurn(tr) ? idx : -1)).filter((idx) => idx >= 0),

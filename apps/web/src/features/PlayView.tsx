@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Dice5, Flame, HelpCircle, Sparkles, X } from 'lucide-react';
-import { getEngine } from '../engine/adapter';
+import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
 import {
   classifyFuritenRisk,
   effectiveRealisticK,
@@ -619,6 +619,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
           setAnalysisAnkanCount(lockedAnkanKinds.length);
           setCurrentShanten(res.current_shanten);
         }
+      } catch (err) {
+        if (isAnalysisCancelledError(err)) return;
+        throw err;
       } finally {
         if (analysisReqId.current === reqId) {
           setAnalyzing(false);
@@ -657,7 +660,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const isManualReveal = manualEvTurn !== null && manualEvTurn === game.turn;
     if (settings.assistEnabled || showHints || isManualReveal) {
       void runAnalysis(isManualReveal);
+    } else {
+      engine.cancelAnalysis();
     }
+    return () => {
+      engine.cancelAnalysis();
+    };
     // Intentionally excludes `showHints` so toggling hints ON reveals precomputed EV instantaneously.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -888,40 +896,45 @@ export const PlayView: React.FC<PlayViewProps> = ({
       );
       const evOptions = buildEvOptions(settings, 3);
       const discardsBeforeKinds = game.discards.map((d) => d.tile.kind);
-      const res = await engine.analyzeDiscards({
-        hand14: all14,
-        dora_indicators: doraKinds,
-        visible_outside: vis,
-        visible_akadora: visAka,
-        discarded_kinds: discardsBeforeKinds,
-        turn: game.turn,
-        kita_dora: kitaDora,
-        ankans: lockedAnkanKinds,
-        ankan_akadora: lockedAnkanAka,
-        rules: settings.rules,
-        options: evOptions,
-      });
-      const enrichedRes = await enrichAnalysisWithRiichi({
-        engine,
-        analysis: res,
-        hand14: all14,
-        doraIndicators: doraKinds,
-        visibleOutside: vis,
-        visibleAkadora: visAka,
-        discardsBeforeKinds,
-        turn: game.turn,
-        kitaDora,
-        ankans: lockedAnkanKinds,
-        ankanAkadora: lockedAnkanAka,
-        canRiichi: !game.riichi && game.turn < dealt.draws.length,
-        rules: settings.rules,
-        options: evOptions,
-        extraTileToEval,
-      });
-      setAnalysis(enrichedRes);
-      setAnalysisKitaCount(kitaDora);
-      setAnalysisAnkanCount(lockedAnkanKinds.length);
-      return enrichedRes;
+      try {
+        const res = await engine.analyzeDiscards({
+          hand14: all14,
+          dora_indicators: doraKinds,
+          visible_outside: vis,
+          visible_akadora: visAka,
+          discarded_kinds: discardsBeforeKinds,
+          turn: game.turn,
+          kita_dora: kitaDora,
+          ankans: lockedAnkanKinds,
+          ankan_akadora: lockedAnkanAka,
+          rules: settings.rules,
+          options: evOptions,
+        });
+        const enrichedRes = await enrichAnalysisWithRiichi({
+          engine,
+          analysis: res,
+          hand14: all14,
+          doraIndicators: doraKinds,
+          visibleOutside: vis,
+          visibleAkadora: visAka,
+          discardsBeforeKinds,
+          turn: game.turn,
+          kitaDora,
+          ankans: lockedAnkanKinds,
+          ankanAkadora: lockedAnkanAka,
+          canRiichi: !game.riichi && game.turn < dealt.draws.length,
+          rules: settings.rules,
+          options: evOptions,
+          extraTileToEval,
+        });
+        setAnalysis(enrichedRes);
+        setAnalysisKitaCount(kitaDora);
+        setAnalysisAnkanCount(lockedAnkanKinds.length);
+        return enrichedRes;
+      } catch (err) {
+        if (isAnalysisCancelledError(err)) return null;
+        throw err;
+      }
     },
     [
       activeDoraIndicators,

@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.3';
+export const APP_VERSION = '0.6.4';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,20 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.4',
+    date: '2026-12-12',
+    title: 'Deep Tegawari Speedup, Preemptible Analysis Worker & Favicon',
+    major: [],
+    minor: [
+      'Memoized tenpai leaf evaluations inside the Rust/WASM EV DP solver (`tenpai_cache`) and pruned strictly downgrading outer 2-step tegawari branches, speeding up Deep Tegawari by ~6×–40× and standard EV analysis by ~3×–4×.',
+      'Split WASM execution into a non-blocking interactive worker (dealing, shanten, ukeire, scoring, Yaku Odds) and a preemptible analysis worker that immediately cancels stale in-flight DP jobs whenever you discard, start a new hand, or toggle Deep Tegawari off.',
+    ],
+    bugfixes: [
+      'Added `/favicon.ico`, `/favicon.svg`, and PWA PNG icons (`icon-192.png`, `icon-512.png`) to eliminate `/favicon.ico` 404 console errors.',
+      'Fixed slow Deep Tegawari analyses queuing up in the single Web Worker and continuing to stall gameplay even after turning Deep Tegawari off.',
+    ],
+  },
   {
     version: '0.6.3',
     date: '2026-12-11',

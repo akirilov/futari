@@ -669,6 +669,10 @@ struct EvSolver<'a> {
     extra_unknown_kandora: u8,
     max_turns: usize,
     cache: FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]>,
+    /// Memoized `cur_shanten <= 0` tenpai evaluations keyed by `(hand, kita_dora, is_furiten)`
+    /// so repeated transitions into the same tenpai hand across tegawari/DP branches don't
+    /// recompute Riichi + Dama + Uradora from scratch.
+    tenpai_cache: FxHashMap<u128, [TurnEval; MAX_TURNS_CAP + 1]>,
     cancel: Option<&'a AtomicBool>,
     truncated: bool,
 }
@@ -700,6 +704,7 @@ impl<'a> EvSolver<'a> {
             extra_unknown_kandora: extra_unknown_kandora.min(1),
             max_turns,
             cache: FxHashMap::default(),
+            tenpai_cache: FxHashMap::default(),
             cancel,
             truncated: false,
         }
@@ -873,6 +878,9 @@ impl<'a> EvSolver<'a> {
         let mut win_wall = wall;
 
         for ut in &uk.tiles {
+            if self.truncated || self.is_cancelled() {
+                break;
+            }
             let c = ut.kind as usize;
             let rem_c = ut.remaining;
             let ron_w = if use_wait_weights {
@@ -1342,6 +1350,9 @@ impl<'a> EvSolver<'a> {
         let mut win_wall = wall;
 
         for ut in &uk.tiles {
+            if self.truncated || self.is_cancelled() {
+                break;
+            }
             let c = ut.kind as usize;
             let rem_c = ut.remaining;
             let ron_w = if use_wait_weights {
@@ -1631,7 +1642,17 @@ impl<'a> EvSolver<'a> {
         kita_dora: u8,
     ) -> [TurnEval; MAX_TURNS_CAP + 1] {
         if cur_shanten <= 0 {
-            return self.eval_tenpai_best(&hand, false, discarded_mask, kita_dora);
+            let is_fur = self.tracks_furiten()
+                && is_tenpai_furiten_with_melds(&hand.counts, discarded_mask, self.ankan_count);
+            let tkey = hand.to_u128_key((kita_dora & 0x07) | (u8::from(is_fur) << 4));
+            if let Some(cached) = self.tenpai_cache.get(&tkey) {
+                return *cached;
+            }
+            let val = self.eval_tenpai_best(&hand, false, discarded_mask, kita_dora);
+            if self.tenpai_cache.len() < self.options.max_cache_states {
+                self.tenpai_cache.insert(tkey, val);
+            }
+            return val;
         }
 
         let track_fur = self.tracks_furiten();
@@ -1693,6 +1714,9 @@ impl<'a> EvSolver<'a> {
         let mut accounted_weight_sum = 0u32;
 
         for ut in &uk.tiles {
+            if self.truncated || self.is_cancelled() {
+                break;
+            }
             let c = ut.kind as usize;
             let rem_c = ut.remaining;
             eff_kind_mask |= 1u64 << c;
@@ -1779,8 +1803,15 @@ impl<'a> EvSolver<'a> {
             && !self.is_cancelled()
             && (cur_shanten == 1 || (cur_shanten == 2 && self.options.allow_tegawari));
         if run_tegawari_here {
-            let base_uk_total = if cur_shanten == 2 { uk.total_count } else { 0 };
-            let base_dora_total = if cur_shanten == 2 {
+            let max_suit_cnt = |counts: &[u8; NUM_TILES]| -> u8 {
+                let m: u8 = counts[0..9].iter().sum();
+                let p: u8 = counts[9..18].iter().sum();
+                let s: u8 = counts[18..27].iter().sum();
+                m.max(p).max(s)
+            };
+            let prune_tegawari = cur_shanten == 2 || (cur_shanten == 1 && tegawari_budget >= 2);
+            let base_uk_total = if prune_tegawari { uk.total_count } else { 0 };
+            let base_dora_total = if prune_tegawari {
                 count_dora_for_with_ankans(
                     &hand.counts,
                     self.locked_ankans_slice(),
@@ -1791,8 +1822,16 @@ impl<'a> EvSolver<'a> {
             } else {
                 0
             };
+            let base_max_suit = if prune_tegawari {
+                max_suit_cnt(&hand.counts)
+            } else {
+                0
+            };
             let mut conn_mask = connected_tiles_mask(&hand.counts, cur_shanten) & !eff_kind_mask;
             while conn_mask != 0 {
+                if self.truncated || self.is_cancelled() {
+                    break;
+                }
                 let c = conn_mask.trailing_zeros() as usize;
                 conn_mask &= conn_mask - 1;
                 let rem_c = wall[c];
@@ -1836,7 +1875,7 @@ impl<'a> EvSolver<'a> {
                             h13.akadora &= !d_aka;
                         }
                         if shanten_with_melds(&h13.counts, self.ankan_count) == cur_shanten {
-                            if cur_shanten == 2 {
+                            if prune_tegawari {
                                 let (w13, _) = self.wall_for_hand_with_kita(&h13, kita_dora);
                                 let uk13 = ukeire_with_melds(&h13.counts, &w13, self.ankan_count);
                                 let dora13 = count_dora_for_with_ankans(
@@ -1846,7 +1885,20 @@ impl<'a> EvSolver<'a> {
                                     self.rules.sanma,
                                     kita_dora,
                                 ) + h13.akadora_count();
-                                if uk13.total_count <= base_uk_total && dora13 <= base_dora_total {
+                                let suit13 = max_suit_cnt(&h13.counts);
+                                let skip = if cur_shanten == 2 {
+                                    // At 2-shanten, require strictly better ukeire, more dora, or flush progress
+                                    uk13.total_count <= base_uk_total
+                                        && dora13 <= base_dora_total
+                                        && suit13 <= base_max_suit
+                                } else {
+                                    // On the outer step of 2-step 1-shanten tegawari, skip strictly
+                                    // downgrading swaps that lose ukeire without gaining dora or flush tiles
+                                    uk13.total_count < base_uk_total
+                                        && dora13 <= base_dora_total
+                                        && suit13 <= base_max_suit
+                                };
+                                if skip {
                                     continue;
                                 }
                             }
@@ -4137,5 +4189,51 @@ mod tests {
             "Late-turn 1-shanten hand should capture positive Turn-17 Dama EV instead of clamping to 0: {:.2}",
             best_cheap.expected_score
         );
+    }
+
+    #[test]
+    fn test_deep_tegawari_tenpai_cache_and_flush_upgrade() {
+        crate::shanten::init_tables();
+        let rules = Rules::mahjong_soul();
+        let h14_flushy = HandCounts::from_mpsz("1234568m23457p56s").unwrap();
+        let opts_off = EvOptions {
+            ev_model: EvModel::Realistic4p,
+            max_ev_shanten: 2,
+            allow_tegawari: false,
+            ..Default::default()
+        };
+        let opts_deep = EvOptions {
+            allow_tegawari: true,
+            ..opts_off.clone()
+        };
+        let res_off = analyze_discards(
+            &h14_flushy,
+            &[0],
+            &[0; NUM_TILES],
+            0,
+            0,
+            5,
+            &rules,
+            &opts_off,
+            None,
+        );
+        let res_deep = analyze_discards(
+            &h14_flushy,
+            &[0],
+            &[0; NUM_TILES],
+            0,
+            0,
+            5,
+            &rules,
+            &opts_deep,
+            None,
+        );
+        assert!(
+            res_deep.best_ev >= res_off.best_ev,
+            "Deep Tegawari EV ({:.1}) should be >= standard EV ({:.1})",
+            res_deep.best_ev,
+            res_off.best_ev
+        );
+        assert!(!res_deep.truncated);
     }
 }
