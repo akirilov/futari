@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Flame } from 'lucide-react';
 import {
   classifyFuritenRisk,
-  effectiveRealisticK,
+  effectiveRealisticKRiichi,
   GRADE_SYMBOLS,
   kindToMpsz,
   tileKey,
@@ -43,7 +43,13 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   const currentAnalysis = currentEnriched?.analysis ?? null;
   const isLight = settings.theme === 'light';
   const isSanma = Boolean(settings.rules.sanma);
-  const effKRiichi = effectiveRealisticK(settings.realisticKRiichi, isSanma);
+  const isDealer = settings.rules.seat_wind === 'east';
+  const effKRiichi = effectiveRealisticKRiichi(
+    settings.realisticKRiichi,
+    isSanma,
+    isDealer,
+    settings.realisticSeatAdjustments,
+  );
 
   type TableRow =
     | { kind: 'discard'; item: EnrichedDiscardCandidate; key: string }

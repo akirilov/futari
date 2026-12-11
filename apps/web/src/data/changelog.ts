@@ -7,7 +7,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.5.1';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -17,6 +17,20 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.5.1',
+    date: '2026-12-11',
+    major: [],
+    minor: [
+      'Added toggleable 4P Oya / Ko Calibration in Realistic Mode (default ON): applies mean-preserving Houou seat asymmetry for tighter opponent folding against Dealer Riichi (Oya k=1.9 / Ko k=2.3) and seat-adjusted opponent-win cutoff (Oya 0.90× / Ko 1.033×).',
+      'Decluttered Realistic Mode controls: made the Realistic calibration card in Settings collapsible (collapsed by default with live effective-k summary), switched opponent draw selectors to named Defense presets, and moved k tuning out of the Play action bar.',
+      'Archived curated Tenhou Houou 4P/3P reference statistics and Oya vs. Ko EV sensitivity measurements in docs/data/houou_reference_stats.json and linked them from docs/STATISTICAL_METHODOLOGY.md.',
+    ],
+    bugfixes: [
+      'Clarified the Classic Modes Furiten EV Penalty label and help text in Settings to explicitly list the solo Tsumo-only modes it applies to (Classic, Chinitsu, Honitsu, Kokushi).',
+      'Fixed Spoiler-Free Quiz Mode so players can now declare Riichi (button, ↑ key, right-click, or hold) and extract Kita (北) in 3P Sanma, with exact EV grading of your chosen action (Discard, Riichi, Dama, or Kita) and preserved Kita counts in shared Quiz URLs and Hand Editor.',
+    ],
+  },
   {
     version: '0.5.0',
     date: '2026-12-11',

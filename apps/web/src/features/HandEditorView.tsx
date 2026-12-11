@@ -89,6 +89,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   );
   const [discards, setDiscards] = useState<Tile[]>([]);
   const [turn, setTurn] = useState<number>(6);
+  const [kitaCount, setKitaCount] = useState<number>(0);
   const [textInput, setTextInput] = useState<string>(() =>
     isSanma ? '11m406p235678s114z' : '234m406p235678s11z',
   );
@@ -101,7 +102,8 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     [isSanma],
   );
 
-  // Count all tiles currently used across hand + dora + discards
+  // Count all tiles currently used across hand + dora + discards (+ extracted Kita in 3P)
+  const effectiveKitaCount = isSanma ? kitaCount : 0;
   const usedCounts = useMemo(() => {
     const counts = new Array<number>(34).fill(0);
     let redUsed = 0;
@@ -113,8 +115,16 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         if (tile.kind === 22) redUsed |= 4;
       }
     }
+    counts[30] += effectiveKitaCount;
     return { counts, redUsed };
-  }, [discards, doraIndicator, hand]);
+  }, [discards, doraIndicator, effectiveKitaCount, hand]);
+
+  const maxKitaAllowed = Math.max(0, 4 - (usedCounts.counts[30] - effectiveKitaCount));
+  useEffect(() => {
+    if (kitaCount > maxKitaAllowed) {
+      setKitaCount(maxKitaAllowed);
+    }
+  }, [kitaCount, maxKitaAllowed]);
 
   // DEL clears discards (classic HMR parity)
   useEffect(() => {
@@ -241,6 +251,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         dora_indicators: [doraIndicator],
         discards,
         turn,
+        kita_count: effectiveKitaCount > 0 ? effectiveKitaCount : undefined,
       },
       quizMode,
     );
@@ -270,6 +281,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       roundWind: settings.rules.round_wind,
       seatWind: settings.rules.seat_wind,
       sanma: isSanma || undefined,
+      kitaCount: effectiveKitaCount > 0 ? effectiveKitaCount : undefined,
     });
     try {
       await navigator.clipboard.writeText(url);
@@ -357,7 +369,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
             <label className="inline-flex items-center gap-2">
               <span className="opacity-75">{t('mahjong:editor_turn_label')}:</span>
               <input
@@ -369,6 +381,22 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                 className="futari-input w-16 py-1 text-center tabular-nums"
               />
             </label>
+            {isSanma && settings.rules.sanma_kita && (
+              <label className="inline-flex items-center gap-2">
+                <span className="opacity-75">{t('mahjong:kita_zone_label')}:</span>
+                <select
+                  value={effectiveKitaCount}
+                  onChange={(e) => setKitaCount(Math.min(maxKitaAllowed, Number(e.target.value)))}
+                  className="futari-select py-1 text-xs tabular-nums"
+                >
+                  {[0, 1, 2, 3, 4].map((n) => (
+                    <option key={n} value={n} disabled={n > maxKitaAllowed}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <button
               type="button"
               onClick={() => setDiscards([])}

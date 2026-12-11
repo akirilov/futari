@@ -140,6 +140,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         settings.realisticKDama,
         settings.realisticIppatsuKeep,
         settings.realisticWaitWeights,
+        settings.realisticSeatAdjustments,
         settings.rules.preset,
         settings.rules.sanma_kita,
         settings.rules.round_wind,

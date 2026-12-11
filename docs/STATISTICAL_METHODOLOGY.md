@@ -2,7 +2,7 @@
 
 This document is the single-source audit reference for every statistical model, rule adjustment, probability assumption, and empirical calibration constant used by **Futari's** solver (currently covering **Classic Solo**, **Realistic Mode**, and **3-Player Mahjong / Sanma**).
 
-All constants documented here correspond directly to inline provenance comments in [`crates/mahjong-core/src/ev.rs`](../crates/mahjong-core/src/ev.rs), [`crates/mahjong-core/src/scoring.rs`](../crates/mahjong-core/src/scoring.rs), [`crates/mahjong-core/src/rules.rs`](../crates/mahjong-core/src/rules.rs), and [`crates/mahjong-core/src/yaku_odds.rs`](../crates/mahjong-core/src/yaku_odds.rs).
+All constants documented here correspond directly to inline provenance comments in [`crates/mahjong-core/src/ev.rs`](../crates/mahjong-core/src/ev.rs), [`crates/mahjong-core/src/scoring.rs`](../crates/mahjong-core/src/scoring.rs), [`crates/mahjong-core/src/rules.rs`](../crates/mahjong-core/src/rules.rs), and [`crates/mahjong-core/src/yaku_odds.rs`](../crates/mahjong-core/src/yaku_odds.rs). A machine-readable archive of all collected Tenhou Houou reference figures and solver sensitivity benchmarks is stored in [`docs/data/houou_reference_stats.json`](data/houou_reference_stats.json).
 
 ---
 
@@ -50,9 +50,18 @@ For small $p$ with $w_{\text{ron}} = 1$, $w_{\text{tsumo}} \to 1 / k$ and $w_{\t
 | `DEFAULT_REALISTIC_K_RIICHI` | **`2.2`** | **`1.80`** | 4P: ~45.5% Tsumo / 54.5% Ron<br>3P: ~55.6% Tsumo / 44.4% Ron | Calibrated to published Tenhou Houou (鳳凰卓, 7-dan+) 4P Riichi win splits (~45% Tsumo / ~55% Ron under active defense). 3P scales the opponent-draw term `(k − 1)` by `2/3` (`1 + 1.2 × 2/3 = 1.80`), aligning with Tenhou Houou Sanma (~50–55% Tsumo-leaning Riichi split). |
 | `DEFAULT_REALISTIC_K_DAMA` | **`3.0`** | **`2.33`** | 4P: ~33.3% Tsumo / 66.7% Ron<br>3P: ~42.9% Tsumo / 57.1% Ron | Calibrated to published Tenhou Houou 4P Dama win splits (~33% Tsumo / ~67% Ron, as opponents fold less against silent tenpai). 3P scales `(k − 1)` by `2/3` (`1 + 2.0 × 2/3 = 2.33`). |
 
-Both `k_riichi` and `k_dama` are user-tunable in **Settings & Packs** (and `k_riichi` directly in the Play toolbar). In 3P, the solver always applies:
+Both `k_riichi` and `k_dama` are user-tunable via named **Opponent Defense** presets in **Settings & Packs**. In 3P, the solver applies:
 $$k_{3\text{P}} = \operatorname{clamp}\!\left(1 + (k_{4\text{P}} - 1)\cdot \frac{2}{3},\; 1.0,\; 3.0\right)$$
 so switching `4P ↔ 3P` preserves the user's saved 4P preference while keeping 3P physically bounded at $\le 3.0$ (self + 2 opponents).
+
+#### 4P Oya (Dealer) vs. Ko (Non-Dealer) Calibration (`realistic_seat_adjustments`)
+
+- **Gate:** `EvOptions.realistic_seat_adjustments` (default `true` in Realistic 4P; toggleable in **Settings & Packs**; inactive in 3P Sanma until verified 3P Oya/Ko splits are available).
+- **Source & Methodology:** From a 2.5M-hanchan Tenhou Houou 4P dataset, Oya Riichi wins `48.5%` (`25.6%` Tsumo / `22.9%` Ron → `52.8%` Tsumo share → `k ≈ 1.90`) because opponents fold tighter against `1.5×` dealer payouts, while Ko Riichi wins `50.1%` (`~43.1%` Tsumo share → `k ≈ 2.30`). Similarly, Oya faces three non-dealers (~60% combined opponent win share) vs. Ko facing one dealer + two non-dealers (~66%).
+- **Exact Mean-Preserving Split (`0.25 × Oya + 0.75 × Ko = 1.00`):**
+  - **`k_riichi` opponent multiplier `(k − 1)`:** Oya `× 0.75` (`1.90` at default `2.2`), Ko `× 13/12` (`2.30` at default `2.2`).
+  - **4P Cutoff Hazard:** Oya `× 0.90` (`[0.90%, 4.05%, 7.65%, 9.45%]`, 18-turn survival `32.8%`), Ko `× 31/30` (`[1.03%, 4.65%, 8.78%, 10.85%]`, 18-turn survival `27.6%`).
+  - Across 778 dealt mid-game hands in `mahjong-core` ([`houou_reference_stats.json`](data/houou_reference_stats.json)), the two Oya effects largely offset in raw EV (`−35.9 pts` / `−3.0%` SD `1.8%` for Oya; `+10.3 pts` / `+1.7%` SD `1.1%` for Ko) while shifting borderline Oya Riichi vs. Dama spots toward Dama (`−61.8 pts` avg, larger on high-value Oya Dama hands).
 
 ---
 
@@ -201,6 +210,7 @@ Futari is currently a **solo training solver** (no simulated opponent hands or l
 2. **Open Calls (`Chii`, `Pon`, `Kan`):** All EV and Yaku Odds calculations assume closed (*menzen*) play (except 3P Kita extraction).
 3. **Opponent Ron on Kita (Chankan-like Kita Ron):** Ignored in the EV solver. Even regular Chankan accounts for only ~0.05% of wins on Tenhou (and Ronning a Kita does not even award the Chankan yaku), so its EV impact is negligible compared to the +1 dora + free draw gain.
 4. **Honba Counters & Riichi Stick Carryover (`Kyoutaku`):** Hand scoring assumes `0` honba and `0` prior table Riichi sticks.
+5. **3P Oya vs. Ko Calibration:** 4P applies exact mean-preserving Oya/Ko calibration (`realistic_seat_adjustments`), while 3P Sanma remains seat-agnostic until verified 3P Houou Oya/Ko splits are available.
 
 ---
 
@@ -209,7 +219,9 @@ Futari is currently a **solo training solver** (no simulated opponent hands or l
 | Symbol | Default | File | Purpose |
 | --- | --- | --- | --- |
 | `RIICHI_STICK_COST` | `1000.0` | `crates/mahjong-core/src/ev.rs` | Riichi deposit lost on non-winning Riichi hands (`-1000 * (1 - P(win))`) |
-| `DEFAULT_REALISTIC_K_RIICHI` | `2.2` (4P) / `1.80` (3P) | `crates/mahjong-core/src/ev.rs` | Effective draw factor under Riichi (Houou Tsumo/Ron split) |
+| `DEFAULT_REALISTIC_K_RIICHI` | `2.2` (Oya `1.9` / Ko `2.3` in 4P; `1.80` in 3P) | `crates/mahjong-core/src/ev.rs` | Effective draw factor under Riichi (Houou Tsumo/Ron split) |
+| `OYA_K_RIICHI_OPP_SCALE` / `KO_K_RIICHI_OPP_SCALE` | `0.75` / `13/12` (`1.0833`) | `crates/mahjong-core/src/ev.rs` | Mean-preserving 4P Oya/Ko multipliers on `(k_riichi - 1)` |
+| `OYA_CUTOFF_SCALE` / `KO_CUTOFF_SCALE` | `0.90` / `31/30` (`1.0333`) | `crates/mahjong-core/src/ev.rs` | Mean-preserving 4P Oya/Ko multipliers on opponent-win cutoff hazard |
 | `DEFAULT_REALISTIC_K_DAMA` | `3.0` (4P) / `2.33` (3P) | `crates/mahjong-core/src/ev.rs` | Effective draw factor under Dama (Houou Tsumo/Ron split) |
 | `DEFAULT_REALISTIC_IPPATSU_KEEP` | `0.85` | `crates/mahjong-core/src/ev.rs` | Probability Ippatsu survives opponent calls on turn 1 after Riichi |
 | `houou_opponent_cutoff_hazard` | `[0.01, 0.045, 0.085, 0.105]` | `crates/mahjong-core/src/ev.rs` | 4P Houou per-turn opponent-win cutoff (turns 1–4, 5–8, 9–12, 13–18) |

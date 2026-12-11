@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "generated_date": "2026-12-11",
+  "description": "Curated summary of published Tenhou Houou (鳳凰卓, 7-dan+) 4-player and 3-player (Sanma) Riichi Mahjong statistics used to calibrate Futari's Realistic EV model, plus Futari mahjong-core sensitivity measurements.",
+  "notes": [
+    "All values below are published aggregate summary metrics from Tenhou Houou statistical analyses (including Modern Mahjong Theory / Nemata, Miinin / Totsugeki Tohoku analyses, and large-scale Houou log breakdowns), not scraped raw game logs.",
+    "Fields marked with 'derived' or 'calibration' show how Futari maps published empirical targets onto solver parameters."
+  ],
+  "tenhou_houou_4p": {
+    "ruleset_context": "Tenhou Houou (7-dan+), 4-player Hanchan, Red Fives (Akadora) enabled, Kuitan & Atozuke allowed",
+    "overall_player_metrics": {
+      "win_rate_per_player_range": [0.21, 0.23],
+      "win_rate_target_midpoint": 0.22,
+      "combined_3_opponent_win_share_approx": 0.66,
+      "deal_in_rate_range": [0.115, 0.125],
+      "riichi_rate_range": [0.17, 0.19],
+      "exhaustive_draw_rate_range": [0.14, 0.16],
+      "avg_winning_turn_range": [11.0, 12.0],
+      "all_wins_ron_share_range": [0.595, 0.6],
+      "all_wins_tsumo_share_approx": 0.4,
+      "chankan_share_of_wins_approx": 0.0005
+    },
+    "riichi_and_dama": {
+      "riichi_tsumo_share_approx": 0.45,
+      "riichi_ron_share_approx": 0.55,
+      "futari_k_riichi_default": 2.2,
+      "futari_k_riichi_implied_tsumo_share": 0.4545,
+      "dama_tsumo_share_approx": 0.33,
+      "dama_ron_share_approx": 0.67,
+      "futari_k_dama_default": 3.0,
+      "futari_k_dama_implied_tsumo_share": 0.3333,
+      "ippatsu_occurrence_on_riichi_wins_range": [0.15, 0.2],
+      "futari_ippatsu_keep_default": 0.85,
+      "post_riichi_win_rate_overall_approx": 0.5,
+      "post_riichi_deal_in_rate_range": [0.12, 0.13],
+      "turn_9_first_riichi_good_wait_win_rate_approx": 0.6,
+      "turn_9_first_dama_good_wait_win_rate_approx": 0.7,
+      "turn_9_first_riichi_bad_wait_win_rate_approx": 0.4,
+      "turn_9_first_dama_bad_wait_win_rate_approx": 0.5
+    },
+    "average_hand_values_pts": {
+      "non_dealer_open_avg_approx": 3800,
+      "non_dealer_riichi_avg_range": [6500, 6650],
+      "dealer_riichi_avg_range": [8700, 9700]
+    },
+    "oya_vs_ko": {
+      "source_note": "2.5M-hanchan Tenhou Houou Riichi dataset & Houou seat-level win-rate aggregates",
+      "oya_overall_win_rate_range": [0.25, 0.28],
+      "ko_overall_win_rate_range": [0.16, 0.2],
+      "implied_opponent_win_share_when_oya": 0.6,
+      "implied_opponent_win_share_when_ko": 0.66,
+      "oya_post_riichi_win_rate": 0.485,
+      "oya_post_riichi_tsumo_rate": 0.256,
+      "oya_post_riichi_ron_rate_derived": 0.229,
+      "oya_riichi_tsumo_share_of_wins_derived": 0.5278,
+      "oya_riichi_implied_k": 1.895,
+      "ko_post_riichi_win_rate": 0.501,
+      "ko_riichi_tsumo_share_of_wins_derived_from_455_agg": 0.4307,
+      "ko_riichi_implied_k": 2.322
+    },
+    "wait_tile_class_ron_rates": {
+      "source_note": "Published Houou wait-tile breakdown (Modern Mahjong Theory / Houou Riichi wait analyses); Tsumo per unseen tile is flat at 1.00x",
+      "inner_simples_456": {
+        "published_ron_rate_approx": 0.046,
+        "futari_ron_weight": 0.8
+      },
+      "middle_outer_simples_37": {
+        "futari_ron_weight": 0.95
+      },
+      "outer_simples_28": {
+        "futari_ron_weight": 1.08
+      },
+      "terminals_19": {
+        "published_ron_rate_approx": 0.095,
+        "futari_ron_weight": 1.35
+      },
+      "value_honors_dragons_round_seat_wind": {
+        "published_ron_rate_range": [0.125, 0.142],
+        "futari_ron_weight": 1.45
+      },
+      "guest_winds": {
+        "published_ron_rate_min_approx": 0.142,
+        "futari_ron_weight": 1.75
+      }
+    },
+    "futari_cutoff_hazard_schedule": {
+      "turns_1_4": 0.01,
+      "turns_5_8": 0.045,
+      "turns_9_12": 0.085,
+      "turns_13_18": 0.105,
+      "cumulative_18_turn_survival_if_no_player_win": 0.288
+    }
+  },
+  "tenhou_houou_3p_sanma": {
+    "ruleset_context": "Tenhou Houou Sanma (7-dan+), 3-player Hanchan, 108-tile wall (2m-8m removed), Red 0p/0s, Tsumo-loss, Kita enabled",
+    "overall_player_metrics": {
+      "win_rate_per_player_range": [0.28, 0.29],
+      "combined_2_opponent_win_share_approx": 0.57,
+      "exhaustive_draw_rate_range": [0.1, 0.15],
+      "avg_winning_turn_range": [10.5, 11.5],
+      "riichi_tsumo_share_range": [0.5, 0.55]
+    },
+    "futari_3p_calibration": {
+      "k_scaling_formula": "clamp(1 + (k_4p - 1) * (2/3), 1.0, 3.0)",
+      "k_riichi_default_scaled": 1.8,
+      "k_riichi_implied_tsumo_share": 0.5556,
+      "k_dama_default_scaled": 2.3333,
+      "k_dama_implied_tsumo_share": 0.4286,
+      "ippatsu_keep_default_shared": 0.85,
+      "cutoff_hazard_schedule": {
+        "turns_1_4": 0.015,
+        "turns_5_8": 0.045,
+        "turns_9_12": 0.075,
+        "turns_13_18": 0.085,
+        "cumulative_18_turn_survival_if_no_player_win": 0.336
+      }
+    }
+  },
+  "futari_solver_sensitivity_benchmarks": {
+    "oya_vs_ko_4p_midgame": {
+      "methodology": "Evaluated 778 Oya and 778 Ko dealt hands (seeds 1..=800, greedy advancement to turns 6-9 at 0-2 shanten) in mahjong-core Realistic 4P mode, comparing seat-agnostic baseline (k_riichi=2.2, standard cutoff) against Oya/Ko calibrated parameters.",
+      "oya": {
+        "n_hands": 778,
+        "n_tenpai": 51,
+        "k_riichi_shift": [2.2, 1.9],
+        "cutoff_hazard_shift_pct": -10,
+        "delta_ev_k_only_pts": {
+          "mean": -137.4,
+          "std_dev": 101.6,
+          "mean_abs": 137.4,
+          "max_abs": 599.5,
+          "rel_mean_pct": -12.3,
+          "rel_std_dev_pct": 2.98
+        },
+        "delta_ev_cutoff_only_pts": {
+          "mean": 101.5,
+          "std_dev": 66.2
+        },
+        "delta_ev_combined_pts": {
+          "mean": -35.9,
+          "std_dev": 47.2,
+          "mean_abs": 36.1,
+          "max_abs": 353.8,
+          "rel_mean_pct": -3.0,
+          "rel_std_dev_pct": 1.76
+        },
+        "optimal_discard_flips": 14,
+        "optimal_discard_flip_rate": 0.018,
+        "riichi_minus_dama_ev_delta_pts": {
+          "mean": -61.8,
+          "std_dev": 73.5
+        },
+        "riichi_vs_dama_flips": 0
+      },
+      "ko": {
+        "n_hands": 778,
+        "n_tenpai": 50,
+        "k_riichi_shift": [2.2, 2.3],
+        "cutoff_hazard_shift_pct": 3,
+        "delta_ev_k_only_pts": {
+          "mean": 29.9,
+          "std_dev": 21.7,
+          "mean_abs": 29.9,
+          "max_abs": 128.8,
+          "rel_mean_pct": 4.85,
+          "rel_std_dev_pct": 1.8
+        },
+        "delta_ev_cutoff_only_pts": {
+          "mean": -19.7,
+          "std_dev": 13.5
+        },
+        "delta_ev_combined_pts": {
+          "mean": 10.3,
+          "std_dev": 10.3,
+          "mean_abs": 10.3,
+          "max_abs": 77.9,
+          "rel_mean_pct": 1.73,
+          "rel_std_dev_pct": 1.05
+        },
+        "optimal_discard_flips": 4,
+        "optimal_discard_flip_rate": 0.005,
+        "riichi_minus_dama_ev_delta_pts": {
+          "mean": 13.6,
+          "std_dev": 15.9
+        },
+        "riichi_vs_dama_flips": 0
+      }
+    }
+  }
+}

@@ -134,6 +134,70 @@ pub const DEFAULT_REALISTIC_K_DAMA: f64 = 3.0;
 /// is scarce; self-Kita canceling Ippatsu is modeled explicitly by exact rules. User-tunable.
 pub const DEFAULT_REALISTIC_IPPATSU_KEEP: f64 = 0.85;
 
+/// Oya (Dealer) vs. Ko (Non-Dealer) multiplier on the opponent-Ron portion `(k_riichi - 1)` in 4P.
+///
+/// Source & Methodology: Calibrated to a 2.5M-hanchan Tenhou Houou 4P Riichi dataset showing Oya
+/// Riichi wins `48.5%` (`25.6%` Tsumo / `22.9%` Ron => `52.8%` Tsumo share => `k ≈ 1.90`), while
+/// Ko Riichi wins `50.1%` (`~43.1%` Tsumo share => `k ≈ 2.30`, preserving the `2.20` table mean:
+/// `0.25 * 0.75 + 0.75 * (13/12) = 1.00`). Opponents fold tighter against `1.5x` dealer Riichi.
+/// Applied in 4P only (`3P` remains seat-agnostic until verified 3P Houou Oya/Ko splits exist).
+pub const OYA_K_RIICHI_OPP_SCALE: f64 = 0.75;
+pub const KO_K_RIICHI_OPP_SCALE: f64 = 13.0 / 12.0;
+
+/// Oya (Dealer) vs. Ko (Non-Dealer) multiplier on 4P per-turn opponent-win cutoff hazard.
+///
+/// Source & Methodology: In Tenhou Houou 4P, Oya wins ~26% of hands vs. Ko ~20%. Consequently,
+/// Oya faces 3 Ko opponents (~60% combined opponent win share => `0.90x` baseline hazard), whereas
+/// Ko faces 1 Oya + 2 Ko (~66% combined opponent win share => `31/30 ≈ 1.033x` baseline hazard),
+/// preserving the exact table average (`0.25 * 0.90 + 0.75 * (31/30) = 1.00`).
+pub const OYA_CUTOFF_SCALE: f64 = 0.90;
+pub const KO_CUTOFF_SCALE: f64 = 31.0 / 30.0;
+
+/// Computes the active Realistic-mode Riichi draw factor `k_riichi`, applying 3P 2-opponent scaling
+/// or 4P Oya/Ko seat calibration when enabled.
+#[inline]
+pub fn effective_realistic_k_riichi(raw_k: f64, rules: &Rules, seat_adjustments: bool) -> f64 {
+    let raw = if raw_k.is_finite() {
+        raw_k.clamp(1.0, 4.0)
+    } else {
+        DEFAULT_REALISTIC_K_RIICHI
+    };
+    if rules.sanma {
+        // Scale 3-opponent draw multiplier (raw - 1) by 2/3 for 2 opponents, capped at 3.0
+        (1.0 + (raw - 1.0) * (2.0 / 3.0)).clamp(1.0, 3.0)
+    } else if seat_adjustments {
+        let scale = if rules.is_dealer() {
+            OYA_K_RIICHI_OPP_SCALE
+        } else {
+            KO_K_RIICHI_OPP_SCALE
+        };
+        (1.0 + (raw - 1.0) * scale).clamp(1.0, 4.0)
+    } else {
+        raw
+    }
+}
+
+/// Computes the active per-turn opponent-win cutoff hazard for `table_turn` (`1..=18`), applying
+/// 3P Sanma calibration or 4P Oya/Ko seat calibration when enabled.
+#[inline]
+pub fn effective_cutoff_hazard(table_turn: usize, rules: &Rules, seat_adjustments: bool) -> f64 {
+    if rules.sanma {
+        houou_sanma_opponent_cutoff_hazard(table_turn)
+    } else {
+        let base = houou_opponent_cutoff_hazard(table_turn);
+        if seat_adjustments {
+            let scale = if rules.is_dealer() {
+                OYA_CUTOFF_SCALE
+            } else {
+                KO_CUTOFF_SCALE
+            };
+            (base * scale).clamp(0.0, 0.99)
+        } else {
+            base
+        }
+    }
+}
+
 const ALL_TILES_MASK: u64 = (1u64 << NUM_TILES) - 1;
 
 const fn default_furiten_k() -> f64 {
@@ -427,6 +491,9 @@ pub struct EvOptions {
     /// Realistic mode: weight per-tile Ron rate by Houou wait-tile class (`4–6` lower, `1/9` & honors higher).
     #[serde(default = "default_true")]
     pub realistic_wait_weights: bool,
+    /// Realistic 4P mode: apply Houou Oya vs. Ko `k_riichi` and opponent-cutoff seat calibration.
+    #[serde(default = "default_true")]
+    pub realistic_seat_adjustments: bool,
 }
 
 impl Default for EvOptions {
@@ -447,6 +514,7 @@ impl Default for EvOptions {
             realistic_k_dama: DEFAULT_REALISTIC_K_DAMA,
             realistic_ippatsu_keep: DEFAULT_REALISTIC_IPPATSU_KEEP,
             realistic_wait_weights: true,
+            realistic_seat_adjustments: true,
         }
     }
 }
@@ -610,26 +678,20 @@ impl<'a> EvSolver<'a> {
 
     #[inline]
     fn cutoff_hazard(&self, table_turn: usize) -> f64 {
-        if self.rules.sanma {
-            houou_sanma_opponent_cutoff_hazard(table_turn)
-        } else {
-            houou_opponent_cutoff_hazard(table_turn)
-        }
+        effective_cutoff_hazard(
+            table_turn,
+            self.rules,
+            self.options.realistic_seat_adjustments,
+        )
     }
 
     #[inline]
     fn effective_k_riichi(&self) -> f64 {
-        let raw = if self.options.realistic_k_riichi.is_finite() {
-            self.options.realistic_k_riichi.clamp(1.0, 4.0)
-        } else {
-            DEFAULT_REALISTIC_K_RIICHI
-        };
-        if self.rules.sanma {
-            // Scale 3-opponent draw multiplier (raw - 1) by 2/3 for 2 opponents, capped at 3.0
-            (1.0 + (raw - 1.0) * (2.0 / 3.0)).clamp(1.0, 3.0)
-        } else {
-            raw
-        }
+        effective_realistic_k_riichi(
+            self.options.realistic_k_riichi,
+            self.rules,
+            self.options.realistic_seat_adjustments,
+        )
     }
 
     #[inline]
@@ -2960,6 +3022,80 @@ mod tests {
             "1s/West shanpon ({:.3}) should have higher weighted Ron win_prob than 5s kanchan ({:.3})",
             d_term.riichi_win_prob,
             d_mid.riichi_win_prob
+        );
+    }
+
+    #[test]
+    fn test_realistic_4p_oya_ko_seat_adjustments() {
+        crate::shanten::init_tables();
+        let mut oya_rules = Rules::mahjong_soul();
+        oya_rules.seat_wind = crate::rules::Wind::East;
+        let mut ko_rules = Rules::mahjong_soul();
+        ko_rules.seat_wind = crate::rules::Wind::South;
+
+        // Weighted mean preservation: 0.25 * Oya + 0.75 * Ko == baseline
+        let k_oya = effective_realistic_k_riichi(DEFAULT_REALISTIC_K_RIICHI, &oya_rules, true);
+        let k_ko = effective_realistic_k_riichi(DEFAULT_REALISTIC_K_RIICHI, &ko_rules, true);
+        assert!((k_oya - 1.90).abs() < 1e-9, "k_oya={k_oya}");
+        assert!((k_ko - 2.30).abs() < 1e-9, "k_ko={k_ko}");
+        assert!((0.25 * k_oya + 0.75 * k_ko - DEFAULT_REALISTIC_K_RIICHI).abs() < 1e-9);
+
+        let cut_oya = effective_cutoff_hazard(10, &oya_rules, true);
+        let cut_ko = effective_cutoff_hazard(10, &ko_rules, true);
+        let cut_base = houou_opponent_cutoff_hazard(10);
+        assert!(cut_oya < cut_base && cut_ko > cut_base);
+        assert!((0.25 * cut_oya + 0.75 * cut_ko - cut_base).abs() < 1e-9);
+
+        // 3P Sanma remains seat-agnostic (1.80 for both Oya and Ko)
+        let mut oya_3p = oya_rules;
+        oya_3p.sanma = true;
+        let mut ko_3p = ko_rules;
+        ko_3p.sanma = true;
+        assert!(
+            (effective_realistic_k_riichi(DEFAULT_REALISTIC_K_RIICHI, &oya_3p, true) - 1.80).abs()
+                < 1e-9
+        );
+        assert!(
+            (effective_realistic_k_riichi(DEFAULT_REALISTIC_K_RIICHI, &ko_3p, true) - 1.80).abs()
+                < 1e-9
+        );
+
+        // High-value Oya Dama hand: enabling seat adjustments lowers Oya Riichi advantage vs. Dama
+        let hand13 = HandCounts::from_mpsz("234m234p067s67p55s").unwrap(); // Oya Pinfu Tanyao Aka1 + dora
+        let opts_on = EvOptions {
+            ev_model: EvModel::Realistic4p,
+            realistic_seat_adjustments: true,
+            ..Default::default()
+        };
+        let opts_off = EvOptions {
+            realistic_seat_adjustments: false,
+            ..opts_on
+        };
+        let rd_on = evaluate_riichi_decision(
+            &hand13,
+            &[21],
+            &[0; NUM_TILES],
+            0,
+            0,
+            7,
+            &oya_rules,
+            &opts_on,
+        );
+        let rd_off = evaluate_riichi_decision(
+            &hand13,
+            &[21],
+            &[0; NUM_TILES],
+            0,
+            0,
+            7,
+            &oya_rules,
+            &opts_off,
+        );
+        assert!(
+            rd_on.ev_diff < rd_off.ev_diff - 50.0,
+            "Oya seat adjustment should narrow Riichi advantage vs Dama: on={:.1}, off={:.1}",
+            rd_on.ev_diff,
+            rd_off.ev_diff
         );
     }
 }

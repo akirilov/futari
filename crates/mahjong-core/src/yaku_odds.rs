@@ -1,6 +1,5 @@
 use crate::ev::{
-    houou_opponent_cutoff_hazard, houou_sanma_opponent_cutoff_hazard, is_tenpai_furiten, EvModel,
-    EvOptions,
+    effective_cutoff_hazard, effective_realistic_k_riichi, is_tenpai_furiten, EvModel, EvOptions,
 };
 use crate::rules::{PracticeMode, Rules};
 use crate::scoring::{count_dora_for, score_hand, ScoreResult, WinContext, Yaku};
@@ -1385,13 +1384,12 @@ fn run_single_rollout(
     let allow_ron = realistic && options.realistic_ron;
     let check_furiten = realistic && options.realistic_furiten;
     let use_cutoff = realistic && options.realistic_cutoff;
-    let raw_kr = options.realistic_k_riichi.clamp(1.0, 4.0);
     let raw_kd = options.realistic_k_dama.clamp(1.0, 4.0);
-    let k_riichi = if rules.sanma {
-        (1.0 + (raw_kr - 1.0) * (2.0 / 3.0)).clamp(1.0, 3.0)
-    } else {
-        raw_kr
-    };
+    let k_riichi = effective_realistic_k_riichi(
+        options.realistic_k_riichi,
+        rules,
+        options.realistic_seat_adjustments,
+    );
     let k_dama = if rules.sanma {
         (1.0 + (raw_kd - 1.0) * (2.0 / 3.0)).clamp(1.0, 3.0)
     } else {
@@ -1491,11 +1489,8 @@ fn run_single_rollout(
     let mut turn = start_turn + 1;
     while turn <= max_turns && wall_pos < wall_len {
         // 1. Realistic opponent cutoff hazard before our turn
-        let cutoff_p = if rules.sanma {
-            houou_sanma_opponent_cutoff_hazard(turn as usize)
-        } else {
-            houou_opponent_cutoff_hazard(turn as usize)
-        };
+        let cutoff_p =
+            effective_cutoff_hazard(turn as usize, rules, options.realistic_seat_adjustments);
         if use_cutoff && rng.gen::<f64>() < cutoff_p {
             break;
         }

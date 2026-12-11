@@ -1,9 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download, Globe, History, Plus, ShieldCheck, Trash2, Upload, User } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Globe,
+  History,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  User,
+} from 'lucide-react';
 import { APP_VERSION } from '../data/changelog';
 import {
   effectiveRealisticK,
+  effectiveRealisticKRiichi,
   getWindSequence,
   pickRandomWinds,
   RULES_PRESETS,
@@ -51,6 +63,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newProfileName, setNewProfileName] = useState('');
   const [packs, setPacks] = useState(() => listInstalledPacks());
   const [dragActive, setDragActive] = useState(false);
+  const [realisticExpanded, setRealisticExpanded] = useState(false);
 
   useEffect(() => {
     void listProfiles().then(setProfiles);
@@ -357,7 +370,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Solo Furiten-Aware EV Settings */}
+        {/* Classic / Solo Modes Furiten-Aware EV Settings */}
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] p-3.5 space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="inline-flex cursor-pointer items-center gap-2 font-semibold">
@@ -367,7 +380,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onChange={(e) => onUpdateSettings({ furitenAware: e.target.checked })}
                 className="rounded accent-amber-400"
               />
-              <span>Solo Mode — {t('mahjong:furiten_toggle')} (Penalize Furiten Waits)</span>
+              <span>{t('mahjong:furiten_classic_settings_title')}</span>
             </label>
 
             <label className="inline-flex items-center gap-2">
@@ -386,161 +399,249 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </select>
             </label>
           </div>
-          <p className="text-[11px] opacity-75">{t('mahjong:furiten_k_help')}</p>
+          <p className="text-[11px] opacity-75">{t('mahjong:furiten_classic_settings_help')}</p>
         </div>
 
-        {/* Realistic 4P / 3P (Tenhou Houou) EV Model Settings */}
-        <div className="rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 space-y-3 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="rounded-md bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
-                {isSanma ? 'HOUOU 3P' : 'HOUOU 4P'}
-              </span>
-              <span className="font-bold">
-                {isSanma
-                  ? t('mahjong:realistic_banner_3p_title')
-                  : t('mahjong:realistic_banner_title')}
-              </span>
+        {/* Collapsible Realistic 4P / 3P (Tenhou Houou) EV Model Settings */}
+        <div className="rounded-xl border border-sky-400/35 bg-sky-500/10 text-xs overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={realisticExpanded}
+            onClick={() => setRealisticExpanded((v) => !v)}
+            className="flex w-full items-center justify-between gap-3 p-3.5 text-left transition hover:bg-sky-500/10 cursor-pointer"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-md bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                  {isSanma ? 'HOUOU 3P' : 'HOUOU 4P'}
+                </span>
+                <span className="font-bold">
+                  {isSanma
+                    ? t('mahjong:realistic_banner_3p_title')
+                    : t('mahjong:realistic_banner_title')}
+                </span>
+              </div>
+              <p className="text-[11px] opacity-75 tabular-nums">
+                {(() => {
+                  const kOya = effectiveRealisticKRiichi(
+                    settings.realisticKRiichi,
+                    isSanma,
+                    true,
+                    settings.realisticSeatAdjustments,
+                  ).toFixed(1);
+                  const kKo = effectiveRealisticKRiichi(
+                    settings.realisticKRiichi,
+                    isSanma,
+                    false,
+                    settings.realisticSeatAdjustments,
+                  ).toFixed(1);
+                  const kDama = effectiveRealisticK(settings.realisticKDama, isSanma).toFixed(1);
+                  const kSummary = isSanma
+                    ? `Riichi k=${kOya}`
+                    : settings.realisticSeatAdjustments
+                      ? `Oya k=${kOya} / Ko k=${kKo}`
+                      : `Riichi k=${kOya}`;
+                  return `${kSummary} · Dama k=${kDama} · Ippatsu ${Math.round(
+                    settings.realisticIppatsuKeep * 100,
+                  )}% · ${t('mahjong:realistic_advanced_toggle_hint')}`;
+                })()}
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateSettings({
-                  realisticFuriten: true,
-                  realisticRon: true,
-                  realisticCutoff: true,
-                  realisticWaitWeights: true,
-                  realisticKRiichi: 2.2,
-                  realisticKDama: 3.0,
-                  realisticIppatsuKeep: 0.85,
-                })
-              }
-              className="futari-btn-secondary px-2.5 py-1 text-[11px]"
-            >
-              {t('mahjong:realistic_reset_houou')}
-            </button>
-          </div>
+            {realisticExpanded ? (
+              <ChevronUp className="h-4 w-4 shrink-0 text-sky-300" />
+            ) : (
+              <ChevronDown className="h-4 w-4 shrink-0 text-sky-300" />
+            )}
+          </button>
 
-          <p className="text-[11px] opacity-80">
-            {isSanma ? t('mahjong:realistic_banner_3p_body') : t('mahjong:realistic_banner_body')}
-          </p>
+          {realisticExpanded && (
+            <div className="space-y-3 border-t border-sky-400/25 p-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <p className="max-w-2xl text-[11px] opacity-80">
+                  {isSanma
+                    ? t('mahjong:realistic_banner_3p_body')
+                    : t('mahjong:realistic_banner_body')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      realisticFuriten: true,
+                      realisticRon: true,
+                      realisticCutoff: true,
+                      realisticWaitWeights: true,
+                      realisticSeatAdjustments: true,
+                      realisticKRiichi: 2.2,
+                      realisticKDama: 3.0,
+                      realisticIppatsuKeep: 0.85,
+                    })
+                  }
+                  className="futari-btn-secondary shrink-0 px-2.5 py-1 text-[11px]"
+                >
+                  {t('mahjong:realistic_reset_houou')}
+                </button>
+              </div>
 
-          <div className="flex flex-wrap gap-4">
-            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
-              <input
-                type="checkbox"
-                checked={settings.realisticFuriten}
-                onChange={(e) => onUpdateSettings({ realisticFuriten: e.target.checked })}
-                className="rounded accent-sky-400"
-              />
-              <span>{t('mahjong:realistic_opt_furiten')}</span>
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
-              <input
-                type="checkbox"
-                checked={settings.realisticRon}
-                onChange={(e) => onUpdateSettings({ realisticRon: e.target.checked })}
-                className="rounded accent-sky-400"
-              />
-              <span>{t('mahjong:realistic_opt_ron')}</span>
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
-              <input
-                type="checkbox"
-                checked={settings.realisticCutoff}
-                onChange={(e) => onUpdateSettings({ realisticCutoff: e.target.checked })}
-                className="rounded accent-sky-400"
-              />
-              <span>{t('mahjong:realistic_opt_cutoff')}</span>
-            </label>
-            <label
-              className="inline-flex cursor-pointer items-center gap-1.5 font-medium"
-              title={t('mahjong:realistic_opt_wait_weights_hint')}
-            >
-              <input
-                type="checkbox"
-                checked={settings.realisticWaitWeights}
-                disabled={!settings.realisticRon}
-                onChange={(e) => onUpdateSettings({ realisticWaitWeights: e.target.checked })}
-                className="rounded accent-sky-400"
-              />
-              <span>{t('mahjong:realistic_opt_wait_weights')}</span>
-            </label>
-          </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={settings.realisticFuriten}
+                    onChange={(e) => onUpdateSettings({ realisticFuriten: e.target.checked })}
+                    className="rounded accent-sky-400"
+                  />
+                  <span>{t('mahjong:realistic_opt_furiten')}</span>
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={settings.realisticRon}
+                    onChange={(e) => onUpdateSettings({ realisticRon: e.target.checked })}
+                    className="rounded accent-sky-400"
+                  />
+                  <span>{t('mahjong:realistic_opt_ron')}</span>
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={settings.realisticCutoff}
+                    onChange={(e) => onUpdateSettings({ realisticCutoff: e.target.checked })}
+                    className="rounded accent-sky-400"
+                  />
+                  <span>{t('mahjong:realistic_opt_cutoff')}</span>
+                </label>
+                <label
+                  className="inline-flex cursor-pointer items-center gap-1.5 font-medium"
+                  title={t('mahjong:realistic_opt_wait_weights_hint')}
+                >
+                  <input
+                    type="checkbox"
+                    checked={settings.realisticWaitWeights}
+                    disabled={!settings.realisticRon}
+                    onChange={(e) => onUpdateSettings({ realisticWaitWeights: e.target.checked })}
+                    className="rounded accent-sky-400"
+                  />
+                  <span>{t('mahjong:realistic_opt_wait_weights')}</span>
+                </label>
+                <label
+                  className={`inline-flex items-center gap-1.5 font-medium ${
+                    isSanma ? 'opacity-45' : 'cursor-pointer'
+                  }`}
+                  title={
+                    isSanma
+                      ? t('mahjong:realistic_opt_seat_adjustments_3p_hint')
+                      : t('mahjong:realistic_opt_seat_adjustments_hint')
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    checked={settings.realisticSeatAdjustments}
+                    disabled={isSanma}
+                    onChange={(e) =>
+                      onUpdateSettings({ realisticSeatAdjustments: e.target.checked })
+                    }
+                    className="rounded accent-sky-400"
+                  />
+                  <span>{t('mahjong:realistic_opt_seat_adjustments')}</span>
+                </label>
+              </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="block">
-              <span className="mb-1 block opacity-75">
-                Riichi Draw Factor (k_riichi{isSanma ? ', 3P scaled' : ''})
-              </span>
-              <select
-                value={settings.realisticKRiichi}
-                disabled={!settings.realisticRon}
-                onChange={(e) => onUpdateSettings({ realisticKRiichi: Number(e.target.value) })}
-                className="futari-select w-full tabular-nums disabled:opacity-45"
-              >
-                {(
-                  [
-                    [1.8, 'Very tight defense'],
-                    [2.0, 'Heavy folding'],
-                    [2.2, 'Houou avg (Default)'],
-                    [2.5, 'Moderate defense'],
-                    [3.0, 'Light defense'],
-                    [4.0, 'No folding'],
-                  ] as const
-                ).map(([v, desc]) => (
-                  <option key={v} value={v}>
-                    {isSanma
-                      ? `${effectiveRealisticK(v, true).toFixed(2)} (4P ${v.toFixed(1)}) — ${desc}`
-                      : `${v.toFixed(1)} — ${desc}`}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label className="block">
+                  <span className="mb-1 block opacity-75">
+                    {t('mahjong:realistic_defense_label')}
+                  </span>
+                  <select
+                    value={settings.realisticKRiichi}
+                    disabled={!settings.realisticRon}
+                    onChange={(e) => onUpdateSettings({ realisticKRiichi: Number(e.target.value) })}
+                    className="futari-select w-full tabular-nums disabled:opacity-45"
+                  >
+                    {(
+                      [
+                        [1.8, 'Very Tight'],
+                        [2.0, 'Heavy Folding'],
+                        [2.2, 'Houou (Default)'],
+                        [2.5, 'Moderate'],
+                        [3.0, 'Light'],
+                        [4.0, 'No Folding'],
+                      ] as const
+                    ).map(([v, label]) => {
+                      const kOya = effectiveRealisticKRiichi(
+                        v,
+                        isSanma,
+                        true,
+                        settings.realisticSeatAdjustments,
+                      );
+                      const kKo = effectiveRealisticKRiichi(
+                        v,
+                        isSanma,
+                        false,
+                        settings.realisticSeatAdjustments,
+                      );
+                      const detail = isSanma
+                        ? `3P k=${kOya.toFixed(2)}`
+                        : settings.realisticSeatAdjustments
+                          ? `Oya ${kOya.toFixed(1)} / Ko ${kKo.toFixed(1)}`
+                          : `k=${v.toFixed(1)}`;
+                      return (
+                        <option key={v} value={v}>
+                          {label} ({detail})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
 
-            <label className="block">
-              <span className="mb-1 block opacity-75">
-                Dama Draw Factor (k_dama{isSanma ? ', 3P scaled' : ''})
-              </span>
-              <select
-                value={settings.realisticKDama}
-                disabled={!settings.realisticRon}
-                onChange={(e) => onUpdateSettings({ realisticKDama: Number(e.target.value) })}
-                className="futari-select w-full tabular-nums disabled:opacity-45"
-              >
-                {(
-                  [
-                    [2.2, 'Cautious table'],
-                    [2.5, 'Alert opponents'],
-                    [3.0, 'Houou avg (Default)'],
-                    [3.5, 'Loose table'],
-                    [4.0, 'Naive (no folding)'],
-                  ] as const
-                ).map(([v, desc]) => (
-                  <option key={v} value={v}>
-                    {isSanma
-                      ? `${effectiveRealisticK(v, true).toFixed(2)} (4P ${v.toFixed(1)}) — ${desc}`
-                      : `${v.toFixed(1)} — ${desc}`}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <label className="block">
+                  <span className="mb-1 block opacity-75">
+                    {t('mahjong:realistic_dama_defense_label')}
+                  </span>
+                  <select
+                    value={settings.realisticKDama}
+                    disabled={!settings.realisticRon}
+                    onChange={(e) => onUpdateSettings({ realisticKDama: Number(e.target.value) })}
+                    className="futari-select w-full tabular-nums disabled:opacity-45"
+                  >
+                    {(
+                      [
+                        [2.2, 'Cautious'],
+                        [2.5, 'Alert'],
+                        [3.0, 'Houou (Default)'],
+                        [3.5, 'Loose'],
+                        [4.0, 'No Folding'],
+                      ] as const
+                    ).map(([v, label]) => (
+                      <option key={v} value={v}>
+                        {label} (
+                        {isSanma
+                          ? `3P k=${effectiveRealisticK(v, true).toFixed(2)}`
+                          : `k=${v.toFixed(1)}`}
+                        )
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-            <label className="block">
-              <span className="mb-1 block opacity-75">Ippatsu Unbroken Rate</span>
-              <select
-                value={settings.realisticIppatsuKeep}
-                onChange={(e) => onUpdateSettings({ realisticIppatsuKeep: Number(e.target.value) })}
-                className="futari-select w-full tabular-nums"
-              >
-                <option value={0.75}>75% — Heavy calling table</option>
-                <option value={0.8}>80% — Active calling</option>
-                <option value={0.85}>85% — Houou avg (Default)</option>
-                <option value={0.9}>90% — Quiet table</option>
-                <option value={1.0}>100% — Never broken</option>
-              </select>
-            </label>
-          </div>
+                <label className="block">
+                  <span className="mb-1 block opacity-75">Ippatsu Unbroken Rate</span>
+                  <select
+                    value={settings.realisticIppatsuKeep}
+                    onChange={(e) =>
+                      onUpdateSettings({ realisticIppatsuKeep: Number(e.target.value) })
+                    }
+                    className="futari-select w-full tabular-nums"
+                  >
+                    <option value={0.75}>75% — Heavy calling table</option>
+                    <option value={0.8}>80% — Active calling</option>
+                    <option value={0.85}>85% — Houou avg (Default)</option>
+                    <option value={0.9}>90% — Quiet table</option>
+                    <option value={1.0}>100% — Never broken</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

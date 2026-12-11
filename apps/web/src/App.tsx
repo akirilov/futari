@@ -136,6 +136,8 @@ export const App: React.FC = () => {
         if (discardTiles.length > 24) {
           throw new Error('Shared link contains too many discard tiles.');
         }
+        const isSanma = Boolean(hashQuiz.sanma);
+        const kitaCount = isSanma ? Math.max(0, Math.min(4, hashQuiz.kitaCount ?? 0)) : 0;
         const counts = new Array<number>(34).fill(0);
         for (const tile of [...handTiles, ...doraTiles, ...discardTiles]) {
           counts[tile.kind] += 1;
@@ -143,12 +145,14 @@ export const App: React.FC = () => {
             throw new Error('Shared link contains more than 4 copies of a tile.');
           }
         }
+        if (counts[30] + kitaCount > 4) {
+          throw new Error('Shared link contains more than 4 North tiles including Kita.');
+        }
         const targetMode = hashQuiz.mode ?? 'normal';
         const targetEvModel =
           hashQuiz.evModel ?? (targetMode === 'normal' ? baseSettings.evModel : 'solo');
         const baseRules =
           hashQuiz.preset !== 'custom' ? RULES_PRESETS[hashQuiz.preset] : baseSettings.rules;
-        const isSanma = Boolean(hashQuiz.sanma);
         const rawSeat = hashQuiz.seatWind ?? baseRules.seat_wind;
         const nextRules = {
           ...baseRules,
@@ -172,6 +176,7 @@ export const App: React.FC = () => {
             dora_indicators: doraTiles.slice(0, 1),
             discards: discardTiles,
             turn: hashQuiz.turn,
+            kita_count: kitaCount > 0 ? kitaCount : undefined,
           },
           quizMode: hashQuiz.quiz,
           nonce: Date.now(),

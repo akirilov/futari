@@ -73,6 +73,7 @@ export interface AppSettings {
   realisticKDama: number;
   realisticIppatsuKeep: number;
   realisticWaitWeights: boolean;
+  realisticSeatAdjustments: boolean;
   realisticBannerDismissed: boolean;
   windMode: WindProgressionMode;
   windKyokuIndex: number;
@@ -108,6 +109,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   realisticKDama: 3.0,
   realisticIppatsuKeep: 0.85,
   realisticWaitWeights: true,
+  realisticSeatAdjustments: true,
   realisticBannerDismissed: false,
   windMode: 'random',
   windKyokuIndex: 0,
@@ -137,6 +139,7 @@ export function buildEvOptions(
     realistic_k_dama: settings.realisticKDama,
     realistic_ippatsu_keep: settings.realisticIppatsuKeep,
     realistic_wait_weights: settings.realisticWaitWeights,
+    realistic_seat_adjustments: settings.realisticSeatAdjustments,
   };
 }
 

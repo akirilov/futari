@@ -187,6 +187,7 @@ export interface EvOptions {
   realistic_k_dama?: number;
   realistic_ippatsu_keep?: number;
   realistic_wait_weights?: boolean;
+  realistic_seat_adjustments?: boolean;
 }
 
 export type FuritenRisk = 'guaranteed' | 'likely';
@@ -408,6 +409,7 @@ export interface CustomScenario {
   dora_indicators: Tile[];
   discards: Tile[];
   turn: number;
+  kita_count?: number;
 }
 
 export const GRADE_SYMBOLS: Record<AssistGrade, string> = {
@@ -500,6 +502,25 @@ export function effectiveRealisticK(rawK: number, sanma: boolean): number {
   const clamped = Math.max(1.0, Math.min(4.0, rawK));
   if (!sanma) return clamped;
   return Math.max(1.0, Math.min(3.0, 1.0 + (clamped - 1.0) * (2 / 3)));
+}
+
+/**
+ * Mirrors Rust's `effective_realistic_k_riichi`: applies 3P 2-opponent scaling (`2/3`),
+ * or 4P Houou Oya (`0.75×`) / Ko (`13/12×`) seat adjustment on `(k - 1)` when enabled.
+ */
+export function effectiveRealisticKRiichi(
+  rawK: number,
+  sanma: boolean,
+  isDealer: boolean,
+  seatAdjustments: boolean,
+): number {
+  const clamped = Math.max(1.0, Math.min(4.0, rawK));
+  if (sanma) {
+    return Math.max(1.0, Math.min(3.0, 1.0 + (clamped - 1.0) * (2 / 3)));
+  }
+  if (!seatAdjustments) return clamped;
+  const scale = isDealer ? 0.75 : 13 / 12;
+  return Math.max(1.0, Math.min(4.0, 1.0 + (clamped - 1.0) * scale));
 }
 
 export interface QuizUrlParams {
