@@ -7,7 +7,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -17,6 +17,26 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.5.0',
+    date: '2026-12-11',
+    title: '3-Player Mahjong (Sanma), Kita EV & Realistic Calibration Upgrades',
+    major: [
+      '3-Player Mahjong (Sanma / 三人麻雀): added a 4P | 3P segmented toggle right beside the Play mode pills with full 108-tile wall rules (2m–8m removed, 0p/0s red fives, 1m→9m dora wrap, Tsumo-loss payouts, 3-seat E/S/W Tonpuu & Hanchan progression, Pinzu Chinitsu/Honitsu drills, 3P Hand Editor palette, and separate 4P/3P analytics & COM benchmarks).',
+      'Full Kita (北抜き) Support & Exact EV Solver: extract North tiles via the Kita 北 button or K hotkey for +1 dora and a free dead-wall replacement draw (with Rinshan Kaihou +1 han, 3z dora/uradora stacking, and auto-Kita during Riichi). "What to Discard?" ranks Kita (北) directly against all discards and models future Kita draws recursively across the DP.',
+      'Realistic Mode Statistical Upgrades (4P & 3P): added Houou tile-class Ron weighting (inner simples 0.80× up to terminals 1.35×, value honors 1.45×, and guest winds 1.75×; toggleable in Settings), 1,000-pt Riichi declaration stick risk (-1,000 × (1 − P(win))), and 3P Houou 2-opponent calibration (k_riichi=1.8, k_dama=2.3, 3P cutoff curve).',
+    ],
+    minor: [
+      'Added an "Other / Situational" category to "What are the odds...?" covering Riichi, Double Riichi, Ippatsu, Menzen Tsumo, Haitei, and Houtei, plus automatic Sanshoku Doujun conflict detection in 3P.',
+      'Published docs/STATISTICAL_METHODOLOGY.md documenting all Realistic 4P and 3P formulas, Tenhou Houou target metrics, and inline code provenance.',
+      'Updated the About page with the open-source GitHub repository link, and added Google Style Guides, ESLint/Prettier/Clippy/Ruff checks, and GitHub Actions CI.',
+      'Removed the Black & Gold tile set in favor of Obsidian Black.',
+    ],
+    bugfixes: [
+      'Updated the Z auto-discard-honor hotkey to skip North (4z) when 3P Kita is enabled.',
+      'Hardened server upload handling, CSP headers, and error/validation edge cases discovered during the open-source audit.',
+    ],
+  },
   {
     version: '0.4.0',
     date: '2026-12-11',
