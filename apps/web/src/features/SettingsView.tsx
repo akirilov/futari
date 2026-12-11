@@ -225,6 +225,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
             <span>{t('mahjong:rule_sanma_kita')}</span>
           </label>
+          <label
+            className="flex cursor-pointer items-center gap-2 rounded-lg bg-white/5 px-3 py-2"
+            title={t('mahjong:rule_ankan_hint')}
+          >
+            <input
+              type="checkbox"
+              checked={settings.rules.ankan !== false}
+              onChange={(e) =>
+                onUpdateSettings({
+                  rules: { ...settings.rules, ankan: e.target.checked },
+                })
+              }
+              className="rounded accent-violet-400"
+            />
+            <span>{t('mahjong:rule_ankan')}</span>
+          </label>
           {(
             [
               ['akadora', 'rule_akadora'],
@@ -412,14 +428,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-md bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
-                  {isSanma ? 'HOUOU 3P' : 'HOUOU 4P'}
-                </span>
-                <span className="font-bold">
-                  {isSanma
-                    ? t('mahjong:realistic_banner_3p_title')
-                    : t('mahjong:realistic_banner_title')}
-                </span>
+                <span className="font-bold">{t('mahjong:realistic_settings_card_title')}</span>
               </div>
               <p className="text-[11px] opacity-75 tabular-nums">
                 {(() => {
@@ -436,12 +445,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     settings.realisticSeatAdjustments,
                   ).toFixed(1);
                   const kDama = effectiveRealisticK(settings.realisticKDama, isSanma).toFixed(1);
+                  const modeTag = isSanma ? '3P' : '4P';
                   const kSummary = isSanma
                     ? `Riichi k=${kOya}`
                     : settings.realisticSeatAdjustments
                       ? `Oya k=${kOya} / Ko k=${kKo}`
                       : `Riichi k=${kOya}`;
-                  return `${kSummary} · Dama k=${kDama} · Ippatsu ${Math.round(
+                  return `${modeTag} · ${kSummary} · Dama k=${kDama} · Ippatsu ${Math.round(
                     settings.realisticIppatsuKeep * 100,
                   )}% · ${t('mahjong:realistic_advanced_toggle_hint')}`;
                 })()}
@@ -458,9 +468,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="space-y-3 border-t border-sky-400/25 p-3.5">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <p className="max-w-2xl text-[11px] opacity-80">
-                  {isSanma
-                    ? t('mahjong:realistic_banner_3p_body')
-                    : t('mahjong:realistic_banner_body')}
+                  {t('mahjong:realistic_settings_card_desc')}
                 </p>
                 <button
                   type="button"

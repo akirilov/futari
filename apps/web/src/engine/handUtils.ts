@@ -7,18 +7,23 @@ export const MAX_REVIEW_EV_SHANTEN = 3;
 export const MISTAKE_EV_LOSS_THRESHOLD = 15;
 
 /**
- * Counts visible tile kinds outside the player's hand (dora indicator + discard river)
- * along with the visible akadora bitmask.
+ * Counts visible tile kinds outside the player's hand (dora indicators + discard river +
+ * optional extra visible tiles such as extracted Kita or locked Ankan quads) along with
+ * the visible akadora bitmask.
  */
 export function buildVisibleStats(
-  doraIndicator: Tile,
+  doraIndicators: Tile | readonly Tile[],
   discards: readonly { tile: Tile }[],
   extraVisibleTiles: readonly Tile[] = [],
+  lockedMeldTiles: readonly Tile[] = [],
 ): { vis: number[]; visAka: number } {
   const vis = new Array<number>(34).fill(0);
   let visAka = 0;
-  vis[doraIndicator.kind] += 1;
-  visAka |= tileAkadoraBit(doraIndicator);
+  const doraList = Array.isArray(doraIndicators) ? doraIndicators : [doraIndicators];
+  for (const ind of doraList) {
+    vis[ind.kind] += 1;
+    visAka |= tileAkadoraBit(ind);
+  }
   for (const d of discards) {
     vis[d.tile.kind] += 1;
     visAka |= tileAkadoraBit(d.tile);
@@ -27,7 +32,21 @@ export function buildVisibleStats(
     vis[t.kind] += 1;
     visAka |= tileAkadoraBit(t);
   }
+  for (const t of lockedMeldTiles) {
+    vis[t.kind] = Math.min(4, vis[t.kind] + 1);
+  }
   return { vis, visAka };
+}
+
+/** Computes the 3-bit akadora mask (0m/0p/0s) contained within locked Ankan quads. */
+export function ankanAkadoraMask(ankans: readonly (readonly Tile[])[]): number {
+  let mask = 0;
+  for (const quad of ankans) {
+    for (const t of quad) {
+      mask |= tileAkadoraBit(t);
+    }
+  }
+  return mask;
 }
 
 /** Returns true if a logged turn is eligible for analytical EV evaluation. */

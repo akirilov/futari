@@ -34,6 +34,7 @@ import {
   type TurnLogEntry,
 } from '../engine/types';
 import {
+  ankanAkadoraMask,
   buildVisibleStats,
   isMistakeTurn,
   isTurnAnalyzable,
@@ -194,16 +195,30 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const computeTurnAnalysis = useCallback(
     async (entry: TurnLogEntry): Promise<EnrichedTurnAnalysis> => {
       const hand14 = [...entry.hand13, entry.drawn];
-      const { vis, visAka } = buildVisibleStats(doraTile, entry.discards_before);
+      const turnDoraTiles =
+        entry.dora_indicators_before && entry.dora_indicators_before.length > 0
+          ? entry.dora_indicators_before
+          : [doraTile];
+      const turnAnkans = entry.ankans_before ?? [];
+      const turnAnkanKinds = turnAnkans.map((q) => q[0].kind);
+      const turnAnkanAka = ankanAkadoraMask(turnAnkans);
+      const { vis, visAka } = buildVisibleStats(
+        turnDoraTiles,
+        entry.discards_before,
+        [],
+        turnAnkans.flat(),
+      );
       const discardsBeforeKinds = entry.discards_before.map((d) => d.tile.kind);
       const evOptions = buildEvOptions(settings, MAX_REVIEW_EV_SHANTEN, 300_000);
       const res = await engine.analyzeDiscards({
         hand14,
-        dora_indicators: [doraTile.kind],
+        dora_indicators: turnDoraTiles.map((d) => d.kind),
         visible_outside: vis,
         visible_akadora: visAka,
         discarded_kinds: discardsBeforeKinds,
         turn: entry.turn,
+        ankans: turnAnkanKinds,
+        ankan_akadora: turnAnkanAka,
         rules: reviewRules,
         options: evOptions,
       });
@@ -212,36 +227,48 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         engine,
         analysis: res,
         hand14,
-        doraIndicators: [doraTile.kind],
+        doraIndicators: turnDoraTiles.map((d) => d.kind),
         visibleOutside: vis,
         visibleAkadora: visAka,
         discardsBeforeKinds,
         turn: entry.turn,
+        ankans: turnAnkanKinds,
+        ankanAkadora: turnAnkanAka,
         canRiichi: !entry.was_riichi_locked && entry.turn < res.max_turns,
         rules: reviewRules,
         options: evOptions,
-        extraTileToEval: entry.chosen_discard,
+        extraTileToEval: entry.called_ankan ? null : entry.chosen_discard,
       });
 
-      const { canRiichi, candidates, bestEv, bestCandidate } = enriched;
-      const chosenCandidate =
-        candidates.find(
-          (c) =>
-            c.cand.discard.kind === entry.chosen_discard.kind &&
-            c.cand.discard.is_red === entry.chosen_discard.is_red,
-        ) ?? null;
+      const { canRiichi, candidates, ankanCandidates, bestEv, bestCandidate, bestAnkan } = enriched;
+      const chosenCandidate = entry.called_ankan
+        ? null
+        : (candidates.find(
+            (c) =>
+              c.cand.discard.kind === entry.chosen_discard.kind &&
+              c.cand.discard.is_red === entry.chosen_discard.is_red,
+          ) ?? null);
+      const chosenAnkan = entry.called_ankan
+        ? (ankanCandidates.find((a) => a.tile.kind === entry.chosen_discard.kind) ?? null)
+        : null;
 
-      const chosenAction: TurnActionKind = entry.declared_riichi
-        ? 'riichi'
-        : canRiichi && (chosenCandidate?.cand.shanten === 0 || entry.shanten_after === 0)
-          ? 'dama'
-          : 'discard';
+      const chosenAction: TurnActionKind = entry.called_ankan
+        ? 'ankan'
+        : entry.declared_riichi
+          ? 'riichi'
+          : canRiichi && (chosenCandidate?.cand.shanten === 0 || entry.shanten_after === 0)
+            ? 'dama'
+            : 'discard';
 
       let chosenEv: number | null = null;
       let chosenEvLoss = 0;
       let chosenGrade: AssistGrade | null = null;
 
-      if (chosenCandidate && chosenCandidate.cand.ev_computed) {
+      if (chosenAnkan && chosenAnkan.ev_computed) {
+        chosenEv = chosenAnkan.expected_score;
+        chosenEvLoss = chosenAnkan.ev_loss;
+        chosenGrade = chosenAnkan.grade;
+      } else if (chosenCandidate && chosenCandidate.cand.ev_computed) {
         if (chosenCandidate.riichiDecision?.is_tenpai) {
           chosenEv = entry.declared_riichi
             ? chosenCandidate.riichiDecision.riichi_ev
@@ -261,16 +288,23 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         chosenGrade = 'blunder';
       }
 
-      const tileMatchesBest = Boolean(
-        bestCandidate &&
-        entry.chosen_discard.kind === bestCandidate.cand.discard.kind &&
-        entry.chosen_discard.is_red === bestCandidate.cand.discard.is_red,
-      );
-      const stanceMatchesBest =
-        !bestCandidate ||
-        bestCandidate.recommendedAction === 'discard' ||
-        chosenAction === bestCandidate.recommendedAction ||
-        chosenEvLoss < 1;
+      const bestIsAnkan = Boolean(bestAnkan);
+      const tileMatchesBest = bestIsAnkan
+        ? Boolean(
+            entry.called_ankan && bestAnkan && entry.chosen_discard.kind === bestAnkan.tile.kind,
+          )
+        : Boolean(
+            !entry.called_ankan &&
+            bestCandidate &&
+            entry.chosen_discard.kind === bestCandidate.cand.discard.kind &&
+            entry.chosen_discard.is_red === bestCandidate.cand.discard.is_red,
+          );
+      const stanceMatchesBest = bestIsAnkan
+        ? chosenAction === 'ankan' || chosenEvLoss < 1
+        : !bestCandidate ||
+          bestCandidate.recommendedAction === 'discard' ||
+          chosenAction === bestCandidate.recommendedAction ||
+          chosenEvLoss < 1;
       const chosenIsOptimal = tileMatchesBest && stanceMatchesBest;
 
       return {
@@ -916,9 +950,11 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="flex items-center gap-2">
                     <span className="font-bold opacity-80">
-                      {currentTurn.declared_riichi
-                        ? t('mahjong:review_your_riichi')
-                        : t('mahjong:review_your_pick')}
+                      {currentTurn.called_ankan
+                        ? t('mahjong:review_your_ankan')
+                        : currentTurn.declared_riichi
+                          ? t('mahjong:review_your_riichi')
+                          : t('mahjong:review_your_pick')}
                       :
                     </span>
                     <TileView
@@ -947,16 +983,23 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         Dama
                       </span>
                     )}
+                    {yourAction === 'ankan' && (
+                      <span className="rounded bg-violet-500/25 border border-violet-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-violet-200">
+                        {t('mahjong:ankan_badge')}
+                      </span>
+                    )}
                   </div>
 
                   {bestTile && !chosenIsOptimal && (
                     <div className="flex items-center gap-2 border-s border-white/15 ps-3">
                       <span className="font-bold text-emerald-300">
-                        {bestAction === 'riichi'
-                          ? t('mahjong:review_best_riichi')
-                          : bestAction === 'dama'
-                            ? t('mahjong:review_best_dama')
-                            : t('mahjong:review_best_pick')}
+                        {bestAction === 'ankan'
+                          ? t('mahjong:review_best_ankan')
+                          : bestAction === 'riichi'
+                            ? t('mahjong:review_best_riichi')
+                            : bestAction === 'dama'
+                              ? t('mahjong:review_best_dama')
+                              : t('mahjong:review_best_pick')}
                         :
                       </span>
                       <TileView

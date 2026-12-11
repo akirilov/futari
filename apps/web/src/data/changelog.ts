@@ -7,7 +7,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.5.2';
+export const APP_VERSION = '0.6.0';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -17,6 +17,23 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.0',
+    date: '2026-12-11',
+    title: 'Closed Kan (Ankan / 暗槓) Support & Exact Kandora/Uradora EV',
+    major: [
+      'Closed Kan (Ankan / 暗槓) Support (4P & 3P): declare Ankan on any 4-of-a-kind via the Ankan button or N hotkey to flip a new Kandora indicator immediately, draw a dead-wall Rinshan tile (+1 han Rinshan Kaihou), lock the closed quad meld beside your hand, score closed Kan fu (+16/+32) and Sankantsu/Suukantsu, and reveal all Kan-uradora indicators on Riichi wins.',
+      'Exact Hypergeometric Kandora & Uradora EV: "What to Discard?" ranks Ankan directly alongside discards (and 3P Kita) using exact multivariate hypergeometric expectation over all unknown bonus indicators (1 unflipped Kandora on Dama; 1 Kandora + D+1 Uradora on Riichi), plus Riichi Okuri-kan prompts with strict Tenhou/Mahjong Soul wait & decomposition invariance checks.',
+    ],
+    minor: [
+      'Added a toggleable "Closed Kan (Ankan)" rule option in Settings & Packs (ON by default for Mahjong Soul & Tenhou presets, OFF for Classic HMR v1.52 parity), plus COM Simulation Ankan support and full Quiz Mode & Hand Review grading for Ankan decisions.',
+      'Documented the Ankan hypergeometric Kandora/Uradora EV model and Realistic-mode opponent Kandora caveat in docs/STATISTICAL_METHODOLOGY.md.',
+      'Hand Editor UX upgrades: added an inline 4P | 3P toggle (auto-trimming 2m–8m tiles when switching to 3P), persistent draft hand state when switching between Editor and Play, a prominent "Clear Hand" button, and one-click clipboard "Paste" + Enter-to-load MPSZ input.',
+      'Added a "Share Position" button to Play mode and Hand Editor to copy an unlocked analysis URL alongside "Share Quiz Link".',
+      'Kept the Realistic Mode Calibration card title in Settings consistent across 4P and 3P (with the active 4P/3P calibration shown in the summary line).',
+    ],
+    bugfixes: [],
+  },
   {
     version: '0.5.2',
     date: '2026-12-11',

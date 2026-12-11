@@ -32,6 +32,7 @@ pub enum Yaku {
     Chiitoitsu,
     Toitoi,
     Sanankou,
+    Sankantsu,
     SanshokuDoukou,
     Honroutou,
     Shousangen,
@@ -45,6 +46,7 @@ pub enum Yaku {
     Kokushi13Wait,
     Suuankou,
     SuuankouTanki,
+    Suukantsu,
     Daisangen,
     Shousuushii,
     Daisuushii,
@@ -94,6 +96,26 @@ pub struct WinContext {
     pub uradora: u8,
     /// Number of extracted North (Kita / 北抜き) dora tiles in 3P (0..=4; counts as dora only, not a yaku)
     pub kita_dora: u8,
+    /// Locked closed-kan (Ankan) tile kinds (0..33), valid entries in `0..ankan_count`
+    pub ankans: [u8; 4],
+    /// Number of locked closed kans (`0..=4`)
+    pub ankan_count: u8,
+}
+
+impl WinContext {
+    #[inline]
+    pub fn locked_ankans(&self) -> &[u8] {
+        &self.ankans[..self.ankan_count.min(4) as usize]
+    }
+}
+
+/// Packs up to 4 locked Ankan tile kinds into fixed-size array + count for `WinContext`.
+#[inline]
+pub fn pack_ankans(ankans: &[u8]) -> ([u8; 4], u8) {
+    let mut arr = [0u8; 4];
+    let n = ankans.len().min(4);
+    arr[..n].copy_from_slice(&ankans[..n]);
+    (arr, n as u8)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +141,8 @@ enum Meld {
     Seq(u8),
     /// Closed triplet of tile `kind`
     Trip(u8),
+    /// Closed kan (Ankan) of tile `kind` (4 copies locked as a closed quad)
+    Ankan(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,11 +303,12 @@ pub const fn points_from_han_fu(
     points_from_han_fu_with_win_type(han, fu, yakuman_mult, rules, true)
 }
 
-/// Counts visible dora hits in a hand given indicator tile kinds (0..33), honoring 3P `1m -> 9m`
-/// wrapping and extracted Kita (North) tiles when `3z` (West) is an indicator.
+/// Counts visible dora hits in a hand including any locked Ankan quads (all 4 copies count),
+/// honoring 3P `1m -> 9m` wrapping and extracted Kita (North) tiles when `3z` (West) is an indicator.
 #[inline]
-pub fn count_dora_for(
+pub fn count_dora_for_with_ankans(
     counts: &[u8; NUM_TILES],
+    ankans: &[u8],
     dora_indicators: &[u8],
     sanma: bool,
     kita_dora: u8,
@@ -295,11 +320,28 @@ pub fn count_dora_for(
         }
         let dora_kind = indicator_to_dora_for(ind as usize, sanma);
         total = total.saturating_add(counts[dora_kind]);
+        for &ak in ankans {
+            if (ak as usize) == dora_kind {
+                total = total.saturating_add(4);
+            }
+        }
         if sanma && dora_kind == TILE_NORTH {
             total = total.saturating_add(kita_dora);
         }
     }
     total
+}
+
+/// Counts visible dora hits in a hand given indicator tile kinds (0..33), honoring 3P `1m -> 9m`
+/// wrapping and extracted Kita (North) tiles when `3z` (West) is an indicator.
+#[inline]
+pub fn count_dora_for(
+    counts: &[u8; NUM_TILES],
+    dora_indicators: &[u8],
+    sanma: bool,
+    kita_dora: u8,
+) -> u8 {
+    count_dora_for_with_ankans(counts, &[], dora_indicators, sanma, kita_dora)
 }
 
 /// Counts visible dora hits in a 4-player hand given indicator tile kinds (0..33).
@@ -371,11 +413,16 @@ fn is_green_tile(kind: usize) -> bool {
     matches!(kind, 19 | 20 | 21 | 23 | 25 | TILE_GREEN)
 }
 
-/// Enumerates all valid 4-meld + 1-pair decompositions of a 14-tile hand.
-fn decompose_standard(counts: &[u8; NUM_TILES]) -> Vec<([Meld; 4], u8)> {
+/// Enumerates all valid `(4 - ankans.len())`-meld + 1-pair decompositions of the active closed
+/// hand tiles, appending `Meld::Ankan` for each locked closed kan.
+fn decompose_standard_with_ankans(counts: &[u8; NUM_TILES], ankans: &[u8]) -> Vec<([Meld; 4], u8)> {
+    let need_melds = 4usize.saturating_sub(ankans.len().min(4));
+
     fn extract_melds(
         c: &mut [u8; NUM_TILES],
         start: usize,
+        need_melds: usize,
+        ankans: &[u8],
         melds: &mut Vec<Meld>,
         pair: u8,
         out: &mut Vec<([Meld; 4], u8)>,
@@ -385,19 +432,26 @@ fn decompose_standard(counts: &[u8; NUM_TILES]) -> Vec<([Meld; 4], u8)> {
             i += 1;
         }
         if i == NUM_TILES {
-            if melds.len() == 4 {
-                out.push(([melds[0], melds[1], melds[2], melds[3]], pair));
+            if melds.len() == need_melds {
+                let mut full = [Meld::Trip(0); 4];
+                for (idx, &m) in melds.iter().enumerate() {
+                    full[idx] = m;
+                }
+                for (idx, &ak) in ankans.iter().take(4 - need_melds).enumerate() {
+                    full[need_melds + idx] = Meld::Ankan(ak);
+                }
+                out.push((full, pair));
             }
             return;
         }
-        if melds.len() >= 4 {
+        if melds.len() >= need_melds {
             return;
         }
         // Try triplet first
         if c[i] >= 3 {
             c[i] -= 3;
             melds.push(Meld::Trip(i as u8));
-            extract_melds(c, i, melds, pair, out);
+            extract_melds(c, i, need_melds, ankans, melds, pair, out);
             melds.pop();
             c[i] += 3;
         }
@@ -407,7 +461,7 @@ fn decompose_standard(counts: &[u8; NUM_TILES]) -> Vec<([Meld; 4], u8)> {
             c[i + 1] -= 1;
             c[i + 2] -= 1;
             melds.push(Meld::Seq(i as u8));
-            extract_melds(c, i, melds, pair, out);
+            extract_melds(c, i, need_melds, ankans, melds, pair, out);
             melds.pop();
             c[i] += 1;
             c[i + 1] += 1;
@@ -416,18 +470,94 @@ fn decompose_standard(counts: &[u8; NUM_TILES]) -> Vec<([Meld; 4], u8)> {
     }
 
     let mut out = Vec::new();
-    let mut melds = Vec::with_capacity(4);
+    let mut melds = Vec::with_capacity(need_melds);
     let mut c = *counts;
 
     for p in 0..NUM_TILES {
         if c[p] >= 2 {
             c[p] -= 2;
             melds.clear();
-            extract_melds(&mut c, 0, &mut melds, p as u8, &mut out);
+            extract_melds(&mut c, 0, need_melds, ankans, &mut melds, p as u8, &mut out);
             c[p] += 2;
         }
     }
     out
+}
+
+/// Checks strict Tenhou / Mahjong Soul Riichi Okuri-kan (Ankan while Riichi-locked) legality:
+/// 1. `drawn_tile` must complete a 4-of-a-kind (`closed13_counts[drawn_tile] == 3`) with `< 4` kans.
+/// 2. Locking `drawn_tile` as an Ankan must preserve the exact set of winning wait tiles.
+/// 3. For every winning wait tile `w`, every standard decomposition of `closed13_counts + w`
+///    must contain `Meld::Trip(drawn_tile)` (preventing decomposition-changing Kans like
+///    `111234` + `1` or `22234` + `2`).
+pub fn is_valid_riichi_ankan(
+    closed13_counts: &[u8; NUM_TILES],
+    locked_ankans: &[u8],
+    drawn_tile: u8,
+) -> bool {
+    let dk = drawn_tile as usize;
+    if dk >= NUM_TILES || locked_ankans.len() >= 4 || closed13_counts[dk] != 3 {
+        return false;
+    }
+    if locked_ankans.contains(&drawn_tile) {
+        return false;
+    }
+    // Chiitoitsu / Kokushi tenpai hands can never Ankan during Riichi
+    let base_melds = locked_ankans.len() as u8;
+    if crate::shanten::standard_shanten_with_melds(closed13_counts, base_melds) != 0 {
+        return false;
+    }
+
+    let mut after_counts = *closed13_counts;
+    after_counts[dk] = 0;
+    let next_melds = (locked_ankans.len() + 1) as u8;
+
+    let mut waits_before = 0u64;
+    let mut waits_after = 0u64;
+    let mut test_before = *closed13_counts;
+    let mut test_after = after_counts;
+
+    for w in 0..NUM_TILES {
+        if test_before[w] < 4 {
+            test_before[w] += 1;
+            if crate::shanten::shanten_with_melds(&test_before, base_melds) == -1 {
+                waits_before |= 1u64 << w;
+            }
+            test_before[w] -= 1;
+        }
+        if w != dk && test_after[w] < 4 {
+            test_after[w] += 1;
+            if crate::shanten::standard_shanten_with_melds(&test_after, next_melds) == -1 {
+                waits_after |= 1u64 << w;
+            }
+            test_after[w] -= 1;
+        }
+    }
+
+    if waits_before == 0 || waits_before != waits_after {
+        return false;
+    }
+
+    // Strict decomposition invariance: for every wait `w`, every standard decomposition must
+    // isolate `drawn_tile` as a triplet (never used in a sequence or pair).
+    let mut mask = waits_before;
+    while mask != 0 {
+        let w = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        test_before[w] += 1;
+        let decomps = decompose_standard_with_ankans(&test_before, locked_ankans);
+        test_before[w] -= 1;
+        if decomps.is_empty() {
+            return false;
+        }
+        for (melds, _pair) in decomps {
+            if !melds.contains(&Meld::Trip(drawn_tile)) {
+                return false;
+            }
+        }
+    }
+
+    true
 }
 
 fn score_chiitoitsu(
@@ -637,18 +767,25 @@ fn score_standard_decomp(
     }
 
     let mut trip_count = 0u8;
+    let mut kan_count = 0u8;
     let mut dragon_trips = 0u8;
     let mut wind_trips = 0u8;
     for &m in melds {
-        if let Meld::Trip(k) = m {
-            trip_count += 1;
-            let ku = k as usize;
-            if is_dragon(ku) {
-                dragon_trips += 1;
+        match m {
+            Meld::Trip(k) | Meld::Ankan(k) => {
+                trip_count += 1;
+                if matches!(m, Meld::Ankan(_)) {
+                    kan_count += 1;
+                }
+                let ku = k as usize;
+                if is_dragon(ku) {
+                    dragon_trips += 1;
+                }
+                if is_wind(ku) {
+                    wind_trips += 1;
+                }
             }
-            if is_wind(ku) {
-                wind_trips += 1;
-            }
+            Meld::Seq(_) => {}
         }
     }
 
@@ -658,6 +795,15 @@ fn score_standard_decomp(
     } else {
         trip_count
     };
+
+    // Suukantsu (4 Kans — Yakuman)
+    if kan_count == 4 {
+        yakuman_yaku.push(YakuEntry {
+            yaku: Yaku::Suukantsu,
+            han: 13,
+        });
+        yakuman_mult += 1;
+    }
 
     // Suuankou / Suuankou Tanki
     if trip_count == 4 && wait == WaitKind::Tanki {
@@ -720,19 +866,21 @@ fn score_standard_decomp(
         yakuman_mult += 1;
     }
 
-    if let Some(is_junsei) = check_chuuren(counts, ctx.win_tile as usize) {
-        if is_junsei {
-            yakuman_yaku.push(YakuEntry {
-                yaku: Yaku::JunseiChuuren,
-                han: 13 * double_val,
-            });
-            yakuman_mult += double_val;
-        } else {
-            yakuman_yaku.push(YakuEntry {
-                yaku: Yaku::ChuurenPoutou,
-                han: 13,
-            });
-            yakuman_mult += 1;
+    if kan_count == 0 {
+        if let Some(is_junsei) = check_chuuren(counts, ctx.win_tile as usize) {
+            if is_junsei {
+                yakuman_yaku.push(YakuEntry {
+                    yaku: Yaku::JunseiChuuren,
+                    han: 13 * double_val,
+                });
+                yakuman_mult += double_val;
+            } else {
+                yakuman_yaku.push(YakuEntry {
+                    yaku: Yaku::ChuurenPoutou,
+                    han: 13,
+                });
+                yakuman_mult += 1;
+            }
         }
     }
 
@@ -840,7 +988,7 @@ fn score_standard_decomp(
     for &m in melds {
         match m {
             Meld::Seq(s) => seq_counts[s as usize] += 1,
-            Meld::Trip(k) => trip_flags[k as usize] = true,
+            Meld::Trip(k) | Meld::Ankan(k) => trip_flags[k as usize] = true,
         }
     }
 
@@ -928,6 +1076,15 @@ fn score_standard_decomp(
         han += 2;
     }
 
+    // Sankantsu (3 Kans — 2 han)
+    if kan_count == 3 {
+        yaku.push(YakuEntry {
+            yaku: Yaku::Sankantsu,
+            han: 2,
+        });
+        han += 2;
+    }
+
     // Toitoi (note: 4 closed triplets is already caught as Suuankou yakuman above, included for completeness)
     if trip_count == 4 {
         yaku.push(YakuEntry {
@@ -975,7 +1132,7 @@ fn score_standard_decomp(
                         break;
                     }
                 }
-                Meld::Trip(k) => {
+                Meld::Trip(k) | Meld::Ankan(k) => {
                     let ku = k as usize;
                     if !is_terminal_or_honor(ku) {
                         all_groups_term_honor = false;
@@ -1042,25 +1199,35 @@ fn score_standard_decomp(
         let mut raw_fu = 20u8 + if ctx.is_tsumo { 2 } else { 10 }; // tsumo +2 vs menzen-ron +10
         let mut open_ron_trip_applied = false;
         for &m in melds {
-            if let Meld::Trip(k) = m {
-                let is_open_ron_trip = !ctx.is_tsumo
-                    && wait == WaitKind::Shanpon
-                    && k == ctx.win_tile
-                    && !open_ron_trip_applied;
-                if is_open_ron_trip {
-                    open_ron_trip_applied = true;
-                    raw_fu += if is_terminal_or_honor(k as usize) {
-                        4
+            match m {
+                Meld::Trip(k) => {
+                    let is_open_ron_trip = !ctx.is_tsumo
+                        && wait == WaitKind::Shanpon
+                        && k == ctx.win_tile
+                        && !open_ron_trip_applied;
+                    if is_open_ron_trip {
+                        open_ron_trip_applied = true;
+                        raw_fu += if is_terminal_or_honor(k as usize) {
+                            4
+                        } else {
+                            2
+                        };
                     } else {
-                        2
-                    };
-                } else {
+                        raw_fu += if is_terminal_or_honor(k as usize) {
+                            8
+                        } else {
+                            4
+                        };
+                    }
+                }
+                Meld::Ankan(k) => {
                     raw_fu += if is_terminal_or_honor(k as usize) {
-                        8
+                        32
                     } else {
-                        4
+                        16
                     };
                 }
+                Meld::Seq(_) => {}
             }
         }
         if is_dragon(pair_u) {
@@ -1113,8 +1280,9 @@ fn score_standard_decomp(
     })
 }
 
-/// Evaluates the highest-scoring legal interpretation of a closed 14-tile winning hand (Tsumo or Ron).
-/// Returns `None` if the 14 tiles are not a winning hand or have no valid yaku on Ron.
+/// Evaluates the highest-scoring legal interpretation of a closed winning hand (Tsumo or Ron),
+/// supporting `0..=4` locked closed kans (`ctx.ankans[..ctx.ankan_count]`).
+/// Returns `None` if the tiles are not a winning hand or have no valid yaku on Ron.
 pub fn score_hand(
     counts: &[u8; NUM_TILES],
     ctx: &WinContext,
@@ -1122,55 +1290,67 @@ pub fn score_hand(
 ) -> Option<ScoreResult> {
     let win_tile = ctx.win_tile;
     let double_val: u8 = if rules.double_yakuman { 2 } else { 1 };
+    let ankans = ctx.locked_ankans();
 
-    // 1. Kokushi Musou
-    if let Some(is_13_wait) = check_kokushi(counts, win_tile as usize) {
-        let mut yaku = Vec::new();
-        let mut mult = 0u8;
-        if ctx.is_tenhou && ctx.is_tsumo && rules.is_dealer() {
-            yaku.push(YakuEntry {
-                yaku: Yaku::Tenhou,
-                han: 13,
+    // 1. Kokushi Musou & Chiitoitsu (only legal with 0 Kans)
+    let mut best: Option<ScoreResult> = if ankans.is_empty() {
+        if let Some(is_13_wait) = check_kokushi(counts, win_tile as usize) {
+            let mut yaku = Vec::new();
+            let mut mult = 0u8;
+            if ctx.is_tenhou && ctx.is_tsumo && rules.is_dealer() {
+                yaku.push(YakuEntry {
+                    yaku: Yaku::Tenhou,
+                    han: 13,
+                });
+                mult += 1;
+            }
+            if is_13_wait {
+                yaku.push(YakuEntry {
+                    yaku: Yaku::Kokushi13Wait,
+                    han: 13 * double_val,
+                });
+                mult += double_val;
+            } else {
+                yaku.push(YakuEntry {
+                    yaku: Yaku::KokushiMusou,
+                    han: 13,
+                });
+                mult += 1;
+            }
+            let (points, tier) = points_from_han_fu_with_win_type(0, 20, mult, rules, ctx.is_tsumo);
+            return Some(ScoreResult {
+                points,
+                han: mult * 13,
+                fu: 20,
+                yakuman_mult: mult,
+                tier,
+                yaku,
+                dora: 0,
+                akadora: 0,
+                uradora: 0,
+                kita_dora: 0,
             });
-            mult += 1;
         }
-        if is_13_wait {
-            yaku.push(YakuEntry {
-                yaku: Yaku::Kokushi13Wait,
-                han: 13 * double_val,
-            });
-            mult += double_val;
-        } else {
-            yaku.push(YakuEntry {
-                yaku: Yaku::KokushiMusou,
-                han: 13,
-            });
-            mult += 1;
+        score_chiitoitsu(counts, ctx, rules)
+    } else {
+        None
+    };
+
+    // Build full tile counts (active closed hand + 4 copies per locked Ankan) for suit/class yaku
+    let mut full_counts = *counts;
+    for &ak in ankans {
+        if (ak as usize) < NUM_TILES {
+            full_counts[ak as usize] = full_counts[ak as usize].saturating_add(4);
         }
-        let (points, tier) = points_from_han_fu_with_win_type(0, 20, mult, rules, ctx.is_tsumo);
-        return Some(ScoreResult {
-            points,
-            han: mult * 13,
-            fu: 20,
-            yakuman_mult: mult,
-            tier,
-            yaku,
-            dora: 0,
-            akadora: 0,
-            uradora: 0,
-            kita_dora: 0,
-        });
     }
 
-    let mut best: Option<ScoreResult> = score_chiitoitsu(counts, ctx, rules);
-
     // 2. Standard 4-meld + 1-pair decompositions
-    let decomps = decompose_standard(counts);
+    let decomps = decompose_standard_with_ankans(counts, ankans);
     for (melds, pair) in decomps {
-        // Test every possible wait assignment where `win_tile` completes a meld or the pair
+        // Test every possible wait assignment where `win_tile` completes a non-locked meld or the pair
         if pair == win_tile {
             if let Some(cand) =
-                score_standard_decomp(counts, &melds, pair, WaitKind::Tanki, ctx, rules)
+                score_standard_decomp(&full_counts, &melds, pair, WaitKind::Tanki, ctx, rules)
             {
                 if best
                     .as_ref()
@@ -1197,7 +1377,8 @@ pub fn score_hand(
                 _ => None,
             };
             if let Some(w) = wait {
-                if let Some(cand) = score_standard_decomp(counts, &melds, pair, w, ctx, rules) {
+                if let Some(cand) = score_standard_decomp(&full_counts, &melds, pair, w, ctx, rules)
+                {
                     if best
                         .as_ref()
                         .is_none_or(|b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
@@ -1227,26 +1408,30 @@ fn comb_small(n: u32, k: u32) -> f64 {
     num / den
 }
 
-/// Exact 5-bucket hypergeometric uradora expected score (zero precomputed binary tables).
+/// Exact 5-bucket multivariate hypergeometric expected score over `num_unknown_indicators`
+/// (`0..=6`) unseen bonus indicators (unflipped Kandora and/or Uradora indicators).
 ///
-/// `wall_remaining` must hold the unseen tile counts excluding the 14 winning tiles and visible
-/// dora indicators (and any visible discards). For `num_uradora == 1` (standard solo mahjong),
-/// runs in ~30 ns and is mathematically exact.
-pub fn expected_score_with_uradora(
+/// Works for BOTH Riichi and Dama wins:
+/// - Standard post-flip Riichi: pass `num_unknown_indicators = dora_indicators.len()` (when `rules.uradora`).
+/// - Pre-flip Ankan evaluation: pass `1` for Dama (1 unflipped Kandora) or `1 + (D + 1) = D + 2`
+///   for Riichi (1 unflipped Kandora + `D + 1` Uradora).
+/// - All 4 copies of every locked Ankan in `ctx.locked_ankans()` are included in the tile buckets.
+pub fn expected_score_with_unknown_indicators(
     winning_counts: &[u8; NUM_TILES],
     wall_remaining: &[u8; NUM_TILES],
     ctx: &WinContext,
     rules: &Rules,
-    num_uradora: u8,
+    num_unknown_indicators: u8,
 ) -> Option<f64> {
     let mut base_ctx = *ctx;
     base_ctx.uradora = 0;
     let base = score_hand(winning_counts, &base_ctx, rules)?;
 
-    if base.yakuman_mult > 0 || !ctx.is_riichi || !rules.uradora || num_uradora == 0 {
+    if base.yakuman_mult > 0 || num_unknown_indicators == 0 {
         return Some(base.points as f64);
     }
 
+    let ankans = ctx.locked_ankans();
     // Partition unseen wall tiles into 5 buckets by how many matching dora tiles exist in the winning hand
     let mut buckets = [0u32; 5];
     let mut total_unseen = 0u32;
@@ -1261,16 +1446,24 @@ pub fn expected_score_with_uradora(
         } else {
             0
         };
-        let mult = winning_counts[dora_kind].saturating_add(extra_kita).min(4) as usize;
+        let extra_ankan: u8 = if ankans.iter().any(|&ak| (ak as usize) == dora_kind) {
+            4
+        } else {
+            0
+        };
+        let mult = winning_counts[dora_kind]
+            .saturating_add(extra_kita)
+            .saturating_add(extra_ankan)
+            .min(4) as usize;
         buckets[mult] += w;
         total_unseen += w;
     }
 
-    if total_unseen < (num_uradora as u32) {
+    if total_unseen < (num_unknown_indicators as u32) {
         return Some(base.points as f64);
     }
 
-    if num_uradora == 1 {
+    if num_unknown_indicators == 1 {
         let inv_w = 1.0 / (total_unseen as f64);
         let mut ev = 0.0f64;
         for (u, &bucket) in buckets.iter().enumerate() {
@@ -1290,10 +1483,10 @@ pub fn expected_score_with_uradora(
         return Some(ev);
     }
 
-    // General K in 2..=5 hypergeometric enumeration
-    let k = num_uradora.min(5) as u32;
+    // General K in 2..=6 hypergeometric enumeration
+    let k = num_unknown_indicators.min(6) as u32;
     let total_ways = comb_small(total_unseen, k);
-    let mut ura_probs = [0.0f64; 13];
+    let mut ura_probs = [0.0f64; 25];
 
     for k0 in 0..=k.min(buckets[0]) {
         let c0 = comb_small(buckets[0], k0);
@@ -1307,7 +1500,7 @@ pub fn expected_score_with_uradora(
                         continue;
                     }
                     let ways = c2 * comb_small(buckets[3], k3) * comb_small(buckets[4], k4);
-                    let u = (k1 + 2 * k2 + 3 * k3 + 4 * k4).min(12) as usize;
+                    let u = (k1 + 2 * k2 + 3 * k3 + 4 * k4).min(24) as usize;
                     ura_probs[u] += ways / total_ways;
                 }
             }
@@ -1328,6 +1521,22 @@ pub fn expected_score_with_uradora(
         }
     }
     Some(ev)
+}
+
+/// Exact 5-bucket hypergeometric uradora expected score for Riichi wins.
+pub fn expected_score_with_uradora(
+    winning_counts: &[u8; NUM_TILES],
+    wall_remaining: &[u8; NUM_TILES],
+    ctx: &WinContext,
+    rules: &Rules,
+    num_uradora: u8,
+) -> Option<f64> {
+    let eff = if ctx.is_riichi && rules.uradora {
+        num_uradora
+    } else {
+        0
+    };
+    expected_score_with_unknown_indicators(winning_counts, wall_remaining, ctx, rules, eff)
 }
 
 /// Convenience helper for scoring a `HandCounts`.
@@ -1361,6 +1570,8 @@ mod tests {
             akadora: 0,
             uradora: 0,
             kita_dora: 0,
+            ankans: [0; 4],
+            ankan_count: 0,
         }
     }
 
@@ -1557,5 +1768,82 @@ mod tests {
         ctx_ron_noyaku.is_riichi = true;
         let res_child_r = score_hand(&h.counts, &ctx_ron_noyaku, &child_rules).unwrap();
         assert_eq!(res_child_r.points, 8000);
+    }
+
+    #[test]
+    fn test_ankan_scoring_fu_yaku_dora_and_riichi_okurikan() {
+        let mut rules = Rules::mahjong_soul();
+        rules.seat_wind = Wind::South;
+
+        // 1. Terminal Ankan (1m) + 3 sequences + pair (11 tiles closed): 234p 567p 234s 88s, win on 4s
+        //    Base 20 + tsumo 2 + 1m Ankan 32 = 54 -> 60 fu! MenzenTsumo (1 han) + 4 dora (9m ind -> 1m dora!) = 5 han Mangan
+        let h_1kan = HandCounts::from_mpsz("234567p23488s").unwrap();
+        let ankans1 = [TILE_1M as u8];
+        let dora_cnt =
+            count_dora_for_with_ankans(&h_1kan.counts, &ankans1, &[TILE_9M as u8], false, 0);
+        assert_eq!(dora_cnt, 4);
+        let mut ctx = base_ctx(21); // 4s
+        ctx.is_tsumo = true;
+        ctx.ankans = [TILE_1M as u8, 0, 0, 0];
+        ctx.ankan_count = 1;
+        let res_no_dora = score_hand(&h_1kan.counts, &ctx, &rules).unwrap();
+        assert_eq!(res_no_dora.han, 1); // MenzenTsumo only (Pinfu blocked by Ankan!)
+        assert_eq!(res_no_dora.fu, 60);
+        assert!(!res_no_dora.yaku.iter().any(|y| y.yaku == Yaku::Pinfu));
+
+        // 2. Simple Ankan (5m) + Tanyao + 2 more closed triplets -> Sanankou + Tanyao + MenzenTsumo
+        let h_sanankou = HandCounts::from_mpsz("222p333s678s44p").unwrap();
+        let mut ctx_s = base_ctx(25); // 8s
+        ctx_s.is_tsumo = true;
+        ctx_s.ankans = [4, 0, 0, 0]; // 5m
+        ctx_s.ankan_count = 1;
+        let res_s = score_hand(&h_sanankou.counts, &ctx_s, &rules).unwrap();
+        assert!(res_s.yaku.iter().any(|y| y.yaku == Yaku::Tanyao));
+        assert!(res_s.yaku.iter().any(|y| y.yaku == Yaku::Sanankou));
+
+        // 3. Sankantsu (3 Ankans) & Suukantsu (4 Ankans -> Yakuman + Suuankou Tanki)
+        let h_3kan = HandCounts::from_mpsz("234s88p").unwrap();
+        let mut ctx_3 = base_ctx(21); // 4s
+        ctx_3.is_tsumo = true;
+        ctx_3.ankans = [0, 9, 18, 0]; // 1m, 1p, 1s
+        ctx_3.ankan_count = 3;
+        let res_3 = score_hand(&h_3kan.counts, &ctx_3, &rules).unwrap();
+        assert!(res_3.yaku.iter().any(|y| y.yaku == Yaku::Sankantsu));
+        assert!(res_3.yaku.iter().any(|y| y.yaku == Yaku::Sanankou));
+
+        let h_4kan = HandCounts::from_mpsz("88p").unwrap();
+        let mut ctx_4 = base_ctx(16); // 8p tanki
+        ctx_4.is_tsumo = true;
+        ctx_4.ankans = [0, 9, 18, 27];
+        ctx_4.ankan_count = 4;
+        let res_4 = score_hand(&h_4kan.counts, &ctx_4, &rules).unwrap();
+        assert!(res_4.yaku.iter().any(|y| y.yaku == Yaku::Suukantsu));
+        assert!(res_4.yakuman_mult >= 2);
+
+        // 4. Unknown indicator EV: Dama with 1 unflipped Kandora > Dama with 0
+        let mut wall = [4u8; NUM_TILES];
+        wall[TILE_1M] = 0; // 4 locked in Ankan
+        wall[TILE_9M] = 4; // 9m indicator makes 1m (4 copies!) dora
+        let ev_dama_0 =
+            expected_score_with_unknown_indicators(&h_1kan.counts, &wall, &ctx, &rules, 0).unwrap();
+        let ev_dama_1 =
+            expected_score_with_unknown_indicators(&h_1kan.counts, &wall, &ctx, &rules, 1).unwrap();
+        assert!(ev_dama_1 > ev_dama_0);
+
+        // 5. Riichi Okuri-kan strict legality:
+        //    Legal: isolated triplet 111m + 234p + 567s + 23p + 88s drawing 1m
+        let legal_h = HandCounts::from_mpsz("111m22334p56788s").unwrap();
+        assert!(is_valid_riichi_ankan(&legal_h.counts, &[], TILE_1M as u8));
+        //    Illegal (wait-changing): 22234m + 567p + 234s + 88s drawing 2m
+        let wait_chg = HandCounts::from_mpsz("22234m567p23488s").unwrap();
+        assert!(!is_valid_riichi_ankan(&wait_chg.counts, &[], 1));
+        //    Illegal (decomposition-changing): 111234m + 567p + 234s + 88s drawing 1m
+        //    (wait on 1/4m before vs only 1/4m? 1m wait disappears AND 123m decomposition breaks)
+        let decomp_chg = HandCounts::from_mpsz("111234m567p23488s").unwrap();
+        assert!(!is_valid_riichi_ankan(
+            &decomp_chg.counts,
+            &[],
+            TILE_1M as u8
+        ));
     }
 }

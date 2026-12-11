@@ -3,6 +3,7 @@ import {
   gradeFromEvRatio,
   sortTiles,
   tileKey,
+  type AnkanAnalysis,
   type AssistGrade,
   type DiscardAnalysis,
   type EvOptions,
@@ -32,9 +33,11 @@ export interface EnrichedHandAnalysis {
   canRiichi: boolean;
   candidates: EnrichedDiscardCandidate[];
   kitaCandidate: KitaAnalysis | null;
+  ankanCandidates: AnkanAnalysis[];
   bestEv: number;
   bestCandidate: EnrichedDiscardCandidate | null;
   bestIsKita: boolean;
+  bestAnkan: AnkanAnalysis | null;
 }
 
 export function removeOneTile(hand14: Tile[], target: Tile): Tile[] {
@@ -78,6 +81,8 @@ export async function enrichAnalysisWithRiichi(params: {
   discardsBeforeKinds: number[];
   turn: number;
   kitaDora?: number;
+  ankans?: number[];
+  ankanAkadora?: number;
   canRiichi: boolean;
   rules: Rules;
   options: EvOptions;
@@ -93,6 +98,8 @@ export async function enrichAnalysisWithRiichi(params: {
     discardsBeforeKinds,
     turn,
     kitaDora = 0,
+    ankans = [],
+    ankanAkadora = 0,
     canRiichi,
     rules,
     options,
@@ -139,6 +146,8 @@ export async function enrichAnalysisWithRiichi(params: {
             discarded_kinds: [...discardsBeforeKinds, c.discard.kind],
             turn,
             kita_dora: kitaDora,
+            ankans,
+            ankan_akadora: ankanAkadora,
             rules,
             options,
           });
@@ -193,6 +202,12 @@ export async function enrichAnalysisWithRiichi(params: {
   if (rawKita && rawKita.ev_computed && rawKita.expected_score > bestEv) {
     bestEv = rawKita.expected_score;
   }
+  const rawAnkans = analysis.ankan_candidates ?? [];
+  for (const ak of rawAnkans) {
+    if (ak.ev_computed && ak.expected_score > bestEv) {
+      bestEv = ak.expected_score;
+    }
+  }
 
   rawCandidates.sort((a, b) => {
     if (a.cand.ev_computed !== b.cand.ev_computed) {
@@ -227,20 +242,45 @@ export async function enrichAnalysisWithRiichi(params: {
       }
     : null;
 
+  const ankanCandidates: AnkanAnalysis[] = rawAnkans
+    .map((ak) => ({
+      ...ak,
+      ev_loss: ak.ev_computed ? Math.max(0, bestEv - ak.expected_score) : 0,
+      grade: ak.ev_computed ? gradeFromEvRatio(ak.expected_score, bestEv) : ak.grade,
+    }))
+    .sort((a, b) => {
+      if (a.ev_computed !== b.ev_computed) return a.ev_computed ? -1 : 1;
+      if (a.ev_computed && Math.abs(b.expected_score - a.expected_score) > 1e-4) {
+        return b.expected_score - a.expected_score;
+      }
+      return a.shanten - b.shanten;
+    });
+
+  const topAnkan = ankanCandidates[0] ?? null;
+  const bestDiscardEv = candidates[0]?.cand.ev_computed ? candidates[0].effectiveEv : -Infinity;
+  const kitaEv = kitaCandidate?.ev_computed ? kitaCandidate.expected_score : -Infinity;
+  const topAnkanEv = topAnkan?.ev_computed ? topAnkan.expected_score : -Infinity;
+
   const bestIsKita = Boolean(
     kitaCandidate &&
     kitaCandidate.ev_computed &&
-    (!candidates[0]?.cand.ev_computed ||
-      kitaCandidate.expected_score >= candidates[0].effectiveEv - 1e-4),
+    kitaEv >= bestDiscardEv - 1e-4 &&
+    kitaEv >= topAnkanEv - 1e-4,
   );
+  const bestAnkan =
+    !bestIsKita && topAnkan && topAnkan.ev_computed && topAnkanEv >= bestDiscardEv - 1e-4
+      ? topAnkan
+      : null;
 
   return {
     analysis,
     canRiichi: canRiichi && turn < analysis.max_turns,
     candidates,
     kitaCandidate,
+    ankanCandidates,
     bestEv,
     bestCandidate: candidates[0] ?? null,
     bestIsKita,
+    bestAnkan,
   };
 }

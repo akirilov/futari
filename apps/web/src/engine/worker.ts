@@ -1,11 +1,13 @@
 import * as Comlink from 'comlink';
 import initWasm, {
   analyze_discards_js,
+  check_riichi_ankan_js,
   compute_detailed_analysis_js,
   compute_shanten_js,
   compute_ukeire_js,
   deal_hand_js,
   estimate_yaku_odds_js,
+  evaluate_riichi_ankan_js,
   evaluate_riichi_js,
   find_isolated_honor_js,
   format_mpsz_js,
@@ -23,6 +25,7 @@ import type {
   EvOptions,
   HandAnalysisResult,
   HandRecord,
+  RiichiAnkanDecisionResult,
   RiichiDecisionResult,
   Rules,
   ScoreResult,
@@ -55,21 +58,22 @@ const workerApi = {
     return deal_hand_js(rules, seed) as DealtHand;
   },
 
-  async computeShanten(tiles: Tile[]): Promise<number> {
+  async computeShanten(tiles: Tile[], lockedMelds = 0): Promise<number> {
     await ensureReady();
-    return compute_shanten_js(tiles);
+    return compute_shanten_js(tiles, lockedMelds);
   },
 
   async computeUkeire(
     tiles: Tile[],
     visibleOutside: number[],
+    lockedMelds = 0,
   ): Promise<{
     shanten: number;
     tiles: { kind: number; remaining: number }[];
     total_count: number;
   }> {
     await ensureReady();
-    return compute_ukeire_js(tiles, visibleOutside) as {
+    return compute_ukeire_js(tiles, visibleOutside, lockedMelds) as {
       shanten: number;
       tiles: { kind: number; remaining: number }[];
       total_count: number;
@@ -84,6 +88,8 @@ const workerApi = {
     discarded_kinds?: number[];
     turn: number;
     kita_dora?: number;
+    ankans?: number[];
+    ankan_akadora?: number;
     rules: Rules;
     options: EvOptions;
   }): Promise<HandAnalysisResult> {
@@ -99,11 +105,36 @@ const workerApi = {
     discarded_kinds?: number[];
     turn: number;
     kita_dora?: number;
+    ankans?: number[];
+    ankan_akadora?: number;
     rules: Rules;
     options?: EvOptions;
   }): Promise<RiichiDecisionResult> {
     await ensureReady();
     return evaluate_riichi_js(params) as RiichiDecisionResult;
+  },
+
+  async checkRiichiAnkan(hand13: Tile[], ankans: number[], drawnKind: number): Promise<boolean> {
+    await ensureReady();
+    return Boolean(check_riichi_ankan_js(hand13, ankans, drawnKind));
+  },
+
+  async evaluateRiichiAnkan(params: {
+    hand13: Tile[];
+    drawn_tile: Tile;
+    dora_indicators: number[];
+    visible_outside: number[];
+    visible_akadora: number;
+    discarded_kinds?: number[];
+    turn: number;
+    kita_dora?: number;
+    ankans?: number[];
+    ankan_akadora?: number;
+    rules: Rules;
+    options?: EvOptions;
+  }): Promise<RiichiAnkanDecisionResult> {
+    await ensureReady();
+    return evaluate_riichi_ankan_js(params) as RiichiAnkanDecisionResult;
   },
 
   async scoreHand(params: {
@@ -118,6 +149,8 @@ const workerApi = {
     is_rinshan?: boolean;
     is_tenhou: boolean;
     kita_dora?: number;
+    ankans?: number[];
+    ankan_akadora?: number;
     rules: Rules;
   }): Promise<ScoreResult | null> {
     await ensureReady();

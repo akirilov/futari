@@ -7,24 +7,27 @@ pub mod tile;
 pub mod yaku_odds;
 
 pub use ev::{
-    analyze_discards, analyze_discards_with_kita, effective_cutoff_hazard,
-    effective_realistic_k_riichi, evaluate_riichi_decision, evaluate_riichi_decision_with_kita,
-    furiten_penalty_ratio, houou_opponent_cutoff_hazard, houou_sanma_opponent_cutoff_hazard,
-    is_tenpai_furiten, wait_ron_weight, AssistGrade, DiscardAnalysis, EvModel, EvOptions,
-    FuritenMode, HandAnalysisResult, KitaAnalysis, RiichiDecisionResult, DEFAULT_FURITEN_K,
-    DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI,
-    KO_CUTOFF_SCALE, KO_K_RIICHI_OPP_SCALE, OYA_CUTOFF_SCALE, OYA_K_RIICHI_OPP_SCALE,
-    RIICHI_STICK_COST,
+    analyze_discards, analyze_discards_full, analyze_discards_with_kita, effective_cutoff_hazard,
+    effective_realistic_k_riichi, evaluate_riichi_ankan_decision, evaluate_riichi_decision,
+    evaluate_riichi_decision_full, evaluate_riichi_decision_with_kita, furiten_penalty_ratio,
+    houou_opponent_cutoff_hazard, houou_sanma_opponent_cutoff_hazard, is_tenpai_furiten,
+    is_tenpai_furiten_with_melds, wait_ron_weight, AnkanAnalysis, AssistGrade, DiscardAnalysis,
+    EvModel, EvOptions, FuritenMode, HandAnalysisResult, KitaAnalysis, RiichiAnkanDecisionResult,
+    RiichiDecisionResult, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP,
+    DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI, KO_CUTOFF_SCALE, KO_K_RIICHI_OPP_SCALE,
+    OYA_CUTOFF_SCALE, OYA_K_RIICHI_OPP_SCALE, RIICHI_STICK_COST,
 };
 pub use rules::{PracticeMode, RulePreset, Rules, Wind};
 pub use scoring::{
-    count_dora, count_dora_for, expected_score_with_uradora, points_from_han_fu, score_hand,
-    score_hand_counts, tsumo_total_from_base_for, LimitTier, ScoreResult, WinContext, Yaku,
-    YakuEntry,
+    count_dora, count_dora_for, count_dora_for_with_ankans, expected_score_with_unknown_indicators,
+    expected_score_with_uradora, is_valid_riichi_ankan, pack_ankans, points_from_han_fu,
+    score_hand, score_hand_counts, tsumo_total_from_base_for, LimitTier, ScoreResult, WinContext,
+    Yaku, YakuEntry,
 };
 pub use shanten::{
-    chiitoitsu_shanten, init_tables, kokushi_shanten, shanten, standard_shanten, ukeire,
-    ukeire_from_hand, UkeireResult, UkeireTile,
+    chiitoitsu_shanten, init_tables, kokushi_shanten, shanten, shanten_with_melds,
+    standard_shanten, standard_shanten_with_melds, ukeire, ukeire_from_hand,
+    ukeire_from_hand_with_melds, ukeire_with_melds, UkeireResult, UkeireTile,
 };
 pub use sim::{
     compute_detailed_analysis, deal_hand, find_isolated_non_dora_honor,

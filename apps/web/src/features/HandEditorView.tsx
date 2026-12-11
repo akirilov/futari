@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Play, Share2, Trash2, Upload } from 'lucide-react';
+import { ClipboardPaste, Link2, Play, Share2, Trash2, Upload } from 'lucide-react';
 import { getEngine } from '../engine/adapter';
 import {
   encodeQuizUrl,
+  getWindSequence,
   kindToMpsz,
   sortTiles,
   type CustomScenario,
@@ -13,7 +14,9 @@ import type { AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
 
 interface HandEditorViewProps {
+  isActive?: boolean;
   settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onLoadScenario: (scenario: CustomScenario, quizMode: boolean) => void;
   onNotify: (msg: string) => void;
 }
@@ -72,7 +75,9 @@ function isDisallowedInSanma(tile: Tile): boolean {
 }
 
 export const HandEditorView: React.FC<HandEditorViewProps> = ({
+  isActive = true,
   settings,
+  onUpdateSettings,
   onLoadScenario,
   onNotify,
 }) => {
@@ -90,9 +95,44 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   const [discards, setDiscards] = useState<Tile[]>([]);
   const [turn, setTurn] = useState<number>(6);
   const [kitaCount, setKitaCount] = useState<number>(0);
-  const [textInput, setTextInput] = useState<string>(() =>
-    isSanma ? '11m406p235678s114z' : '234m406p235678s11z',
-  );
+  const [textInput, setTextInput] = useState<string>('');
+
+  const handleSetSanma = (nextSanma: boolean) => {
+    if (nextSanma === isSanma) return;
+    if (nextSanma) {
+      const removedHand = hand.filter(isDisallowedInSanma).length;
+      const removedDiscards = discards.filter(isDisallowedInSanma).length;
+      const badDora = isDisallowedInSanma(doraIndicator);
+      if (removedHand > 0) {
+        setHand((prev) => prev.filter((tile) => !isDisallowedInSanma(tile)));
+      }
+      if (removedDiscards > 0) {
+        setDiscards((prev) => prev.filter((tile) => !isDisallowedInSanma(tile)));
+      }
+      if (badDora) {
+        setDoraIndicator({ kind: 9, is_red: false });
+      }
+      if (removedHand + removedDiscards > 0 || badDora) {
+        onNotify(t('mahjong:editor_sanma_trimmed'));
+      }
+    }
+    const nextSeatWind =
+      nextSanma && settings.rules.seat_wind === 'north' ? 'west' : settings.rules.seat_wind;
+    const nextSeq = getWindSequence(settings.windMode, nextSanma);
+    const nextKyokuIndex = nextSeq
+      ? Math.min(settings.windKyokuIndex, nextSeq.length - 1)
+      : settings.windKyokuIndex;
+    const nextSlot = nextSeq ? nextSeq[nextKyokuIndex] : null;
+    onUpdateSettings({
+      windKyokuIndex: nextKyokuIndex,
+      rules: {
+        ...settings.rules,
+        sanma: nextSanma,
+        round_wind: nextSlot ? nextSlot.roundWind : settings.rules.round_wind,
+        seat_wind: nextSlot ? nextSlot.seatWind : nextSeatWind,
+      },
+    });
+  };
 
   const paletteRows = useMemo(
     () =>
@@ -126,8 +166,9 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     }
   }, [kitaCount, maxKitaAllowed]);
 
-  // DEL clears discards (classic HMR parity)
+  // DEL clears discards (classic HMR parity) when Hand Editor tab is active
   useEffect(() => {
+    if (!isActive) return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return;
@@ -138,7 +179,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [isActive]);
 
   const canAddTile = (tile: Tile): boolean => {
     if (usedCounts.counts[tile.kind] >= 4) return false;
@@ -175,9 +216,14 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     }
   };
 
-  const handleParseText = async () => {
+  const applyScenarioText = async (raw: string, sourceLabel?: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      onNotify('Paste an MPSZ hand (e.g. 1111m22334p56788s) or .hmr scenario first.');
+      return;
+    }
     try {
-      const sc = await engine.parseScenario(textInput);
+      const sc = await engine.parseScenario(trimmed);
       const imported = sc.hand.slice(0, 14);
       if (
         isSanma &&
@@ -194,9 +240,23 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       if (sc.dora_indicators.length > 0) setDoraIndicator(sc.dora_indicators[0]);
       setDiscards(sc.discards);
       setTurn(sc.turn);
-      onNotify('Loaded scenario from text!');
+      onNotify(sourceLabel ? `Imported ${sourceLabel}` : 'Loaded scenario from MPSZ!');
     } catch (err) {
       onNotify(`Parse error: ${String(err)}`);
+    }
+  };
+
+  const handleParseText = async () => {
+    await applyScenarioText(textInput);
+  };
+
+  const handlePasteFromClipboard = async () => {
+    try {
+      const clip = await navigator.clipboard.readText();
+      setTextInput(clip);
+      await applyScenarioText(clip);
+    } catch {
+      onNotify('Clipboard read unavailable; paste directly into the MPSZ box.');
     }
   };
 
@@ -210,29 +270,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     }
     const content = await file.text();
     setTextInput(content);
-    try {
-      const sc = await engine.parseScenario(content);
-      const imported = sc.hand.slice(0, 14);
-      if (
-        isSanma &&
-        [...imported, ...sc.dora_indicators, ...sc.discards].some(isDisallowedInSanma)
-      ) {
-        onNotify(t('mahjong:editor_sanma_invalid_tiles'));
-        e.target.value = '';
-        return;
-      }
-      setHand(
-        imported.length === 14
-          ? [...sortTiles(imported.slice(0, 13)), imported[13]]
-          : sortTiles(imported),
-      );
-      if (sc.dora_indicators.length > 0) setDoraIndicator(sc.dora_indicators[0]);
-      setDiscards(sc.discards);
-      setTurn(sc.turn);
-      onNotify(`Imported ${file.name}`);
-    } catch (err) {
-      onNotify(`Could not parse ${file.name}: ${String(err)}`);
-    }
+    await applyScenarioText(content, file.name);
     e.target.value = '';
   };
 
@@ -257,9 +295,9 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     );
   };
 
-  const handleCopyQuizUrl = async () => {
+  const handleCopyShareUrl = async (quizMode: boolean) => {
     if (hand.length !== 14) {
-      onNotify('Place 14 tiles to generate a What-to-Discard quiz link.');
+      onNotify('Place 14 tiles to generate a shareable position link.');
       return;
     }
     if (isSanma && [...hand, doraIndicator, ...discards].some(isDisallowedInSanma)) {
@@ -274,7 +312,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       doraMpsz,
       turn,
       preset: settings.rules.preset,
-      quiz: true,
+      quiz: quizMode,
       discardsMpsz: discardsMpsz || undefined,
       mode: settings.rules.mode,
       evModel: settings.evModel,
@@ -285,7 +323,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     });
     try {
       await navigator.clipboard.writeText(url);
-      onNotify('Copied spoiler-free Quiz link!');
+      onNotify(quizMode ? t('common:copied_quiz_toast') : t('common:copied_position_toast'));
     } catch {
       onNotify('Clipboard unavailable; copy the URL from the address bar.');
     }
@@ -295,13 +333,41 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     <div className="mx-auto max-w-5xl space-y-4">
       <div className="futari-panel p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-lg font-bold">{t('mahjong:editor_title')}</h2>
-            {isSanma && (
-              <span className="rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
-                3P SANMA
-              </span>
-            )}
+            {/* 4P | 3P Segmented Toggle right inside Hand Editor */}
+            <div
+              role="group"
+              aria-label={t('mahjong:players_toggle_label')}
+              className="inline-flex h-7 items-stretch overflow-hidden rounded-lg border border-white/15 bg-black/25 p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={!isSanma}
+                onClick={() => handleSetSanma(false)}
+                title={t('mahjong:players_4p_title')}
+                className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
+                  !isSanma
+                    ? 'bg-emerald-400 text-slate-950 shadow-sm'
+                    : 'text-slate-200/80 hover:bg-white/10'
+                }`}
+              >
+                4P
+              </button>
+              <button
+                type="button"
+                aria-pressed={isSanma}
+                onClick={() => handleSetSanma(true)}
+                title={t('mahjong:players_3p_title')}
+                className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
+                  isSanma
+                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                    : 'text-slate-200/80 hover:bg-white/10'
+                }`}
+              >
+                3P
+              </button>
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
             <label className="futari-btn-secondary inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs">
@@ -316,7 +382,15 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
             </label>
             <button
               type="button"
-              onClick={() => void handleCopyQuizUrl()}
+              onClick={() => void handleCopyShareUrl(false)}
+              className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              {t('common:btn_share_position')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyShareUrl(true)}
               className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             >
               <Share2 className="h-3.5 w-3.5" />
@@ -334,23 +408,34 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         </div>
 
         {/* MPSZ / .hmr Paste Input */}
-        <div className="mb-5 flex flex-wrap gap-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleParseText();
+          }}
+          className="mb-5 flex flex-wrap items-center gap-2"
+        >
           <input
             type="text"
             dir="ltr"
             value={textInput}
             onChange={(e) => setTextInput(e.target.value)}
             placeholder={t('mahjong:editor_mpsz_placeholder')}
-            className="futari-input flex-1 font-mono text-sm"
+            aria-label={t('mahjong:editor_mpsz_placeholder')}
+            className="futari-input min-w-[220px] flex-1 font-mono text-sm"
           />
           <button
             type="button"
-            onClick={() => void handleParseText()}
-            className="futari-btn-secondary px-4 py-2 text-xs font-semibold"
+            onClick={() => void handlePasteFromClipboard()}
+            className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold"
           >
+            <ClipboardPaste className="h-3.5 w-3.5" />
+            {t('mahjong:editor_paste_mpsz')}
+          </button>
+          <button type="submit" className="futari-btn-secondary px-4 py-2 text-xs font-semibold">
             {t('mahjong:editor_load_mpsz')}
           </button>
-        </div>
+        </form>
 
         {/* Target Switcher & Turn Spinner */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -399,8 +484,18 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
             )}
             <button
               type="button"
+              onClick={() => setHand([])}
+              disabled={hand.length === 0}
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs disabled:opacity-40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t('mahjong:editor_clear_hand')}
+            </button>
+            <button
+              type="button"
               onClick={() => setDiscards([])}
-              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+              disabled={discards.length === 0}
+              className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs disabled:opacity-40"
             >
               <Trash2 className="h-3.5 w-3.5" />
               {t('mahjong:editor_clear_discards')}

@@ -20,13 +20,14 @@ import {
   type DiscardAnalysis,
   type HandRecord,
   type PracticeMode,
+  type RiichiAnkanDecisionResult,
   type RiichiDecisionResult,
   type ScoreResult,
   type Tile,
   type TurnActionKind,
   type TurnLogEntry,
 } from '../engine/types';
-import { buildVisibleStats } from '../engine/handUtils';
+import { ankanAkadoraMask, buildVisibleStats } from '../engine/handUtils';
 import {
   computeRemainingCounts,
   enrichAnalysisWithRiichi,
@@ -57,6 +58,8 @@ interface GameSnapshot {
   turn: number;
   discards: DiscardEntry[];
   kitaTiles: Tile[];
+  ankans: Tile[][];
+  kanIdx: number;
   rinshanIdx: number;
   lastDrawWasRinshan: boolean;
   ippatsuCanceled: boolean;
@@ -73,7 +76,10 @@ interface GameSnapshot {
 
 const TILE_NORTH = 30;
 
-type QuizPick = { kind: 'discard'; tile: Tile; declaredRiichi: boolean } | { kind: 'kita' };
+type QuizPick =
+  | { kind: 'discard'; tile: Tile; declaredRiichi: boolean }
+  | { kind: 'kita' }
+  | { kind: 'ankan'; tile: Tile };
 
 interface PlayViewProps {
   isActive?: boolean;
@@ -119,11 +125,20 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   const [analysis, setAnalysis] = useState<EnrichedHandAnalysis | null>(null);
   const [analysisKitaCount, setAnalysisKitaCount] = useState<number>(0);
+  const [analysisAnkanCount, setAnalysisAnkanCount] = useState<number>(0);
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [showEvPanel, setShowEvPanel] = useState<boolean>(true);
   const [manualEvTurn, setManualEvTurn] = useState<number | null>(null);
   const [riichiArmed, setRiichiArmed] = useState<boolean>(false);
   const [riichiModal, setRiichiModal] = useState<RiichiDecisionResult | null>(null);
+  const [ankanPickerOpen, setAnkanPickerOpen] = useState<boolean>(false);
+  const [riichiAnkanPrompt, setRiichiAnkanPrompt] = useState<{
+    tile: Tile;
+    turn: number;
+    kanIdx: number;
+    decision: RiichiAnkanDecisionResult;
+  } | null>(null);
+  const dismissedRiichiAnkanKeyRef = useRef<string | null>(null);
   const [windModalOpen, setWindModalOpen] = useState<boolean>(false);
   const [oddsModalOpen, setOddsModalOpen] = useState<boolean>(false);
   const [openModeHelp, setOpenModeHelp] = useState<ModeHelpId | null>(null);
@@ -303,6 +318,24 @@ export const PlayView: React.FC<PlayViewProps> = ({
           placedRed |= rBit;
           safeRinshanDraws.push(cand);
         }
+        const safeKandora: Tile[] = [];
+        for (const cand of d.kandora_indicators ?? []) {
+          const rBit = tileAkadoraBit(cand);
+          if (placedCounts[cand.kind] >= 4) continue;
+          if (rBit !== 0 && (placedRed & rBit) !== 0) continue;
+          placedCounts[cand.kind] += 1;
+          placedRed |= rBit;
+          safeKandora.push(cand);
+        }
+        const safeKanUra: Tile[] = [];
+        for (const cand of d.kan_uradora_indicators ?? []) {
+          const rBit = tileAkadoraBit(cand);
+          if (placedCounts[cand.kind] >= 4) continue;
+          if (rBit !== 0 && (placedRed & rBit) !== 0) continue;
+          placedCounts[cand.kind] += 1;
+          placedRed |= rBit;
+          safeKanUra.push(cand);
+        }
         const customDealt: DealtHand = {
           ...d,
           hand13: h13,
@@ -311,6 +344,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
             ? [drawn, ...safeFutureDraws.slice(0, Math.max(0, d.draws.length - 1))]
             : safeFutureDraws,
           rinshan_draws: safeRinshanDraws,
+          kandora_indicators: safeKandora,
+          kan_uradora_indicators: safeKanUra,
         };
         const all14 = drawn ? [...h13, drawn] : h13;
         const sh = await engine.computeShanten(all14);
@@ -323,6 +358,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
         setInitialMpsz(mpsz);
         setQuizLocked(custom.quizMode);
         setShowEvPanel(!custom.quizMode);
+        setAnkanPickerOpen(false);
+        setRiichiAnkanPrompt(null);
+        dismissedRiichiAnkanKeyRef.current = null;
         setCursorIdx(drawn ? 13 : 0);
         setGame({
           hand13: h13,
@@ -330,6 +368,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
           turn: sc.turn,
           discards: sc.discards.map((tile, idx) => ({ tile, isRiichi: false, turn: idx + 1 })),
           kitaTiles: initialKitaTiles,
+          ankans: [],
+          kanIdx: 0,
           rinshanIdx: 0,
           lastDrawWasRinshan: false,
           ippatsuCanceled: false,
@@ -378,6 +418,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setCurrentShanten(sh);
       setInitialMpsz(mpsz);
       setQuizLocked(false);
+      setAnkanPickerOpen(false);
+      setRiichiAnkanPrompt(null);
+      dismissedRiichiAnkanKeyRef.current = null;
       setCursorIdx(13);
       setGame({
         hand13: h13,
@@ -385,6 +428,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
         turn: 1,
         discards: [],
         kitaTiles: [],
+        ankans: [],
+        kanIdx: 0,
         rinshanIdx: 0,
         lastDrawWasRinshan: false,
         ippatsuCanceled: false,
@@ -461,6 +506,51 @@ export const PlayView: React.FC<PlayViewProps> = ({
     return game.drawn ? [...game.hand13, game.drawn] : [...game.hand13];
   }, [game]);
 
+  const activeDoraIndicators = useMemo(() => {
+    if (!dealt) return [] as Tile[];
+    const extra = (dealt.kandora_indicators ?? []).slice(0, game?.ankans.length ?? 0);
+    return [dealt.dora_indicator, ...extra];
+  }, [dealt, game?.ankans.length]);
+
+  const activeUradoraIndicators = useMemo(() => {
+    if (!dealt) return [] as Tile[];
+    const extra = (dealt.kan_uradora_indicators ?? []).slice(0, game?.ankans.length ?? 0);
+    return [dealt.uradora_indicator, ...extra];
+  }, [dealt, game?.ankans.length]);
+
+  const lockedAnkanKinds = useMemo(
+    () => (game?.ankans ?? []).map((q) => q[0].kind),
+    [game?.ankans],
+  );
+  const lockedAnkanAka = useMemo(() => ankanAkadoraMask(game?.ankans ?? []), [game?.ankans]);
+  const lockedAnkanFlat = useMemo(() => (game?.ankans ?? []).flat(), [game?.ankans]);
+
+  const ankanEnabled = settings.rules.ankan !== false && settings.rules.mode !== 'kokushi';
+
+  // Tile kinds currently held as 4-of-a-kind in hand14 eligible for Ankan (before Riichi)
+  const ankanQuadKinds = useMemo(() => {
+    if (!ankanEnabled || !game || !dealt || game.finished !== 'playing' || !game.drawn) {
+      return [] as number[];
+    }
+    if (game.riichi || game.ankans.length >= 4) return [];
+    if (
+      !quizLocked &&
+      (game.rinshanIdx >= (dealt.rinshan_draws?.length ?? 0) ||
+        game.kanIdx >= (dealt.kandora_indicators?.length ?? 0))
+    ) {
+      return [];
+    }
+    const counts = new Array<number>(34).fill(0);
+    for (const t of hand14) counts[t.kind] += 1;
+    const quads: number[] = [];
+    for (let k = 0; k < 34; k++) {
+      if (counts[k] === 4 && !lockedAnkanKinds.includes(k)) {
+        quads.push(k);
+      }
+    }
+    return quads;
+  }, [ankanEnabled, dealt, game, hand14, lockedAnkanKinds, quizLocked]);
+
   // Run analysis automatically when Assist Mode or EV panel is active (unless quiz-locked)
   const runAnalysis = useCallback(
     async (forceDeep = false) => {
@@ -469,10 +559,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setAnalyzing(true);
       try {
         const all14 = [...game.hand13, game.drawn];
+        const doraKinds = activeDoraIndicators.map((d) => d.kind);
         const { vis, visAka } = buildVisibleStats(
-          dealt.dora_indicator,
+          activeDoraIndicators,
           game.discards,
           game.kitaTiles,
+          lockedAnkanFlat,
         );
         const maxEvShanten = forceDeep
           ? 3
@@ -484,12 +576,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
         const kitaDora = game.kitaTiles.length;
         const res = await engine.analyzeDiscards({
           hand14: all14,
-          dora_indicators: [dealt.dora_indicator.kind],
+          dora_indicators: doraKinds,
           visible_outside: vis,
           visible_akadora: visAka,
           discarded_kinds: discardsBeforeKinds,
           turn: game.turn,
           kita_dora: kitaDora,
+          ankans: lockedAnkanKinds,
+          ankan_akadora: lockedAnkanAka,
           rules: settings.rules,
           options: evOptions,
         });
@@ -498,12 +592,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
           engine,
           analysis: res,
           hand14: all14,
-          doraIndicators: [dealt.dora_indicator.kind],
+          doraIndicators: doraKinds,
           visibleOutside: vis,
           visibleAkadora: visAka,
           discardsBeforeKinds,
           turn: game.turn,
           kitaDora,
+          ankans: lockedAnkanKinds,
+          ankanAkadora: lockedAnkanAka,
           canRiichi: !game.riichi && game.turn < dealt.draws.length,
           rules: settings.rules,
           options: evOptions,
@@ -511,6 +607,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         if (analysisReqId.current === reqId) {
           setAnalysis(enriched);
           setAnalysisKitaCount(kitaDora);
+          setAnalysisAnkanCount(lockedAnkanKinds.length);
           setCurrentShanten(res.current_shanten);
         }
       } finally {
@@ -519,7 +616,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
         }
       }
     },
-    [dealt, engine, game, quizLocked, settings],
+    [
+      activeDoraIndicators,
+      dealt,
+      engine,
+      game,
+      lockedAnkanAka,
+      lockedAnkanFlat,
+      lockedAnkanKinds,
+      quizLocked,
+      settings,
+    ],
   );
 
   useEffect(() => {
@@ -534,6 +641,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   }, [
     game?.turn,
     game?.kitaTiles.length,
+    game?.ankans.length,
     game?.finished,
     game?.riichi,
     dealt?.seed,
@@ -555,6 +663,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     settings.rules.preset,
     settings.rules.sanma,
     settings.rules.sanma_kita,
+    settings.rules.ankan,
     settings.rules.round_wind,
     settings.rules.seat_wind,
     settings.rules.kiriage_mangan,
@@ -576,6 +685,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
     const counts = new Array<number>(34).fill(0);
     for (const t of hand14) counts[t.kind] += 1;
+    for (const t of lockedAnkanFlat) counts[t.kind] += 1;
     const endingShanten =
       game.finished === 'win'
         ? -1
@@ -677,6 +787,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     game,
     hand14,
     initialMpsz,
+    lockedAnkanFlat,
     onHandSaved,
     onNotify,
     quizLocked,
@@ -709,27 +820,33 @@ export const PlayView: React.FC<PlayViewProps> = ({
         analysis &&
         analysis.analysis.turn === game.turn &&
         analysisKitaCount === kitaDora &&
+        analysisAnkanCount === lockedAnkanKinds.length &&
         (analysis.candidates.some((c) => c.cand.ev_computed) ||
-          analysis.kitaCandidate?.ev_computed) &&
+          analysis.kitaCandidate?.ev_computed ||
+          analysis.ankanCandidates.some((a) => a.ev_computed)) &&
         cachedHasExtra
       ) {
         return analysis;
       }
+      const doraKinds = activeDoraIndicators.map((d) => d.kind);
       const { vis, visAka } = buildVisibleStats(
-        dealt.dora_indicator,
+        activeDoraIndicators,
         game.discards,
         game.kitaTiles,
+        lockedAnkanFlat,
       );
       const evOptions = buildEvOptions(settings, 3, 300_000);
       const discardsBeforeKinds = game.discards.map((d) => d.tile.kind);
       const res = await engine.analyzeDiscards({
         hand14: all14,
-        dora_indicators: [dealt.dora_indicator.kind],
+        dora_indicators: doraKinds,
         visible_outside: vis,
         visible_akadora: visAka,
         discarded_kinds: discardsBeforeKinds,
         turn: game.turn,
         kita_dora: kitaDora,
+        ankans: lockedAnkanKinds,
+        ankan_akadora: lockedAnkanAka,
         rules: settings.rules,
         options: evOptions,
       });
@@ -737,12 +854,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
         engine,
         analysis: res,
         hand14: all14,
-        doraIndicators: [dealt.dora_indicator.kind],
+        doraIndicators: doraKinds,
         visibleOutside: vis,
         visibleAkadora: visAka,
         discardsBeforeKinds,
         turn: game.turn,
         kitaDora,
+        ankans: lockedAnkanKinds,
+        ankanAkadora: lockedAnkanAka,
         canRiichi: !game.riichi && game.turn < dealt.draws.length,
         rules: settings.rules,
         options: evOptions,
@@ -750,9 +869,22 @@ export const PlayView: React.FC<PlayViewProps> = ({
       });
       setAnalysis(enrichedRes);
       setAnalysisKitaCount(kitaDora);
+      setAnalysisAnkanCount(lockedAnkanKinds.length);
       return enrichedRes;
     },
-    [analysis, analysisKitaCount, dealt, engine, game, settings],
+    [
+      activeDoraIndicators,
+      analysis,
+      analysisAnkanCount,
+      analysisKitaCount,
+      dealt,
+      engine,
+      game,
+      lockedAnkanAka,
+      lockedAnkanFlat,
+      lockedAnkanKinds,
+      settings,
+    ],
   );
 
   const performDiscard = useCallback(
@@ -765,7 +897,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       // Spoiler-Free Quiz Mode reveal on first action (supports Discard, Riichi, and Dama)
       if (quizLocked) {
         const remaining13Quiz = sortTiles(all14.filter((_, idx) => idx !== indexIn14));
-        const postShQuiz = await engine.computeShanten(remaining13Quiz);
+        const postShQuiz = await engine.computeShanten(remaining13Quiz, game.ankans.length);
         const canRiichiQuiz =
           declareRiichi && !game.riichi && postShQuiz === 0 && game.turn < dealt.draws.length;
         if (declareRiichi && !canRiichiQuiz) {
@@ -795,7 +927,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       }
 
       const remaining13 = sortTiles(all14.filter((_, idx) => idx !== indexIn14));
-      const postShanten = await engine.computeShanten(remaining13);
+      const postShanten = await engine.computeShanten(remaining13, game.ankans.length);
 
       // Cannot declare Riichi if post-discard hand is not Tenpai
       const canRiichi =
@@ -818,6 +950,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         analysis &&
         analysis.analysis.turn === game.turn &&
         analysisKitaCount === game.kitaTiles.length &&
+        analysisAnkanCount === game.ankans.length &&
         !game.riichi
       ) {
         const item = analysis.candidates.find(
@@ -827,8 +960,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
         if (item && item.cand.ev_computed) {
           evComputed = true;
           bestEv = analysis.bestEv;
-          bestDiscard = analysis.bestCandidate?.cand.discard ?? null;
-          bestAction = analysis.bestCandidate?.recommendedAction;
+          if (analysis.bestAnkan) {
+            bestDiscard = analysis.bestAnkan.tile;
+            bestAction = 'ankan';
+          } else {
+            bestDiscard = analysis.bestCandidate?.cand.discard ?? null;
+            bestAction = analysis.bestCandidate?.recommendedAction;
+          }
           if (item.riichiDecision?.is_tenpai) {
             chosenEv = canRiichi ? item.riichiDecision.riichi_ev : item.riichiDecision.dama_ev;
             evLossDelta = Math.max(0, bestEv - chosenEv);
@@ -848,6 +986,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
         discards_before: [...game.discards],
         chosen_discard: discarded,
         declared_riichi: canRiichi,
+        ankans_before: game.ankans.length > 0 ? game.ankans : undefined,
+        dora_indicators_before: activeDoraIndicators.length > 1 ? activeDoraIndicators : undefined,
         was_riichi_locked: game.riichi,
         shanten_before: currentShanten,
         shanten_after: postShanten,
@@ -864,6 +1004,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setUndoStack((prev) => [...prev, game]);
       setRedoStack([]);
       setRiichiModal(null);
+      setAnkanPickerOpen(false);
+      setRiichiAnkanPrompt(null);
       setManualEvTurn(null);
 
       if (canRiichi) {
@@ -904,6 +1046,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
           turn: game.turn,
           discards: nextDiscards,
           kitaTiles: game.kitaTiles,
+          ankans: game.ankans,
+          kanIdx: game.kanIdx,
           rinshanIdx: game.rinshanIdx,
           lastDrawWasRinshan: false,
           ippatsuCanceled: game.ippatsuCanceled,
@@ -922,7 +1066,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
       const nextDraw = dealt.draws[nextTurn - 1];
       const nextAll14 = [...remaining13, nextDraw];
-      const nextSh = await engine.computeShanten(nextAll14);
+      const nextSh = await engine.computeShanten(nextAll14, game.ankans.length);
       setCurrentShanten(nextSh);
 
       if (nextSh === -1) {
@@ -934,8 +1078,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
         const scoreResult = await engine.scoreHand({
           hand14: nextAll14,
           win_tile: nextDraw.kind,
-          dora_indicators: [dealt.dora_indicator.kind],
-          uradora_indicators: [dealt.uradora_indicator.kind],
+          dora_indicators: activeDoraIndicators.map((d) => d.kind),
+          uradora_indicators: activeUradoraIndicators.map((u) => u.kind),
           is_riichi: nextRiichi,
           is_double_riichi: nextRiichi && nextRiichiTurn === 1,
           is_ippatsu: isIppatsu,
@@ -943,6 +1087,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
           is_rinshan: false,
           is_tenhou: false,
           kita_dora: game.kitaTiles.length,
+          ankans: lockedAnkanKinds,
+          ankan_akadora: lockedAnkanAka,
           rules: settings.rules,
         });
         playTsumoWinSound(settings.soundEnabled);
@@ -952,6 +1098,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
           turn: nextTurn,
           discards: nextDiscards,
           kitaTiles: game.kitaTiles,
+          ankans: game.ankans,
+          kanIdx: game.kanIdx,
           rinshanIdx: game.rinshanIdx,
           lastDrawWasRinshan: false,
           ippatsuCanceled: game.ippatsuCanceled,
@@ -968,13 +1116,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
         return;
       }
 
-      setCursorIdx(13);
+      setCursorIdx(remaining13.length);
       setGame({
         hand13: remaining13,
         drawn: nextDraw,
         turn: nextTurn,
         discards: nextDiscards,
         kitaTiles: game.kitaTiles,
+        ankans: game.ankans,
+        kanIdx: game.kanIdx,
         rinshanIdx: game.rinshanIdx,
         lastDrawWasRinshan: false,
         ippatsuCanceled: game.ippatsuCanceled,
@@ -990,13 +1140,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
       });
     },
     [
+      activeDoraIndicators,
+      activeUradoraIndicators,
       analysis,
+      analysisAnkanCount,
       analysisKitaCount,
       computeQuizAnalysis,
       currentShanten,
       dealt,
       engine,
       game,
+      lockedAnkanAka,
+      lockedAnkanKinds,
       onNotify,
       quizLocked,
       settings,
@@ -1074,15 +1229,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setManualEvTurn(null);
     playTileDiscardSound(settings.soundEnabled);
 
-    const nextSh = await engine.computeShanten(nextAll14);
+    const nextSh = await engine.computeShanten(nextAll14, game.ankans.length);
     setCurrentShanten(nextSh);
 
     if (nextSh === -1) {
       const scoreResult = await engine.scoreHand({
         hand14: nextAll14,
         win_tile: replacement.kind,
-        dora_indicators: [dealt.dora_indicator.kind],
-        uradora_indicators: [dealt.uradora_indicator.kind],
+        dora_indicators: activeDoraIndicators.map((d) => d.kind),
+        uradora_indicators: activeUradoraIndicators.map((u) => u.kind),
         is_riichi: game.riichi,
         is_double_riichi: game.riichi && game.riichiTurn === 1,
         is_ippatsu: false, // Self-Kita + Rinshan draw never stacks with Ippatsu
@@ -1090,6 +1245,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
         is_rinshan: true,
         is_tenhou: false,
         kita_dora: nextKitaTiles.length,
+        ankans: lockedAnkanKinds,
+        ankan_akadora: lockedAnkanAka,
         rules: settings.rules,
       });
       playTsumoWinSound(settings.soundEnabled);
@@ -1110,7 +1267,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       return;
     }
 
-    setCursorIdx(13);
+    setCursorIdx(remaining13.length);
     setGame({
       ...game,
       hand13: remaining13,
@@ -1122,6 +1279,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
       totalEvLoss: game.totalEvLoss + evLossDelta,
     });
   }, [
+    activeDoraIndicators,
+    activeUradoraIndicators,
     analysis,
     analysisKitaCount,
     canCallKita,
@@ -1129,11 +1288,196 @@ export const PlayView: React.FC<PlayViewProps> = ({
     dealt,
     engine,
     game,
+    lockedAnkanAka,
+    lockedAnkanKinds,
     quizLocked,
     settings,
   ]);
 
-  // Auto-tsumogiri (and auto-Kita on drawn North in 3P) loop after Riichi is declared
+  const handleAnkan = useCallback(
+    async (tileKind: number) => {
+      if (!ankanEnabled || !game || !dealt || game.finished !== 'playing' || !game.drawn) return;
+      if (game.ankans.length >= 4 || lockedAnkanKinds.includes(tileKind)) return;
+      const all14 = [...game.hand13, game.drawn];
+      const matching = all14.filter((t) => t.kind === tileKind);
+      if (matching.length !== 4) return;
+
+      // Spoiler-Free Quiz Mode: allow picking Ankan as the quiz answer and reveal EV
+      if (quizLocked) {
+        setRiichiArmed(false);
+        setAnkanPickerOpen(false);
+        const enrichedRes = await computeQuizAnalysis(null);
+        if (!enrichedRes) return;
+        setQuizLocked(false);
+        setManualEvTurn(game.turn);
+        setShowEvPanel(true);
+        setQuizPick({ kind: 'ankan', tile: { kind: tileKind, is_red: false } });
+        playTileDiscardSound(settings.soundEnabled);
+        return;
+      }
+
+      const rinshanPool = dealt.rinshan_draws ?? [];
+      const kandoraPool = dealt.kandora_indicators ?? [];
+      const kanUraPool = dealt.kan_uradora_indicators ?? [];
+      const replacement = rinshanPool[game.rinshanIdx];
+      const newKandora = kandoraPool[game.kanIdx];
+      if (!replacement || !newKandora) return;
+
+      // Order quad so any red 5 sits in one of the two face-up center slots
+      const redTiles = matching.filter((t) => t.is_red);
+      const normalTiles = matching.filter((t) => !t.is_red);
+      const orderedQuad: Tile[] =
+        redTiles.length > 0
+          ? [normalTiles[0], redTiles[0], normalTiles[1], normalTiles[2]]
+          : matching;
+
+      const remainingClosed = sortTiles(all14.filter((t) => t.kind !== tileKind));
+      const nextAnkans = [...game.ankans, orderedQuad];
+      const nextAnkanKinds = nextAnkans.map((q) => q[0].kind);
+      const nextAnkanAka = ankanAkadoraMask(nextAnkans);
+      const nextKanIdx = game.kanIdx + 1;
+      const nextRinshanIdx = game.rinshanIdx + 1;
+      const nextAll = [...remainingClosed, replacement];
+      const nextDoraIndicators = [dealt.dora_indicator, ...kandoraPool.slice(0, nextKanIdx)];
+      const nextUraIndicators = [dealt.uradora_indicator, ...kanUraPool.slice(0, nextKanIdx)];
+
+      let evLossDelta = 0;
+      let evComputed = false;
+      let chosenEv: number | null = null;
+      let bestEv: number | null = null;
+      let bestDiscard: Tile | null = null;
+      let bestAction: TurnActionKind | undefined = undefined;
+      let turnGrade: DiscardAnalysis['grade'] | null = null;
+
+      if (
+        analysis &&
+        analysis.analysis.turn === game.turn &&
+        analysisKitaCount === game.kitaTiles.length &&
+        analysisAnkanCount === game.ankans.length &&
+        !game.riichi
+      ) {
+        const akItem = analysis.ankanCandidates.find((a) => a.tile.kind === tileKind);
+        if (akItem && akItem.ev_computed) {
+          evComputed = true;
+          chosenEv = akItem.expected_score;
+          bestEv = analysis.bestEv;
+          evLossDelta = akItem.ev_loss;
+          turnGrade = akItem.grade;
+          if (analysis.bestAnkan) {
+            bestDiscard = analysis.bestAnkan.tile;
+            bestAction = 'ankan';
+          } else {
+            bestDiscard = analysis.bestCandidate?.cand.discard ?? null;
+            bestAction = analysis.bestCandidate?.recommendedAction;
+          }
+        }
+      }
+
+      const postKanSh = await engine.computeShanten(remainingClosed, nextAnkans.length);
+      const turnEntry: TurnLogEntry = {
+        turn: game.turn,
+        hand13: [...game.hand13],
+        drawn: game.drawn,
+        discards_before: [...game.discards],
+        chosen_discard: { kind: tileKind, is_red: false },
+        declared_riichi: false,
+        called_ankan: true,
+        ankans_before: game.ankans.length > 0 ? game.ankans : undefined,
+        dora_indicators_before: activeDoraIndicators.length > 1 ? activeDoraIndicators : undefined,
+        was_riichi_locked: game.riichi,
+        shanten_before: currentShanten,
+        shanten_after: postKanSh,
+        ev_computed: evComputed,
+        chosen_ev: chosenEv,
+        best_ev: bestEv,
+        best_discard: bestDiscard,
+        best_action: bestAction,
+        ev_loss: evLossDelta,
+        grade: turnGrade,
+      };
+      const nextTurnLog = [...game.turnLog, turnEntry];
+
+      setUndoStack((prev) => [...prev, game]);
+      setRedoStack([]);
+      setRiichiArmed(false);
+      setRiichiModal(null);
+      setAnkanPickerOpen(false);
+      setRiichiAnkanPrompt(null);
+      setManualEvTurn(null);
+      playTileDiscardSound(settings.soundEnabled);
+
+      const nextSh = await engine.computeShanten(nextAll, nextAnkans.length);
+      setCurrentShanten(nextSh);
+
+      if (nextSh === -1) {
+        const scoreResult = await engine.scoreHand({
+          hand14: nextAll,
+          win_tile: replacement.kind,
+          dora_indicators: nextDoraIndicators.map((d) => d.kind),
+          uradora_indicators: nextUraIndicators.map((u) => u.kind),
+          is_riichi: game.riichi,
+          is_double_riichi: game.riichi && game.riichiTurn === 1,
+          is_ippatsu: false, // Own Kan + Rinshan breaks Ippatsu
+          is_haitei: false,
+          is_rinshan: true,
+          is_tenhou: false,
+          kita_dora: game.kitaTiles.length,
+          ankans: nextAnkanKinds,
+          ankan_akadora: nextAnkanAka,
+          rules: settings.rules,
+        });
+        playTsumoWinSound(settings.soundEnabled);
+        setGame({
+          ...game,
+          hand13: remainingClosed,
+          drawn: replacement,
+          ankans: nextAnkans,
+          kanIdx: nextKanIdx,
+          rinshanIdx: nextRinshanIdx,
+          lastDrawWasRinshan: true,
+          ippatsuCanceled: game.ippatsuCanceled || game.riichi,
+          tenpaiTurn: game.tenpaiTurn ?? game.turn,
+          shantenByTurn: [...game.shantenByTurn, -1],
+          turnLog: nextTurnLog,
+          totalEvLoss: game.totalEvLoss + evLossDelta,
+          finished: 'win',
+          scoreResult,
+        });
+        return;
+      }
+
+      setCursorIdx(remainingClosed.length);
+      setGame({
+        ...game,
+        hand13: remainingClosed,
+        drawn: replacement,
+        ankans: nextAnkans,
+        kanIdx: nextKanIdx,
+        rinshanIdx: nextRinshanIdx,
+        lastDrawWasRinshan: true,
+        ippatsuCanceled: game.ippatsuCanceled || game.riichi,
+        turnLog: nextTurnLog,
+        totalEvLoss: game.totalEvLoss + evLossDelta,
+      });
+    },
+    [
+      activeDoraIndicators,
+      analysis,
+      analysisAnkanCount,
+      analysisKitaCount,
+      ankanEnabled,
+      computeQuizAnalysis,
+      currentShanten,
+      dealt,
+      engine,
+      game,
+      lockedAnkanKinds,
+      quizLocked,
+      settings,
+    ],
+  );
+
+  // Auto-tsumogiri (with auto-Kita in 3P and pause prompt for legal Riichi Okuri-kan) after Riichi
   useEffect(() => {
     clearAutoTimer();
     if (
@@ -1146,15 +1490,96 @@ export const PlayView: React.FC<PlayViewProps> = ({
     ) {
       return;
     }
-    autoTimerRef.current = window.setTimeout(() => {
-      if (canCallKita && game.drawn?.kind === TILE_NORTH) {
+
+    const drawnTile = game.drawn;
+    const promptKey = `${dealt.seed}-${game.turn}-${game.kanIdx}-${drawnTile.kind}`;
+    const hasDrawnQuad =
+      ankanEnabled &&
+      game.ankans.length < 4 &&
+      game.kanIdx < (dealt.kandora_indicators?.length ?? 0) &&
+      game.rinshanIdx < (dealt.rinshan_draws?.length ?? 0) &&
+      game.hand13.filter((t) => t.kind === drawnTile.kind).length === 3;
+
+    if (
+      riichiAnkanPrompt &&
+      riichiAnkanPrompt.turn === game.turn &&
+      riichiAnkanPrompt.kanIdx === game.kanIdx
+    ) {
+      return;
+    }
+
+    if (canCallKita && drawnTile.kind === TILE_NORTH) {
+      autoTimerRef.current = window.setTimeout(() => {
         void handleKita();
-      } else {
-        void performDiscard(13, false);
-      }
+      }, 170);
+      return clearAutoTimer;
+    }
+
+    if (hasDrawnQuad && dismissedRiichiAnkanKeyRef.current !== promptKey) {
+      let cancelled = false;
+      void (async () => {
+        const doraKinds = activeDoraIndicators.map((d) => d.kind);
+        const { vis, visAka } = buildVisibleStats(
+          activeDoraIndicators,
+          game.discards,
+          game.kitaTiles,
+          lockedAnkanFlat,
+        );
+        const decision = await engine.evaluateRiichiAnkan({
+          hand13: game.hand13,
+          drawn_tile: drawnTile,
+          dora_indicators: doraKinds,
+          visible_outside: vis,
+          visible_akadora: visAka,
+          discarded_kinds: game.discards.map((d) => d.tile.kind),
+          turn: game.turn,
+          kita_dora: game.kitaTiles.length,
+          ankans: lockedAnkanKinds,
+          ankan_akadora: lockedAnkanAka,
+          rules: settings.rules,
+          options: buildEvOptions(settings, 3, 200_000),
+        });
+        if (cancelled) return;
+        if (decision.can_ankan) {
+          setRiichiAnkanPrompt({
+            tile: drawnTile,
+            turn: game.turn,
+            kanIdx: game.kanIdx,
+            decision,
+          });
+        } else {
+          dismissedRiichiAnkanKeyRef.current = promptKey;
+          autoTimerRef.current = window.setTimeout(() => {
+            void performDiscard(game.hand13.length, false);
+          }, 170);
+        }
+      })();
+      return () => {
+        cancelled = true;
+        clearAutoTimer();
+      };
+    }
+
+    autoTimerRef.current = window.setTimeout(() => {
+      void performDiscard(game.hand13.length, false);
     }, 170);
     return clearAutoTimer;
-  }, [isActive, game, dealt, canCallKita, handleKita, performDiscard]);
+  }, [
+    activeDoraIndicators,
+    ankanEnabled,
+    canCallKita,
+    dealt,
+    engine,
+    game,
+    handleKita,
+    isActive,
+    lockedAnkanAka,
+    lockedAnkanFlat,
+    lockedAnkanKinds,
+    performDiscard,
+    riichiAnkanPrompt,
+    settings,
+  ]);
 
   const handleUndo = useCallback(() => {
     clearAutoTimer();
@@ -1166,6 +1591,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setFinishedRecord(null);
     setManualEvTurn(null);
     setRiichiArmed(false);
+    setAnkanPickerOpen(false);
+    setRiichiAnkanPrompt(null);
+    dismissedRiichiAnkanKeyRef.current = null;
     setGame(prev);
   }, [game, undoStack]);
 
@@ -1177,16 +1605,19 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setUndoStack((s) => [...s, game]);
     setManualEvTurn(null);
     setRiichiArmed(false);
+    setAnkanPickerOpen(false);
+    setRiichiAnkanPrompt(null);
+    dismissedRiichiAnkanKeyRef.current = null;
     setGame(next);
   }, [game, redoStack]);
 
   const handleRiichiJudgment = useCallback(async () => {
     if (!game || !dealt || !game.drawn) return;
     const all14 = [...game.hand13, game.drawn];
-    // Evaluate the selected tile's post-discard 13-tile hand if tenpai, or best tenpai discard
-    let targetIdx = cursorIdx;
+    // Evaluate the selected tile's post-discard hand if tenpai, or best tenpai discard
+    let targetIdx = Math.min(cursorIdx, all14.length - 1);
     let candidate13 = sortTiles(all14.filter((_, idx) => idx !== targetIdx));
-    let sh = await engine.computeShanten(candidate13);
+    let sh = await engine.computeShanten(candidate13, game.ankans.length);
     if (sh !== 0) {
       // Find first tenpai discard (prefer top EV candidate)
       const bestTenpai = analysis?.candidates.find((c) => c.cand.shanten === 0)?.cand;
@@ -1204,37 +1635,62 @@ export const PlayView: React.FC<PlayViewProps> = ({
       onNotify('Select a discard that leaves your hand in Tenpai to compare Riichi vs. Dama.');
       return;
     }
-    const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards, game.kitaTiles);
+    const { vis, visAka } = buildVisibleStats(
+      activeDoraIndicators,
+      game.discards,
+      game.kitaTiles,
+      lockedAnkanFlat,
+    );
     const chosenDisc = all14[targetIdx];
     const res = await engine.evaluateRiichi({
       hand13: candidate13,
-      dora_indicators: [dealt.dora_indicator.kind],
+      dora_indicators: activeDoraIndicators.map((d) => d.kind),
       visible_outside: vis,
       visible_akadora: visAka,
       discarded_kinds: [...game.discards.map((d) => d.tile.kind), chosenDisc.kind],
       turn: game.turn,
       kita_dora: game.kitaTiles.length,
+      ankans: lockedAnkanKinds,
+      ankan_akadora: lockedAnkanAka,
       rules: settings.rules,
       options: buildEvOptions(settings, 3, 300_000),
     });
     setRiichiModal(res);
-  }, [analysis, cursorIdx, dealt, engine, game, onNotify, settings]);
+  }, [
+    activeDoraIndicators,
+    analysis,
+    cursorIdx,
+    dealt,
+    engine,
+    game,
+    lockedAnkanAka,
+    lockedAnkanFlat,
+    lockedAnkanKinds,
+    onNotify,
+    settings,
+  ]);
 
-  // Current-turn analysis snapshot (never show stale EV/badges from a previous turn or pre-Kita state)
+  // Current-turn analysis snapshot (never show stale EV/badges from a previous turn or pre-Kita/Ankan state)
   const currentEnriched =
     analysis &&
     game &&
     analysis.analysis.turn === game.turn &&
-    analysisKitaCount === game.kitaTiles.length
+    analysisKitaCount === game.kitaTiles.length &&
+    analysisAnkanCount === game.ankans.length
       ? analysis
       : null;
   const currentAnalysis = currentEnriched?.analysis ?? null;
 
   const currentRemainingByKind = useMemo(() => {
     if (!dealt || !game || hand14.length === 0) return undefined;
-    const { vis } = buildVisibleStats(dealt.dora_indicator, game.discards, game.kitaTiles);
+    const { vis } = buildVisibleStats(
+      activeDoraIndicators,
+      game.discards,
+      game.kitaTiles,
+      lockedAnkanFlat,
+    );
     return computeRemainingCounts(hand14, vis);
-  }, [dealt, game, hand14]);
+  }, [activeDoraIndicators, dealt, game, hand14, lockedAnkanFlat]);
 
   const canCheckRiichi =
     game?.finished === 'playing' &&
@@ -1334,6 +1790,21 @@ export const PlayView: React.FC<PlayViewProps> = ({
         return;
       }
       if (!game || game.finished !== 'playing' || game.riichi) {
+        if (riichiAnkanPrompt && game && dealt && game.riichi && game.finished === 'playing') {
+          if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            void handleAnkan(riichiAnkanPrompt.tile.kind);
+            return;
+          }
+          if (e.key === ' ' || e.key === 'Escape') {
+            e.preventDefault();
+            const promptKey = `${dealt.seed}-${game.turn}-${game.kanIdx}-${riichiAnkanPrompt.tile.kind}`;
+            dismissedRiichiAnkanKeyRef.current = promptKey;
+            setRiichiAnkanPrompt(null);
+            void performDiscard(game.hand13.length, false);
+            return;
+          }
+        }
         if (e.key === 'Enter' || e.key === ' ') {
           if (game && game.finished !== 'playing') {
             e.preventDefault();
@@ -1372,13 +1843,21 @@ export const PlayView: React.FC<PlayViewProps> = ({
           e.preventDefault();
           void handleKita();
         }
+      } else if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (ankanQuadKinds.length === 1) {
+          e.preventDefault();
+          void handleAnkan(ankanQuadKinds[0]);
+        } else if (ankanQuadKinds.length > 1) {
+          e.preventDefault();
+          setAnkanPickerOpen((v) => !v);
+        }
       } else if (e.key.toLowerCase() === 'z' && !e.ctrlKey && !e.metaKey && dealt) {
         e.preventDefault();
         setRiichiArmed(false);
         void engine
           .findIsolatedHonor(
             hand14,
-            [dealt.dora_indicator.kind],
+            activeDoraIndicators.map((d) => d.kind),
             Boolean(settings.rules.sanma),
             kitaEnabled,
           )
@@ -1422,6 +1901,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeDoraIndicators,
+    ankanQuadKinds,
     canCallKita,
     canDeclareRiichi,
     cursorIdx,
@@ -1429,6 +1910,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     engine,
     game,
     hand14,
+    handleAnkan,
     handleKita,
     handleRedo,
     handleUndo,
@@ -1438,6 +1920,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     onUpdateSettings,
     openModeHelp,
     performDiscard,
+    riichiAnkanPrompt,
     riichiArmed,
     riichiModal,
     settings.assistEnabled,
@@ -1447,7 +1930,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     oddsModalOpen,
   ]);
 
-  // Live Quiz pick feedback (grades the user's actual Discard / Riichi / Dama / Kita choice)
+  // Live Quiz pick feedback (grades the user's actual Discard / Riichi / Dama / Kita / Ankan choice)
   const quizFeedback = useMemo(() => {
     if (!quizPick || !currentEnriched) return null;
     if (quizPick.kind === 'kita') {
@@ -1459,6 +1942,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
         ev: kita.expected_score,
         evLoss: kita.ev_loss,
         grade: kita.grade,
+      };
+    }
+    if (quizPick.kind === 'ankan') {
+      const ak = currentEnriched.ankanCandidates.find((a) => a.tile.kind === quizPick.tile.kind);
+      if (!ak || !ak.ev_computed) return null;
+      return {
+        label: kindToMpsz(ak.tile.kind, false),
+        actionBadge: t('mahjong:ankan_badge'),
+        ev: ak.expected_score,
+        evLoss: ak.ev_loss,
+        grade: ak.grade,
       };
     }
     const item = currentEnriched.candidates.find(
@@ -1528,9 +2022,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
     }
   };
 
-  const handleShareQuiz = async () => {
+  const handleShareUrl = async (quizMode: boolean) => {
     if (!dealt || !game || hand14.length === 0) return;
-    const handMpsz = await engine.formatMpsz(hand14);
+    if (game.ankans.length > 0) {
+      onNotify('Sharing mid-hand positions with locked Ankans is not supported in URLs yet.');
+      return;
+    }
+    const handMpsz = game.drawn
+      ? `${await engine.formatMpsz(game.hand13)}${kindToMpsz(game.drawn.kind, game.drawn.is_red)}`
+      : await engine.formatMpsz(game.hand13);
     const doraMpsz = kindToMpsz(dealt.dora_indicator.kind, dealt.dora_indicator.is_red);
     const discardsMpsz = game.discards.map((d) => kindToMpsz(d.tile.kind, d.tile.is_red)).join('');
     const url = encodeQuizUrl({
@@ -1538,7 +2038,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       doraMpsz,
       turn: game.turn,
       preset: settings.rules.preset,
-      quiz: true,
+      quiz: quizMode,
       discardsMpsz: discardsMpsz || undefined,
       mode: settings.rules.mode,
       evModel: settings.evModel,
@@ -1549,7 +2049,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     });
     try {
       await navigator.clipboard.writeText(url);
-      onNotify('Copied spoiler-free Quiz link to clipboard!');
+      onNotify(quizMode ? t('common:copied_quiz_toast') : t('common:copied_position_toast'));
     } catch {
       onNotify('Clipboard unavailable on this origin.');
     }
@@ -1594,7 +2094,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
           onUndo={handleUndo}
           onRedo={handleRedo}
           onCopyMpsz={() => void handleCopyMpsz()}
-          onShareQuiz={() => void handleShareQuiz()}
+          onSharePosition={() => void handleShareUrl(false)}
+          onShareQuiz={() => void handleShareUrl(true)}
           onReviewRecord={onReviewRecord}
           onNextHand={() => void startNewHand(undefined, true, true)}
         />
@@ -1743,16 +2244,19 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   />
                   :
                 </span>
-                {dealt && (
-                  <TileView
-                    tile={dealt.dora_indicator}
-                    size="sm"
-                    theme={settings.theme}
-                    tileSet={settings.tileSet}
-                    indicesMode={settings.tileIndices}
-                    colorblindMarkers={settings.colorblindMarkers}
-                  />
-                )}
+                <div className="flex items-center gap-0.5">
+                  {activeDoraIndicators.map((ind, idx) => (
+                    <TileView
+                      key={`dora-ind-${idx}-${ind.kind}-${ind.is_red}`}
+                      tile={ind}
+                      size="sm"
+                      theme={settings.theme}
+                      tileSet={settings.tileSet}
+                      indicesMode={settings.tileIndices}
+                      colorblindMarkers={settings.colorblindMarkers}
+                    />
+                  ))}
+                </div>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-[11px] font-medium opacity-75">
@@ -1763,18 +2267,23 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   />
                   :
                 </span>
-                {dealt && (
-                  <TileView
-                    tile={dealt.uradora_indicator}
-                    faceDown={!(game?.finished === 'win' && game.riichi && settings.rules.uradora)}
-                    size="sm"
-                    theme={settings.theme}
-                    tileSet={settings.tileSet}
-                    tileBack={settings.tileBack}
-                    indicesMode={settings.tileIndices}
-                    colorblindMarkers={settings.colorblindMarkers}
-                  />
-                )}
+                <div className="flex items-center gap-0.5">
+                  {activeUradoraIndicators.map((ind, idx) => (
+                    <TileView
+                      key={`ura-ind-${idx}-${ind.kind}-${ind.is_red}`}
+                      tile={ind}
+                      faceDown={
+                        !(game?.finished === 'win' && game.riichi && settings.rules.uradora)
+                      }
+                      size="sm"
+                      theme={settings.theme}
+                      tileSet={settings.tileSet}
+                      tileBack={settings.tileBack}
+                      indicesMode={settings.tileIndices}
+                      colorblindMarkers={settings.colorblindMarkers}
+                    />
+                  ))}
+                </div>
               </div>
               {kitaEnabled && (
                 <div className="flex items-center gap-1.5 border-l border-white/15 pl-3">
@@ -1861,7 +2370,51 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </div>
           )}
 
-          {/* Player 13 + 1 Hand Rack (fluid single-row >=461px, clean 7x2 grid wrap on narrow mobile, zero scroll) */}
+          {/* Riichi Okuri-kan Prompt Banner */}
+          {riichiAnkanPrompt && game && dealt && (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-400/60 bg-violet-500/20 px-3.5 py-2 text-xs font-semibold text-violet-100 shadow-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  {t('mahjong:ankan_riichi_prompt', {
+                    tile: kindToMpsz(riichiAnkanPrompt.tile.kind, false),
+                  })}
+                </span>
+                {settings.assistEnabled && (
+                  <span className="rounded bg-black/30 px-2 py-0.5 text-[11px] font-normal text-violet-200 tabular-nums">
+                    {t('mahjong:ankan_badge')}{' '}
+                    {Math.round(riichiAnkanPrompt.decision.ankan_ev).toLocaleString()} vs{' '}
+                    {t('mahjong:ankan_tsumogiri_btn')}{' '}
+                    {Math.round(riichiAnkanPrompt.decision.tsumogiri_ev).toLocaleString()} (
+                    {riichiAnkanPrompt.decision.ev_diff >= 0 ? '+' : ''}
+                    {Math.round(riichiAnkanPrompt.decision.ev_diff)} EV)
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleAnkan(riichiAnkanPrompt.tile.kind)}
+                  className="rounded-lg bg-violet-400 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-violet-300 cursor-pointer"
+                >
+                  {t('mahjong:btn_ankan')} ({kindToMpsz(riichiAnkanPrompt.tile.kind, false)}) [N]
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const promptKey = `${dealt.seed}-${game.turn}-${game.kanIdx}-${riichiAnkanPrompt.tile.kind}`;
+                    dismissedRiichiAnkanKeyRef.current = promptKey;
+                    setRiichiAnkanPrompt(null);
+                    void performDiscard(game.hand13.length, false);
+                  }}
+                  className="futari-btn-secondary px-2.5 py-1 text-xs"
+                >
+                  {t('mahjong:ankan_tsumogiri_btn')} (Space)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Player Closed Hand Rack + Locked Ankan Melds */}
           <div className="pb-5 pt-4" dir="ltr">
             <div className="mx-auto flex w-full flex-nowrap items-end justify-center gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-4">
               {hand14.map((tile, idx) => {
@@ -1882,7 +2435,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     indicesMode={settings.tileIndices}
                     colorblindMarkers={settings.colorblindMarkers}
                     selected={game?.finished === 'playing' && !game.riichi && cursorIdx === idx}
-                    isDrawnGap={idx === 13}
+                    isDrawnGap={Boolean(game?.drawn) && idx === hand14.length - 1}
                     interactive={game?.finished === 'playing' && !game.riichi}
                     assistGrade={assistInfo?.effectiveGrade}
                     assistEvLoss={assistInfo?.effectiveEvLoss}
@@ -1890,7 +2443,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     furitenRisk={classifyFuritenRisk(assistInfo?.cand)}
                     furitenProb={assistInfo?.cand.furiten_prob}
                     riichiHighlight={riichiHighlight}
-                    shortcutLabel={SHORTCUT_KEYS[idx]}
+                    shortcutLabel={
+                      idx === hand14.length - 1 && game?.drawn ? '↵' : SHORTCUT_KEYS[idx]
+                    }
                     onClick={() => {
                       const declare = riichiArmed;
                       setRiichiArmed(false);
@@ -1911,6 +2466,31 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 );
               })}
             </div>
+            {(game?.ankans.length ?? 0) > 0 && (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
+                {game?.ankans.map((quad, qIdx) => (
+                  <div
+                    key={`ankan-meld-${qIdx}-${quad[0].kind}`}
+                    className="inline-flex items-center gap-0.5 rounded-lg border border-violet-400/30 bg-black/25 px-2 py-1"
+                    title={`${t('mahjong:ankan_badge')} (${kindToMpsz(quad[0].kind, false)})`}
+                  >
+                    {quad.map((qt, tIdx) => (
+                      <TileView
+                        key={`ak-${qIdx}-${tIdx}-${qt.is_red}`}
+                        tile={qt}
+                        faceDown={tIdx === 0 || tIdx === 3}
+                        size="sm"
+                        theme={settings.theme}
+                        tileSet={settings.tileSet}
+                        tileBack={settings.tileBack}
+                        indicesMode={settings.tileIndices}
+                        colorblindMarkers={settings.colorblindMarkers}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Action Bar below Hand */}
@@ -1984,6 +2564,42 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 >
                   {t('mahjong:btn_kita')} (K)
                 </button>
+              )}
+              {ankanEnabled && ankanQuadKinds.length > 0 && (
+                <div className="relative inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (ankanQuadKinds.length === 1) {
+                        void handleAnkan(ankanQuadKinds[0]);
+                      } else {
+                        setAnkanPickerOpen((v) => !v);
+                      }
+                    }}
+                    title={t('mahjong:ankan_btn_tooltip')}
+                    className="inline-flex items-center gap-1 rounded-lg bg-violet-400 px-3 py-1.5 text-xs font-bold text-slate-950 shadow ring-1 ring-violet-200/80 transition hover:bg-violet-300 cursor-pointer"
+                  >
+                    {t('mahjong:btn_ankan')}
+                    {ankanQuadKinds.length === 1
+                      ? ` (${kindToMpsz(ankanQuadKinds[0], false)})`
+                      : ''}{' '}
+                    (N)
+                  </button>
+                  {ankanPickerOpen && ankanQuadKinds.length > 1 && (
+                    <div className="flex items-center gap-1 rounded-lg border border-violet-400/50 bg-slate-950/95 px-2 py-1 shadow-xl">
+                      {ankanQuadKinds.map((qk) => (
+                        <button
+                          key={`pick-ankan-${qk}`}
+                          type="button"
+                          onClick={() => void handleAnkan(qk)}
+                          className="rounded bg-violet-500/30 px-2 py-0.5 text-xs font-bold text-violet-100 hover:bg-violet-400 hover:text-slate-950 cursor-pointer"
+                        >
+                          {kindToMpsz(qk, false)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 
@@ -2168,6 +2784,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         currentRemainingByKind={currentRemainingByKind}
         onToggleShowEvPanel={() => setShowEvPanel((v) => !v)}
         onCallKita={canCallKita ? () => void handleKita() : undefined}
+        onCallAnkan={ankanQuadKinds.length > 0 ? (k) => void handleAnkan(k) : undefined}
         onSelectDiscard={(tile) => {
           const tileIdx = hand14.findIndex(
             (ht) => ht.kind === tile.kind && ht.is_red === tile.is_red,
@@ -2187,14 +2804,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
         game.drawn &&
         (() => {
           const { vis, visAka } = buildVisibleStats(
-            dealt.dora_indicator,
+            activeDoraIndicators,
             game.discards,
             game.kitaTiles,
+            lockedAnkanFlat,
           );
           const optimalEv =
             currentEnriched &&
             (currentEnriched.candidates.some((c) => c.cand.ev_computed) ||
-              currentEnriched.kitaCandidate?.ev_computed)
+              currentEnriched.kitaCandidate?.ev_computed ||
+              currentEnriched.ankanCandidates.some((a) => a.ev_computed))
               ? currentEnriched.bestEv
               : null;
           return (

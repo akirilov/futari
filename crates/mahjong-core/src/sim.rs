@@ -1,7 +1,9 @@
-use crate::ev::{analyze_discards_with_kita, EvOptions};
+use crate::ev::{analyze_discards_full, evaluate_riichi_ankan_decision, EvOptions};
 use crate::rules::{PracticeMode, Rules};
-use crate::scoring::{count_dora_for, score_hand, ScoreResult, WinContext, Yaku};
-use crate::shanten::shanten;
+use crate::scoring::{
+    count_dora_for_with_ankans, pack_ankans, score_hand, ScoreResult, WinContext, Yaku,
+};
+use crate::shanten::{shanten, shanten_with_melds};
 use crate::tile::{
     indicator_to_dora_for, is_honor, kind_akadora_bit, HandCounts, Tile, AKA_MAN, AKA_PIN, AKA_SOU,
     NUM_TILES, TILE_5M, TILE_5P, TILE_5S, TILE_NORTH,
@@ -17,11 +19,17 @@ use std::collections::BTreeMap;
 pub struct DealtHand {
     pub hand13: Vec<Tile>,
     pub draws: Vec<Tile>,
-    /// Up to 4 dead-wall replacement draws for 3P Kita (北抜き) extractions.
+    /// Dead-wall replacement draws for 3P Kita (北抜き) and Closed Kan (Ankan / 暗槓).
     #[serde(default)]
     pub rinshan_draws: Vec<Tile>,
     pub dora_indicator: Tile,
     pub uradora_indicator: Tile,
+    /// Up to 4 additional Kandora indicators flipped upon calling Ankan.
+    #[serde(default)]
+    pub kandora_indicators: Vec<Tile>,
+    /// Up to 4 additional Kan-uradora indicators revealed on Riichi win after calling Ankan.
+    #[serde(default)]
+    pub kan_uradora_indicators: Vec<Tile>,
     pub seed: u64,
 }
 
@@ -52,18 +60,41 @@ pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
 
     let dora_indicator = wall.pop().expect("wall has at least 2 indicator tiles");
     let uradora_indicator = wall.pop().expect("wall has at least 2 indicator tiles");
-    let mut rinshan_draws = Vec::new();
-    if rules.kita_enabled() && rules.allows_kind(TILE_NORTH) {
-        for _ in 0..4 {
-            if let Some(t) = wall.pop() {
-                rinshan_draws.push(t);
-            }
+    let max_draws = rules.effective_max_turns() as usize;
+    let spare = wall.len().saturating_sub(13 + max_draws);
+    let kita_slots = if rules.kita_enabled() && rules.allows_kind(TILE_NORTH) {
+        4.min(spare)
+    } else {
+        0
+    };
+    let spare_after_kita = spare.saturating_sub(kita_slots);
+    let kan_slots = if rules.ankan_enabled() {
+        4.min(spare_after_kita / 3)
+    } else {
+        0
+    };
+
+    let mut rinshan_draws = Vec::with_capacity(kita_slots + kan_slots);
+    for _ in 0..(kita_slots + kan_slots) {
+        if let Some(t) = wall.pop() {
+            rinshan_draws.push(t);
+        }
+    }
+    let mut kandora_indicators = Vec::with_capacity(kan_slots);
+    for _ in 0..kan_slots {
+        if let Some(t) = wall.pop() {
+            kandora_indicators.push(t);
+        }
+    }
+    let mut kan_uradora_indicators = Vec::with_capacity(kan_slots);
+    for _ in 0..kan_slots {
+        if let Some(t) = wall.pop() {
+            kan_uradora_indicators.push(t);
         }
     }
     let mut hand13: Vec<Tile> = wall.drain(0..13).collect();
     hand13.sort_by_key(|t| (t.kind, !t.is_red));
 
-    let max_draws = rules.effective_max_turns() as usize;
     let draws: Vec<Tile> = wall.into_iter().take(max_draws).collect();
 
     DealtHand {
@@ -72,6 +103,8 @@ pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
         rinshan_draws,
         dora_indicator,
         uradora_indicator,
+        kandora_indicators,
+        kan_uradora_indicators,
         seed,
     }
 }
@@ -115,6 +148,8 @@ pub struct HandRecord {
     pub sanma: bool,
     #[serde(default)]
     pub kita_count: u8,
+    #[serde(default)]
+    pub ankan_count: u8,
     pub preset_name: String,
     pub starting_shanten: i8,
     pub ending_shanten: i8,
@@ -541,7 +576,11 @@ pub fn simulate_single_hand(
     let mut winning_tile: Option<u8> = None;
     let mut starting_shanten = shanten(&hand.counts);
     let mut kita_count = 0u8;
+    let mut locked_ankans: Vec<u8> = Vec::new();
+    let mut dora_inds: Vec<u8> = vec![dora_ind];
+    let mut ura_inds: Vec<u8> = vec![ura_ind];
     let mut rinshan_idx = 0usize;
+    let mut kan_idx = 0usize;
     let mut ippatsu_canceled = false;
 
     let max_turns = dealt.draws.len() as u8;
@@ -558,88 +597,200 @@ pub fn simulate_single_hand(
         let mut active_draw = draw;
         let mut is_rinshan_draw = false;
         let _ = hand.add_tile(active_draw);
-        let mut cur_sh = shanten(&hand.counts);
+        let mut cur_sh = shanten_with_melds(&hand.counts, locked_ankans.len() as u8);
 
         if turn == 1 {
             starting_shanten = cur_sh;
         }
 
-        // Handle 3P Kita extraction loop (while holding North 4z, unless already winning or Kokushi mode)
-        while rules.kita_enabled()
-            && rules.mode != PracticeMode::Kokushi
-            && cur_sh != -1
-            && hand.counts[TILE_NORTH] > 0
-            && rinshan_idx < dealt.rinshan_draws.len()
-        {
-            if riichi && active_draw.kind != TILE_NORTH as u8 {
+        // Loop on same turn while Kita or Ankan draws a Rinshan replacement tile
+        let mut chosen_discard: Option<Tile> = None;
+        loop {
+            // 1. Handle 3P Kita extraction (unless already winning or Kokushi mode)
+            if rules.kita_enabled()
+                && rules.mode != PracticeMode::Kokushi
+                && cur_sh != -1
+                && hand.counts[TILE_NORTH] > 0
+                && rinshan_idx < dealt.rinshan_draws.len()
+                && (!riichi || active_draw.kind == TILE_NORTH as u8)
+            {
+                let _ = hand.remove_tile(Tile::normal(TILE_NORTH as u8));
+                visible_outside[TILE_NORTH] = visible_outside[TILE_NORTH].saturating_add(1).min(4);
+                kita_count = kita_count.saturating_add(1);
+                if riichi {
+                    ippatsu_canceled = true;
+                }
+                active_draw = dealt.rinshan_draws[rinshan_idx];
+                rinshan_idx += 1;
+                is_rinshan_draw = true;
+                let _ = hand.add_tile(active_draw);
+                cur_sh = shanten_with_melds(&hand.counts, locked_ankans.len() as u8);
+                continue;
+            }
+
+            // 2. Check Tsumo win
+            if cur_sh == -1 {
+                let (packed_ankans, ankan_cnt) = pack_ankans(&locked_ankans);
+                let dora = count_dora_for_with_ankans(
+                    &hand.counts,
+                    &locked_ankans,
+                    &dora_inds,
+                    rules.sanma,
+                    kita_count,
+                );
+                let uradora = if riichi && rules.uradora {
+                    count_dora_for_with_ankans(
+                        &hand.counts,
+                        &locked_ankans,
+                        &ura_inds,
+                        rules.sanma,
+                        kita_count,
+                    )
+                } else {
+                    0
+                };
+                let is_ippatsu = riichi
+                    && !ippatsu_canceled
+                    && !is_rinshan_draw
+                    && riichi_turn.is_some_and(|rt| turn == rt + 1);
+                let ctx = WinContext {
+                    win_tile: active_draw.kind,
+                    is_tsumo: true,
+                    is_riichi: riichi,
+                    is_double_riichi: riichi && riichi_turn == Some(1),
+                    is_ippatsu,
+                    is_haitei: turn == max_turns && !is_rinshan_draw,
+                    is_rinshan: is_rinshan_draw,
+                    is_tenhou: turn == 1
+                        && rules.is_dealer()
+                        && !is_rinshan_draw
+                        && locked_ankans.is_empty(),
+                    dora,
+                    akadora: hand.akadora_count(),
+                    uradora,
+                    kita_dora: kita_count,
+                    ankans: packed_ankans,
+                    ankan_count: ankan_cnt,
+                };
+                win_result = score_hand(&hand.counts, &ctx, rules);
+                win_turn = Some(turn);
+                winning_tile = Some(active_draw.kind);
+                if tenpai_turn.is_none() {
+                    tenpai_turn = Some(turn);
+                }
+                shanten_by_turn.push(-1);
                 break;
             }
-            let _ = hand.remove_tile(Tile::normal(TILE_NORTH as u8));
-            visible_outside[TILE_NORTH] = visible_outside[TILE_NORTH].saturating_add(1).min(4);
-            kita_count = kita_count.saturating_add(1);
+
+            // 3. Riichi Okuri-kan check (or auto-tsumogiri)
             if riichi {
-                ippatsu_canceled = true;
+                if rules.ankan_enabled()
+                    && kan_idx < dealt.kandora_indicators.len()
+                    && rinshan_idx < dealt.rinshan_draws.len()
+                    && hand.counts[active_draw.kind as usize] == 4
+                {
+                    let mut closed13 = hand;
+                    let _ = closed13.remove_tile(active_draw);
+                    let decision = evaluate_riichi_ankan_decision(
+                        &closed13,
+                        active_draw.kind,
+                        active_draw.is_red,
+                        &dora_inds,
+                        &visible_outside,
+                        visible_akadora,
+                        discarded_mask,
+                        turn,
+                        kita_count,
+                        &locked_ankans,
+                        rules,
+                        &ev_opts,
+                    );
+                    if decision.can_ankan && decision.recommend_ankan {
+                        let ak = active_draw.kind;
+                        hand.counts[ak as usize] = 0;
+                        locked_ankans.push(ak);
+                        visible_outside[ak as usize] = 4;
+                        let new_kandora = dealt.kandora_indicators[kan_idx];
+                        let new_kanura = dealt.kan_uradora_indicators[kan_idx];
+                        kan_idx += 1;
+                        dora_inds.push(new_kandora.kind);
+                        ura_inds.push(new_kanura.kind);
+                        visible_outside[new_kandora.kind as usize] = visible_outside
+                            [new_kandora.kind as usize]
+                            .saturating_add(1)
+                            .min(4);
+                        visible_akadora |= new_kandora.akadora_bit();
+                        ippatsu_canceled = true;
+                        active_draw = dealt.rinshan_draws[rinshan_idx];
+                        rinshan_idx += 1;
+                        is_rinshan_draw = true;
+                        let _ = hand.add_tile(active_draw);
+                        cur_sh = shanten_with_melds(&hand.counts, locked_ankans.len() as u8);
+                        continue;
+                    }
+                }
+                chosen_discard = Some(active_draw);
+                break;
             }
-            active_draw = dealt.rinshan_draws[rinshan_idx];
-            rinshan_idx += 1;
-            is_rinshan_draw = true;
-            let _ = hand.add_tile(active_draw);
-            cur_sh = shanten(&hand.counts);
-        }
 
-        if cur_sh == -1 {
-            // Tsumo win!
-            let dora = count_dora_for(&hand.counts, &[dora_ind], rules.sanma, kita_count);
-            let uradora = if riichi && rules.uradora {
-                count_dora_for(&hand.counts, &[ura_ind], rules.sanma, kita_count)
-            } else {
-                0
-            };
-            let is_ippatsu = riichi
-                && !ippatsu_canceled
-                && !is_rinshan_draw
-                && riichi_turn.is_some_and(|rt| turn == rt + 1);
-            let ctx = WinContext {
-                win_tile: active_draw.kind,
-                is_tsumo: true,
-                is_riichi: riichi,
-                is_double_riichi: riichi && riichi_turn == Some(1),
-                is_ippatsu,
-                is_haitei: turn == max_turns && !is_rinshan_draw,
-                is_rinshan: is_rinshan_draw,
-                is_tenhou: turn == 1 && rules.is_dealer() && !is_rinshan_draw,
-                dora,
-                akadora: hand.akadora_count(),
-                uradora,
-                kita_dora: kita_count,
-            };
-            win_result = score_hand(&hand.counts, &ctx, rules);
-            win_turn = Some(turn);
-            winning_tile = Some(active_draw.kind);
-            if tenpai_turn.is_none() {
-                tenpai_turn = Some(turn);
-            }
-            shanten_by_turn.push(-1);
-            break;
-        }
-
-        // Choose discard
-        let discard = if riichi {
-            active_draw // Auto-tsumogiri after Riichi
-        } else {
-            let analysis = analyze_discards_with_kita(
+            // 4. Non-Riichi: evaluate discards + Ankan via EV solver
+            let analysis = analyze_discards_full(
                 &hand,
-                &[dora_ind],
+                &dora_inds,
                 &visible_outside,
                 visible_akadora,
                 discarded_mask,
                 turn,
                 kita_count,
+                &locked_ankans,
                 rules,
                 &ev_opts,
                 None,
             );
-            analysis.candidates[0].discard
+            let best_disc = &analysis.candidates[0];
+            if rules.ankan_enabled()
+                && kan_idx < dealt.kandora_indicators.len()
+                && rinshan_idx < dealt.rinshan_draws.len()
+            {
+                if let Some(best_kan) = analysis.ankan_candidates.first() {
+                    let take_kan = if best_kan.ev_computed && best_disc.ev_computed {
+                        best_kan.expected_score > best_disc.expected_score + 1e-4
+                    } else {
+                        best_kan.shanten < best_disc.shanten
+                    };
+                    if take_kan {
+                        let ak = best_kan.tile.kind;
+                        hand.counts[ak as usize] = 0;
+                        locked_ankans.push(ak);
+                        visible_outside[ak as usize] = 4;
+                        let new_kandora = dealt.kandora_indicators[kan_idx];
+                        let new_kanura = dealt.kan_uradora_indicators[kan_idx];
+                        kan_idx += 1;
+                        dora_inds.push(new_kandora.kind);
+                        ura_inds.push(new_kanura.kind);
+                        visible_outside[new_kandora.kind as usize] = visible_outside
+                            [new_kandora.kind as usize]
+                            .saturating_add(1)
+                            .min(4);
+                        visible_akadora |= new_kandora.akadora_bit();
+                        active_draw = dealt.rinshan_draws[rinshan_idx];
+                        rinshan_idx += 1;
+                        is_rinshan_draw = true;
+                        let _ = hand.add_tile(active_draw);
+                        cur_sh = shanten_with_melds(&hand.counts, locked_ankans.len() as u8);
+                        continue;
+                    }
+                }
+            }
+            chosen_discard = Some(best_disc.discard);
+            break;
+        }
+
+        if win_result.is_some() {
+            break;
+        }
+        let Some(discard) = chosen_discard else {
+            break;
         };
 
         let _ = hand.remove_tile(discard);
@@ -647,7 +798,7 @@ pub fn simulate_single_hand(
         visible_akadora |= discard.akadora_bit();
         discarded_mask |= 1u64 << discard.kind;
 
-        let post_sh = shanten(&hand.counts);
+        let post_sh = shanten_with_melds(&hand.counts, locked_ankans.len() as u8);
         shanten_by_turn.push(post_sh);
 
         if post_sh == 0 {
@@ -685,6 +836,7 @@ pub fn simulate_single_hand(
         mode: rules.mode,
         sanma: rules.sanma,
         kita_count,
+        ankan_count: locked_ankans.len() as u8,
         preset_name: format!("{:?}", rules.preset),
         starting_shanten,
         ending_shanten,
@@ -801,17 +953,35 @@ mod tests {
             let dealt = deal_hand(&rules, 98765);
             assert_eq!(dealt.hand13.len(), 13);
             assert_eq!(dealt.draws.len(), rules.effective_max_turns() as usize);
-            assert_eq!(
-                dealt.rinshan_draws.len(),
-                if rules.kita_enabled() { 4 } else { 0 }
-            );
+            let expected_kita = if rules.kita_enabled() { 4 } else { 0 };
+            let expected_kan = if rules.ankan_enabled() {
+                if mode == PracticeMode::Chinitsu {
+                    1
+                } else {
+                    4
+                }
+            } else {
+                0
+            };
+            assert_eq!(dealt.rinshan_draws.len(), expected_kita + expected_kan);
+            assert_eq!(dealt.kandora_indicators.len(), expected_kan);
+            assert_eq!(dealt.kan_uradora_indicators.len(), expected_kan);
+            let mut tile_counts = [0u8; NUM_TILES];
             for t in dealt
                 .hand13
                 .iter()
                 .chain(dealt.draws.iter())
                 .chain(dealt.rinshan_draws.iter())
+                .chain(dealt.kandora_indicators.iter())
+                .chain(dealt.kan_uradora_indicators.iter())
                 .chain([&dealt.dora_indicator, &dealt.uradora_indicator])
             {
+                tile_counts[t.kind as usize] += 1;
+                assert!(
+                    tile_counts[t.kind as usize] <= 4,
+                    "tile kind {} exceeded 4 copies",
+                    t.kind
+                );
                 assert!(
                     rules.allows_kind(t.kind as usize),
                     "mode={:?} dealt disallowed tile kind {}",

@@ -102,6 +102,9 @@ pub struct Rules {
     /// Enable Kita (北抜き — North wind dora extraction + dead-wall replacement draw) in 3-player mode.
     #[serde(default = "default_true")]
     pub sanma_kita: bool,
+    /// Enable Closed Kan (Ankan / 暗槓 — +1 Kandora indicator + dead-wall Rinshan draw).
+    #[serde(default = "default_true")]
+    pub ankan: bool,
     /// Maximum draws per hand (standard solo mahjong = 18)
     pub max_turns: u8,
     pub round_wind: Wind,
@@ -142,6 +145,7 @@ impl Rules {
             mode: PracticeMode::Normal,
             sanma: false,
             sanma_kita: true,
+            ankan: true,
             max_turns: 18,
             round_wind: Wind::East,
             seat_wind: Wind::East,
@@ -165,6 +169,7 @@ impl Rules {
             mode: PracticeMode::Normal,
             sanma: false,
             sanma_kita: true,
+            ankan: true,
             max_turns: 18,
             round_wind: Wind::East,
             seat_wind: Wind::East,
@@ -188,6 +193,7 @@ impl Rules {
             mode: PracticeMode::Normal,
             sanma: false,
             sanma_kita: true,
+            ankan: false,
             max_turns: 18,
             round_wind: Wind::East,
             seat_wind: Wind::East,
@@ -221,6 +227,11 @@ impl Rules {
     #[inline]
     pub const fn kita_enabled(&self) -> bool {
         self.sanma && self.sanma_kita && self.allows_kind(TILE_NORTH)
+    }
+
+    #[inline]
+    pub const fn ankan_enabled(&self) -> bool {
+        self.ankan && !matches!(self.mode, PracticeMode::Kokushi)
     }
 
     /// Returns whether a tile kind (0..33) belongs to the active wall (honoring 3P Sanma).

@@ -7,6 +7,7 @@ import {
   GRADE_SYMBOLS,
   kindToMpsz,
   tileKey,
+  type AnkanAnalysis,
   type KitaAnalysis,
   type Tile,
 } from '../../engine/types';
@@ -26,6 +27,7 @@ interface DiscardTablePanelProps {
   onToggleShowEvPanel: () => void;
   onSelectDiscard: (tile: Tile) => void;
   onCallKita?: () => void;
+  onCallAnkan?: (kind: number) => void;
 }
 
 export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
@@ -38,6 +40,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   onToggleShowEvPanel,
   onSelectDiscard,
   onCallKita,
+  onCallAnkan,
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
   const currentAnalysis = currentEnriched?.analysis ?? null;
@@ -52,29 +55,50 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   );
 
   type TableRow =
-    | { kind: 'discard'; item: EnrichedDiscardCandidate; key: string }
-    | { kind: 'kita'; kita: KitaAnalysis; key: string };
+    | {
+        kind: 'discard';
+        item: EnrichedDiscardCandidate;
+        key: string;
+        sortEv: number;
+        hasEv: boolean;
+      }
+    | { kind: 'kita'; kita: KitaAnalysis; key: string; sortEv: number; hasEv: boolean }
+    | { kind: 'ankan'; ankan: AnkanAnalysis; key: string; sortEv: number; hasEv: boolean };
 
   const tableRows: TableRow[] = [];
   if (currentEnriched) {
-    const kita = currentEnriched.kitaCandidate;
-    let kitaInserted = !kita;
-    currentEnriched.candidates.forEach((item, idx) => {
-      if (
-        !kitaInserted &&
-        kita &&
-        ((kita.ev_computed &&
-          (!item.cand.ev_computed || kita.expected_score >= item.effectiveEv - 1e-4)) ||
-          (!kita.ev_computed && idx === 0 && !item.cand.ev_computed))
-      ) {
-        tableRows.push({ kind: 'kita', kita, key: 'kita-north' });
-        kitaInserted = true;
-      }
-      tableRows.push({ kind: 'discard', item, key: `${tileKey(item.cand.discard)}-${idx}` });
-    });
-    if (!kitaInserted && kita) {
-      tableRows.push({ kind: 'kita', kita, key: 'kita-north' });
+    for (const [idx, item] of currentEnriched.candidates.entries()) {
+      tableRows.push({
+        kind: 'discard',
+        item,
+        key: `${tileKey(item.cand.discard)}-${idx}`,
+        sortEv: item.effectiveEv,
+        hasEv: item.cand.ev_computed,
+      });
     }
+    if (currentEnriched.kitaCandidate) {
+      tableRows.push({
+        kind: 'kita',
+        kita: currentEnriched.kitaCandidate,
+        key: 'kita-north',
+        sortEv: currentEnriched.kitaCandidate.expected_score,
+        hasEv: currentEnriched.kitaCandidate.ev_computed,
+      });
+    }
+    for (const ak of currentEnriched.ankanCandidates) {
+      tableRows.push({
+        kind: 'ankan',
+        ankan: ak,
+        key: `ankan-${ak.tile.kind}`,
+        sortEv: ak.expected_score,
+        hasEv: ak.ev_computed,
+      });
+    }
+    tableRows.sort((a, b) => {
+      if (a.hasEv !== b.hasEv) return a.hasEv ? -1 : 1;
+      if (a.hasEv && Math.abs(b.sortEv - a.sortEv) > 1e-4) return b.sortEv - a.sortEv;
+      return 0;
+    });
   }
 
   return (
@@ -91,15 +115,18 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
               : currentEnriched && currentAnalysis
                 ? `${currentAnalysis.states_visited.toLocaleString()} DP states · ${
                     currentEnriched.candidates.some((c) => c.cand.ev_computed) ||
-                    currentEnriched.kitaCandidate?.ev_computed
+                    currentEnriched.kitaCandidate?.ev_computed ||
+                    currentEnriched.ankanCandidates.some((a) => a.ev_computed)
                       ? `Best EV: ${Math.round(currentEnriched.bestEv).toLocaleString()} pts${
                           currentEnriched.bestIsKita
                             ? ` (${t('mahjong:kita_short')})`
-                            : currentEnriched.bestCandidate?.recommendedAction === 'riichi'
-                              ? ` (${t('mahjong:ev_riichi_badge')})`
-                              : currentEnriched.bestCandidate?.recommendedAction === 'dama'
-                                ? ` (${t('mahjong:ev_dama_badge')})`
-                                : ''
+                            : currentEnriched.bestAnkan
+                              ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(currentEnriched.bestAnkan.tile.kind, false)})`
+                              : currentEnriched.bestCandidate?.recommendedAction === 'riichi'
+                                ? ` (${t('mahjong:ev_riichi_badge')})`
+                                : currentEnriched.bestCandidate?.recommendedAction === 'dama'
+                                  ? ` (${t('mahjong:ev_dama_badge')})`
+                                  : ''
                         }`
                       : !settings.assistEnabled
                         ? t('mahjong:ev_panel_assist_off')
@@ -219,6 +246,79 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                 }`}
               >
                 {tableRows.map((row, idx) => {
+                  if (row.kind === 'ankan') {
+                    const { ankan } = row;
+                    return (
+                      <tr
+                        key={row.key}
+                        onClick={() => onCallAnkan?.(ankan.tile.kind)}
+                        className={`cursor-pointer transition ${
+                          isLight
+                            ? 'bg-violet-500/12 hover:bg-violet-500/20'
+                            : 'bg-violet-400/12 hover:bg-violet-400/20'
+                        }`}
+                        title={t('mahjong:ankan_row_tooltip')}
+                      >
+                        <td className="py-1.5 pe-2">
+                          <div className="flex items-center gap-1">
+                            <TileView
+                              tile={ankan.tile}
+                              size="xs"
+                              theme={settings.theme}
+                              tileSet={settings.tileSet}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                            />
+                            <span
+                              className={`rounded border px-1 py-0.5 text-[9px] font-extrabold leading-none ${
+                                isLight
+                                  ? 'border-violet-600/40 bg-violet-100 text-violet-900'
+                                  : 'border-violet-400/50 bg-violet-400/20 text-violet-200'
+                              }`}
+                            >
+                              {t('mahjong:ankan_badge')}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-1.5 pe-2 font-bold">
+                          {ankan.ev_computed ? GRADE_SYMBOLS[ankan.grade] : `S${ankan.shanten}`}
+                        </td>
+                        <td className="py-1.5 pe-2 text-right font-semibold">
+                          {ankan.ev_computed ? (
+                            <div>
+                              <div>{Math.round(ankan.expected_score).toLocaleString()}</div>
+                              {ankan.ev_loss >= 1 && (
+                                <div
+                                  className={`text-[10px] ${
+                                    isLight ? 'text-rose-600' : 'text-rose-300'
+                                  }`}
+                                >
+                                  -{Math.round(ankan.ev_loss)}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="opacity-45">—</span>
+                          )}
+                        </td>
+                        <td className="py-1.5 pe-2 text-right">
+                          {ankan.ev_computed ? `${(ankan.win_prob * 100).toFixed(1)}%` : '—'}
+                        </td>
+                        <td className="py-1.5 pe-2 text-right">
+                          {ankan.ev_computed ? `${(ankan.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                        </td>
+                        <td className="py-1.5 pe-2 text-right">
+                          {ankan.ev_computed && ankan.avg_win_score > 0
+                            ? Math.round(ankan.avg_win_score).toLocaleString()
+                            : '—'}
+                        </td>
+                        <td className="py-1.5 text-[11px] opacity-80">
+                          {t('mahjong:ankan_ukeire_note')}
+                        </td>
+                      </tr>
+                    );
+                  }
+
                   if (row.kind === 'kita') {
                     const { kita } = row;
                     return (

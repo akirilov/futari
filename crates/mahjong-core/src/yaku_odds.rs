@@ -616,6 +616,8 @@ fn inspect_tenpai_waits(
                 akadora: hand13.akadora_count(),
                 uradora: 0,
                 kita_dora: 0,
+                ankans: [0; 4],
+                ankan_count: 0,
             };
             let mut matches_target = false;
             let mut valid_win = false;
@@ -1551,6 +1553,8 @@ fn run_single_rollout(
                             akadora: h14_ron.akadora_count(),
                             uradora: ura,
                             kita_dora,
+                            ankans: [0; 4],
+                            ankan_count: 0,
                         };
                         if let Some(sc) = score_hand(&h14_ron.counts, &ctx, rules) {
                             if score_matches_targets(&sc, targets) {
@@ -1622,6 +1626,8 @@ fn run_single_rollout(
                 akadora: h14.akadora_count(),
                 uradora: ura,
                 kita_dora,
+                ankans: [0; 4],
+                ankan_count: 0,
             };
             if let Some(sc) = score_hand(&h14.counts, &ctx, rules) {
                 if score_matches_targets(&sc, targets) {

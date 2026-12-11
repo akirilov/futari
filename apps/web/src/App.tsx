@@ -464,6 +464,20 @@ export const App: React.FC = () => {
             onReviewRecord={(record) => setReviewState({ record, returnTo: 'play' })}
           />
         </div>
+        {/* Keep HandEditorView mounted across tab switches so edited hands persist */}
+        <div className={!reviewState && route === 'editor' ? '' : 'hidden'}>
+          <HandEditorView
+            isActive={!reviewState && route === 'editor'}
+            settings={settings}
+            onUpdateSettings={updateSettings}
+            onNotify={notify}
+            onLoadScenario={(scenario, quizMode) => {
+              setExternalScenario({ scenario, quizMode, nonce: Date.now() });
+              setRoute('play');
+            }}
+          />
+        </div>
+
         {reviewState ? (
           <HandReviewView
             record={reviewState.record}
@@ -488,16 +502,6 @@ export const App: React.FC = () => {
           />
         ) : (
           <>
-            {route === 'editor' && (
-              <HandEditorView
-                settings={settings}
-                onNotify={notify}
-                onLoadScenario={(scenario, quizMode) => {
-                  setExternalScenario({ scenario, quizMode, nonce: Date.now() });
-                  setRoute('play');
-                }}
-              />
-            )}
             {route === 'analysis' && (
               <DetailedAnalysisView
                 settings={settings}
@@ -609,6 +613,7 @@ export const App: React.FC = () => {
                 ['↓ / Enter / 1–9,0,-,=', t('common:shortcut_discard')],
                 ['↑ then tile / Right-click / Hold', t('common:shortcut_riichi')],
                 ['K', t('common:shortcut_kita')],
+                ['N', t('common:shortcut_ankan')],
                 ['Space', t('common:shortcut_tsumogiri')],
                 ['Z', t('common:shortcut_honor')],
                 ['F2 / Middle-click', t('common:shortcut_next')],

@@ -4,6 +4,7 @@ import {
   Copy,
   HelpCircle,
   History,
+  Link2,
   RotateCcw,
   RotateCw,
   Share2,
@@ -30,6 +31,7 @@ interface PlayToolbarProps {
   onUndo: () => void;
   onRedo: () => void;
   onCopyMpsz: () => void;
+  onSharePosition: () => void;
   onShareQuiz: () => void;
   onReviewRecord: (record: HandRecord) => void;
   onNextHand: () => void;
@@ -50,6 +52,7 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
   onUndo,
   onRedo,
   onCopyMpsz,
+  onSharePosition,
   onShareQuiz,
   onReviewRecord,
   onNextHand,
@@ -309,6 +312,14 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
         >
           <Copy className="h-3.5 w-3.5" />
           {t('common:btn_copy_mpsz')}
+        </button>
+        <button
+          type="button"
+          onClick={onSharePosition}
+          className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          {t('common:btn_share_position')}
         </button>
         <button
           type="button"

@@ -84,6 +84,7 @@ export interface Rules {
   mode: PracticeMode;
   sanma: boolean;
   sanma_kita: boolean;
+  ankan?: boolean;
   max_turns: number;
   round_wind: Wind;
   seat_wind: Wind;
@@ -105,6 +106,7 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
     mode: 'normal',
     sanma: false,
     sanma_kita: true,
+    ankan: true,
     max_turns: 18,
     round_wind: 'east',
     seat_wind: 'east',
@@ -124,6 +126,7 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
     mode: 'normal',
     sanma: false,
     sanma_kita: true,
+    ankan: true,
     max_turns: 18,
     round_wind: 'east',
     seat_wind: 'east',
@@ -143,6 +146,7 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
     mode: 'normal',
     sanma: false,
     sanma_kita: true,
+    ankan: false,
     max_turns: 18,
     round_wind: 'east',
     seat_wind: 'east',
@@ -165,6 +169,8 @@ export interface DealtHand {
   rinshan_draws?: Tile[];
   dora_indicator: Tile;
   uradora_indicator: Tile;
+  kandora_indicators?: Tile[];
+  kan_uradora_indicators?: Tile[];
   seed: number;
 }
 
@@ -222,6 +228,7 @@ export function classifyFuritenRisk(cand?: DiscardAnalysis | null): FuritenRisk 
 }
 
 export interface KitaAnalysis {
+  shanten?: number;
   ev_computed: boolean;
   expected_score: number;
   win_prob: number;
@@ -231,6 +238,28 @@ export interface KitaAnalysis {
   grade: AssistGrade;
 }
 
+export interface AnkanAnalysis {
+  tile: Tile;
+  shanten: number;
+  ev_computed: boolean;
+  expected_score: number;
+  win_prob: number;
+  tenpai_prob: number;
+  avg_win_score: number;
+  ev_loss: number;
+  grade: AssistGrade;
+}
+
+export interface RiichiAnkanDecisionResult {
+  can_ankan: boolean;
+  ankan_ev: number;
+  ankan_win_prob: number;
+  tsumogiri_ev: number;
+  tsumogiri_win_prob: number;
+  recommend_ankan: boolean;
+  ev_diff: number;
+}
+
 export interface HandAnalysisResult {
   current_shanten: number;
   turn: number;
@@ -238,6 +267,7 @@ export interface HandAnalysisResult {
   best_ev: number;
   candidates: DiscardAnalysis[];
   kita_candidate?: KitaAnalysis | null;
+  ankan_candidates?: AnkanAnalysis[];
   states_visited: number;
   truncated: boolean;
 }
@@ -273,7 +303,7 @@ export interface ScoreResult {
   kita_dora?: number;
 }
 
-export type TurnActionKind = 'discard' | 'riichi' | 'dama';
+export type TurnActionKind = 'discard' | 'riichi' | 'dama' | 'ankan';
 
 export interface TurnLogEntry {
   turn: number;
@@ -282,6 +312,9 @@ export interface TurnLogEntry {
   discards_before: { tile: Tile; isRiichi: boolean; turn: number }[];
   chosen_discard: Tile;
   declared_riichi: boolean;
+  called_ankan?: boolean;
+  ankans_before?: Tile[][];
+  dora_indicators_before?: Tile[];
   was_riichi_locked: boolean;
   shanten_before: number;
   shanten_after: number;
@@ -546,7 +579,9 @@ export function encodeQuizUrl(params: QuizUrlParams): string {
   sp.set('p', params.preset);
   if (params.discardsMpsz) sp.set('r', params.discardsMpsz);
   if (params.mode && params.mode !== 'normal') sp.set('m', params.mode);
-  if (params.evModel && params.evModel !== 'solo') sp.set('e', params.evModel);
+  if (params.evModel && (params.evModel !== 'solo' || (params.mode ?? 'normal') === 'normal')) {
+    sp.set('e', params.evModel);
+  }
   if (params.roundWind && params.roundWind !== 'east') sp.set('rw', params.roundWind);
   if (params.seatWind && params.seatWind !== 'east') sp.set('sw', params.seatWind);
   if (params.sanma) sp.set('s', '1');

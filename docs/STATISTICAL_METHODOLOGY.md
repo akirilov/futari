@@ -202,19 +202,43 @@ Enabled by default in 3P (`rules.sanma_kita = true`, toggleable in **Settings & 
 
 ---
 
-## 4. Known Modeling Scope & Deliberate Simplifications
+## 4. Closed Kan (`Ankan` / 暗槓) & Exact Kandora/Uradora EV Model
+
+Enabled by default in Mahjong Soul & Tenhou presets (`rules.ankan = true`; OFF in Classic HMR v1.52 parity, toggleable in **Settings & Packs**; inactive in Kokushi Musou):
+
+- **Game Mechanics & Scoring (`shanten.rs`, `scoring.rs`, `sim.rs`):**
+  - Locking 4 copies of a tile as a Closed Kan preserves full closed (*menzen*) status, shrinks the active hand by 3 tiles (`4 - k` melds + 1 pair), awards closed Kan fu (`+16` fu for simples, `+32` fu for terminals/honors), blocks `Pinfu`, `Chiitoitsu`, `Kokushi`, and `Chuuren Poutou`, counts as a concealed triplet (`Ankou`) toward `Sanankou` / `Suuankou` / `Toitoi` / `Yakuhai`, and enables **`Sankantsu`** (2 han, 3 Kans) and **`Suukantsu`** (Yakuman, 4 Kans).
+  - All **4 copies** of every locked Ankan tile count toward visible Dora and Uradora (and any red five inside the Kan remains tracked in `akadora`).
+  - Following Tenhou / Mahjong Soul rules, Ankan flips the next **Kandora indicator immediately before the dead-wall Rinshan draw** (up to 4 Kans in 4P/3P/Honitsu, capped to 1 in 36-tile Chinitsu so `max_turns` is preserved). Winning on the Rinshan draw awards `Yaku::RinshanKaihou` (+1 han) and suppresses Ippatsu.
+- **Exact Multivariate Hypergeometric Kandora / Uradora EV (`scoring.rs`, `ev.rs`):**
+  - `expected_score_with_unknown_indicators` partitions the unseen wall into 5 buckets `[0..=4]` by how many copies of each candidate dora tile exist in the player's winning hand (including 4 copies per locked Ankan and 3P Kita stacking) and enumerates the exact multivariate hypergeometric distribution over `K ∈ 0..=6` unknown indicators:
+    - **Pre-flip Ankan evaluation** (deciding whether to declare Ankan from `D` currently visible indicators):
+      - **Dama win:** `K = 1` unknown indicator (the unflipped Kandora).
+      - **Riichi win (with `rules.uradora`):** `K = 1 + (D + 1) = D + 2` unknown indicators (`1` unflipped Kandora + `D + 1` unflipped Uradora — e.g., **3 unknown indicators** on the 1st Kan).
+    - **Post-flip continuation** (after the new Kandora indicator is revealed):
+      - **Dama win:** `D + 1` known visible Dora indicators, `K = 0` unknown.
+      - **Riichi win:** `D + 1` known visible Dora indicators, `K = D + 1` unknown Uradora (**2 known + 2 ura** after 1 Kan).
+  - Root Ankan (`ankan_candidates`) evaluates immediate Rinshan Kaihou Tsumo plus post-Rinshan optimal continuation on the same turn and ranks directly alongside discards (and 3P Kita) in **What to Discard?**.
+- **Riichi Okuri-kan Legality (`is_valid_riichi_ankan`):**
+  - Under Riichi, calling Ankan on a newly drawn 4th tile is permitted only when it preserves **both** the exact winning wait set (`W_before == W_after`) **and** strict meld decomposition invariance (every standard winning decomposition for every wait `w ∈ W_before` must isolate the quad tile as a triplet, matching Tenhou / Mahjong Soul rules and rejecting hands like `22234` + `2` or `111234` + `1`).
+  - `evaluate_riichi_ankan_decision` compares gross Ankan EV (immediate Rinshan without Ippatsu + post-Rinshan Riichi tenpai with `D + 2` unknown indicators) against gross Tsumogiri EV without deducting a second 1,000-pt Riichi stick.
+
+---
+
+## 5. Known Modeling Scope & Deliberate Simplifications
 
 Futari is currently a **solo training solver** (no simulated opponent hands or live table discards yet). Accordingly, the following effects are intentionally **not** modeled in Realistic Mode:
 
 1. **Opponent Deal-In Risk & Push/Fold:** Realistic Mode measures offensive hand EV (accounting for opponent folding and opponent-win round cutoffs), not expected deal-in loss against an opposing Riichi or open hand.
-2. **Open Calls (`Chii`, `Pon`, `Kan`):** All EV and Yaku Odds calculations assume closed (*menzen*) play (except 3P Kita extraction).
-3. **Opponent Ron on Kita (Chankan-like Kita Ron):** Ignored in the EV solver. Even regular Chankan accounts for only ~0.05% of wins on Tenhou (and Ronning a Kita does not even award the Chankan yaku), so its EV impact is negligible compared to the +1 dora + free draw gain.
-4. **Honba Counters & Riichi Stick Carryover (`Kyoutaku`):** Hand scoring assumes `0` honba and `0` prior table Riichi sticks.
-5. **3P Oya vs. Ko Calibration:** 4P applies exact mean-preserving Oya/Ko calibration (`realistic_seat_adjustments`), while 3P Sanma remains seat-agnostic until verified 3P Houou Oya/Ko splits are available.
+2. **Opponent Kandora / Kan-Uradora Risk on Ankan:** Because Realistic Mode models only *your* hand's expected payout and not opponent deal-in or opponent-Tsumo payouts, flipping a Kandora carries no defensive penalty in the solver. In real 4P/3P Mahjong, calling Ankan early (e.g., at 2-shanten or with a cheap hand) also buffs 2–3 opponents' hands and can be -EV overall; treat marginal non-tenpai Ankan recommendations in Realistic Mode with appropriate defensive caution until the multi-player engine models opponent Kandora risk.
+3. **Open Calls (`Chii`, `Pon`, `Daiminkan`, `Kakan`):** All EV and Yaku Odds calculations assume closed (*menzen*) play (supporting 3P Kita and closed Ankan only).
+4. **Opponent Ron on Kita & Kokushi Chankan on Ankan:** Ignored in the EV solver. Even regular Chankan accounts for only ~0.05% of wins on Tenhou (and Kokushi Chankan on an Ankan is orders of magnitude rarer), so its solo EV impact is negligible.
+5. **Honba Counters & Riichi Stick Carryover (`Kyoutaku`):** Hand scoring assumes `0` honba and `0` prior table Riichi sticks.
+6. **3P Oya vs. Ko Calibration:** 4P applies exact mean-preserving Oya/Ko calibration (`realistic_seat_adjustments`), while 3P Sanma remains seat-agnostic until verified 3P Houou Oya/Ko splits are available.
 
 ---
 
-## 5. Quick Reference: All Statistical Constants
+## 6. Quick Reference: All Statistical Constants
 
 | Symbol | Default | File | Purpose |
 | --- | --- | --- | --- |

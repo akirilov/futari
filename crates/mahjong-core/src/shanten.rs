@@ -336,12 +336,13 @@ fn convolve(a: &[u8; 10], b: &[u8; 10]) -> [u8; 10] {
     out
 }
 
-/// Final dot product to obtain g[4] when combining a pre-convolved 3-group vector with the 4th group.
+/// Final dot product to obtain g[target_melds] when combining a pre-convolved 3-group vector
+/// with the 4th group (`target_melds` in `0..=4`, i.e., `4 - locked_melds`).
 #[inline]
-fn final_g4(a: &[u8; 10], b: &[u8; 10]) -> u8 {
+fn final_gm(a: &[u8; 10], b: &[u8; 10], target_melds: usize) -> u8 {
     let mut best = INF;
-    for i in 0..=4 {
-        let j = 4 - i;
+    for i in 0..=target_melds {
+        let j = target_melds - i;
         let g1 = a[5 + i].saturating_add(b[j]);
         let g2 = a[i].saturating_add(b[5 + j]);
         let g = g1.min(g2);
@@ -352,8 +353,9 @@ fn final_g4(a: &[u8; 10], b: &[u8; 10]) -> u8 {
     best
 }
 
-/// Standard 4-meld + 1-pair shanten number (-1 = winning hand, 0 = tenpai, 1..=8).
-pub fn standard_shanten(counts: &[u8; NUM_TILES]) -> i8 {
+/// Standard `(4 - locked_melds)`-meld + 1-pair shanten number (-1 = winning hand, 0 = tenpai).
+pub fn standard_shanten_with_melds(counts: &[u8; NUM_TILES], locked_melds: u8) -> i8 {
+    let target_melds = 4usize.saturating_sub(locked_melds.min(4) as usize);
     let tbl = tables();
     let v_m = tbl.lookup_suit(&counts[0..9]);
     let v_p = tbl.lookup_suit(&counts[9..18]);
@@ -362,7 +364,13 @@ pub fn standard_shanten(counts: &[u8; NUM_TILES]) -> i8 {
 
     let mp = convolve(&v_m, &v_p);
     let mps = convolve(&mp, &v_s);
-    (final_g4(&mps, &v_z) as i8) - 1
+    (final_gm(&mps, &v_z, target_melds) as i8) - 1
+}
+
+/// Standard 4-meld + 1-pair shanten number (-1 = winning hand, 0 = tenpai, 1..=8).
+#[inline]
+pub fn standard_shanten(counts: &[u8; NUM_TILES]) -> i8 {
+    standard_shanten_with_melds(counts, 0)
 }
 
 /// Chiitoitsu (7 pairs) shanten number, enforcing that 4-of-a-kind cannot count as 2 pairs.
@@ -402,12 +410,23 @@ pub fn kokushi_shanten(counts: &[u8; NUM_TILES]) -> i8 {
     13 - unique - has_pair
 }
 
+/// Overall minimum shanten given `locked_melds` (`0..=4`) already formed (e.g. Ankan).
+/// When `locked_melds > 0`, Chiitoitsu and Kokushi are ineligible.
+#[inline]
+pub fn shanten_with_melds(counts: &[u8; NUM_TILES], locked_melds: u8) -> i8 {
+    if locked_melds > 0 {
+        standard_shanten_with_melds(counts, locked_melds)
+    } else {
+        standard_shanten(counts)
+            .min(chiitoitsu_shanten(counts))
+            .min(kokushi_shanten(counts))
+    }
+}
+
 /// Overall minimum shanten across standard, chiitoitsu, and kokushi forms.
 #[inline]
 pub fn shanten(counts: &[u8; NUM_TILES]) -> i8 {
-    standard_shanten(counts)
-        .min(chiitoitsu_shanten(counts))
-        .min(kokushi_shanten(counts))
+    shanten_with_melds(counts, 0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,9 +442,15 @@ pub struct UkeireResult {
     pub total_count: u8,
 }
 
-/// Fast ukeire (effective improving tiles) for a 13-tile hand given remaining wall counts per tile kind.
-/// Filters strictly by `counts[c] < 4 && wall_remaining[c] > 0`.
-pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> UkeireResult {
+/// Fast ukeire (effective improving tiles) for a `(13 - 3 * locked_melds)`-tile hand given
+/// remaining wall counts per tile kind. Filters strictly by `counts[c] < 4 && wall_remaining[c] > 0`.
+pub fn ukeire_with_melds(
+    counts: &[u8; NUM_TILES],
+    wall_remaining: &[u8; NUM_TILES],
+    locked_melds: u8,
+) -> UkeireResult {
+    let clamped_melds = locked_melds.min(4);
+    let target_melds = 4usize - (clamped_melds as usize);
     let tbl = tables();
     let v_m = tbl.lookup_suit(&counts[0..9]);
     let v_p = tbl.lookup_suit(&counts[9..18]);
@@ -434,13 +459,22 @@ pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> Uke
 
     let mp = convolve(&v_m, &v_p);
     let sz = convolve(&v_s, &v_z);
-    let base_std = (final_g4(&mp, &sz) as i8) - 1;
-    let base_chi = chiitoitsu_shanten(counts);
-    let base_kok = kokushi_shanten(counts);
+    let base_std = (final_gm(&mp, &sz, target_melds) as i8) - 1;
+    let base_chi = if clamped_melds == 0 {
+        chiitoitsu_shanten(counts)
+    } else {
+        INF as i8
+    };
+    let base_kok = if clamped_melds == 0 {
+        kokushi_shanten(counts)
+    } else {
+        INF as i8
+    };
     let base_sh = base_std.min(base_chi).min(base_kok);
 
     let total_tiles: usize = counts.iter().map(|&c| c as usize).sum();
-    if base_sh < 0 || total_tiles >= 14 {
+    let max_active_tiles = 14usize.saturating_sub(3 * (clamped_melds as usize));
+    if base_sh < 0 || total_tiles >= max_active_tiles {
         return UkeireResult {
             shanten: base_sh,
             tiles: Vec::new(),
@@ -456,24 +490,28 @@ pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> Uke
 
     let mut chi_pairs = 0i8;
     let mut chi_unique = 0i8;
-    for &c in counts {
-        if c >= 2 {
-            chi_pairs += 1;
-        }
-        if c >= 1 {
-            chi_unique += 1;
+    if clamped_melds == 0 {
+        for &c in counts {
+            if c >= 2 {
+                chi_pairs += 1;
+            }
+            if c >= 1 {
+                chi_unique += 1;
+            }
         }
     }
 
     let mut kok_unique = 0i8;
     let mut kok_pairs = 0i8;
-    for (k, &cnt) in counts.iter().enumerate() {
-        if is_terminal_or_honor(k) {
-            if cnt >= 1 {
-                kok_unique += 1;
-            }
-            if cnt >= 2 {
-                kok_pairs += 1;
+    if clamped_melds == 0 {
+        for (k, &cnt) in counts.iter().enumerate() {
+            if is_terminal_or_honor(k) {
+                if cnt >= 1 {
+                    kok_unique += 1;
+                }
+                if cnt >= 2 {
+                    kok_pairs += 1;
+                }
             }
         }
     }
@@ -489,7 +527,7 @@ pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> Uke
         }
 
         // Incremental chiitoitsu check
-        let new_chi = if base_chi <= base_sh + 1 {
+        let new_chi = if clamped_melds == 0 && base_chi <= base_sh + 1 {
             let np = chi_pairs + if counts[c] == 1 { 1 } else { 0 };
             let nu = chi_unique + if counts[c] == 0 { 1 } else { 0 };
             6 - np + (7 - nu).max(0)
@@ -498,7 +536,7 @@ pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> Uke
         };
 
         // Incremental kokushi check
-        let new_kok = if base_kok <= base_sh + 1 && is_terminal_or_honor(c) {
+        let new_kok = if clamped_melds == 0 && base_kok <= base_sh + 1 && is_terminal_or_honor(c) {
             let nu = kok_unique + if counts[c] == 0 { 1 } else { 0 };
             let hp = if kok_pairs > 0 || counts[c] >= 1 {
                 1
@@ -516,16 +554,16 @@ pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> Uke
             scratch[c] += 1;
             let new_std = if c < 9 {
                 let vm = tbl.lookup_suit(&scratch[0..9]);
-                (final_g4(&vm, &other_m) as i8) - 1
+                (final_gm(&vm, &other_m, target_melds) as i8) - 1
             } else if c < 18 {
                 let vp = tbl.lookup_suit(&scratch[9..18]);
-                (final_g4(&vp, &other_p) as i8) - 1
+                (final_gm(&vp, &other_p, target_melds) as i8) - 1
             } else if c < 27 {
                 let vs = tbl.lookup_suit(&scratch[18..27]);
-                (final_g4(&vs, &other_s) as i8) - 1
+                (final_gm(&vs, &other_s, target_melds) as i8) - 1
             } else {
                 let vz = honor_vec(&scratch[27..34]);
-                (final_g4(&vz, &other_z) as i8) - 1
+                (final_gm(&vz, &other_z, target_melds) as i8) - 1
             };
             scratch[c] -= 1;
             if new_std < base_sh {
@@ -549,15 +587,32 @@ pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> Uke
     }
 }
 
-/// Computes ukeire assuming a fresh unseen wall (4 - hand[c] - visible_outside[c]).
-pub fn ukeire_from_hand(hand: &HandCounts, visible_outside: &[u8; NUM_TILES]) -> UkeireResult {
+/// Fast ukeire (effective improving tiles) for a 13-tile hand given remaining wall counts per tile kind.
+/// Filters strictly by `counts[c] < 4 && wall_remaining[c] > 0`.
+#[inline]
+pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> UkeireResult {
+    ukeire_with_melds(counts, wall_remaining, 0)
+}
+
+/// Computes ukeire assuming a fresh unseen wall (4 - hand[c] - visible_outside[c]) with `locked_melds`.
+pub fn ukeire_from_hand_with_melds(
+    hand: &HandCounts,
+    visible_outside: &[u8; NUM_TILES],
+    locked_melds: u8,
+) -> UkeireResult {
     let mut wall = [0u8; NUM_TILES];
     for c in 0..NUM_TILES {
         wall[c] = 4u8
             .saturating_sub(hand.counts[c])
             .saturating_sub(visible_outside[c]);
     }
-    ukeire(&hand.counts, &wall)
+    ukeire_with_melds(&hand.counts, &wall, locked_melds)
+}
+
+/// Computes ukeire assuming a fresh unseen wall (4 - hand[c] - visible_outside[c]).
+#[inline]
+pub fn ukeire_from_hand(hand: &HandCounts, visible_outside: &[u8; NUM_TILES]) -> UkeireResult {
+    ukeire_from_hand_with_melds(hand, visible_outside, 0)
 }
 
 #[cfg(test)]
