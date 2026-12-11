@@ -1,6 +1,4 @@
-use crate::tile::{
-    is_honor, is_terminal_or_honor, TILE_EAST, TILE_NORTH, TILE_SOUTH, TILE_WEST,
-};
+use crate::tile::{is_honor, is_terminal_or_honor, TILE_EAST, TILE_NORTH, TILE_SOUTH, TILE_WEST};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

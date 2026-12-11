@@ -65,7 +65,8 @@ describe('Language Pack Schema, Security & Translator Tools', () => {
     });
     expect(() => parseAndValidateLanguagePack(dotted)).toThrow();
 
-    const protoKey = '{"manifest":{"id":"fr","bcp47":"fr","nativeName":"Français","englishName":"French","dir":"ltr","schemaVersion":1},"namespaces":{"common":{"constructor":"evil"}}}';
+    const protoKey =
+      '{"manifest":{"id":"fr","bcp47":"fr","nativeName":"Français","englishName":"French","dir":"ltr","schemaVersion":1},"namespaces":{"common":{"constructor":"evil"}}}';
     expect(() => parseAndValidateLanguagePack(protoKey)).toThrow();
   });
 
@@ -83,7 +84,9 @@ describe('Language Pack Schema, Security & Translator Tools', () => {
         mahjong: { turn_counter: 'Turno {turn / {max}' },
       },
     });
-    expect(() => parseAndValidateLanguagePack(bad)).toThrow(/Unbalanced or overly nested ICU braces/);
+    expect(() => parseAndValidateLanguagePack(bad)).toThrow(
+      /Unbalanced or overly nested ICU braces/,
+    );
   });
 
   it('parses shareable quiz URL hash safely and truncates fractional turn values', () => {

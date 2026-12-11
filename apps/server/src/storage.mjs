@@ -110,10 +110,7 @@ async function assertRegularFileNotSymlink(filePath, baseDir) {
 }
 
 export class FeedbackStore {
-  constructor(
-    dataDir,
-    { maxStorageBytes = 250 * 1024 * 1024, maxReports = 5000 } = {},
-  ) {
+  constructor(dataDir, { maxStorageBytes = 250 * 1024 * 1024, maxReports = 5000 } = {}) {
     this.baseDir = path.resolve(dataDir, 'feedback');
     this.reportsDir = path.join(this.baseDir, 'reports');
     this.uploadsDir = path.join(this.baseDir, 'uploads');
@@ -210,7 +207,10 @@ export class FeedbackStore {
       err.statusCode = 507;
       throw err;
     }
-    if (this._cachedUsageBytes + this._pendingReservedBytes + incomingBytes > this.maxStorageBytes) {
+    if (
+      this._cachedUsageBytes + this._pendingReservedBytes + incomingBytes >
+      this.maxStorageBytes
+    ) {
       const err = new Error('Feedback storage quota exceeded');
       err.statusCode = 507;
       throw err;
@@ -307,8 +307,12 @@ export class FeedbackStore {
     const verified = await assertRegularFileNotSymlink(p, this.reportsDir).catch(() => null);
     if (!verified) return null;
 
-    const report = await this.getReport(id);
-    if (!report) return null;
+    let report;
+    try {
+      report = JSON.parse(await fs.readFile(verified.realTarget, 'utf8'));
+    } catch {
+      return null;
+    }
     report.status = status;
     report.updatedAt = new Date().toISOString();
 
@@ -336,10 +340,14 @@ export class FeedbackStore {
     const verified = await assertRegularFileNotSymlink(p, this.reportsDir).catch(() => null);
     if (!verified) return false;
 
-    const report = await this.getReport(id);
-    if (!report) return false;
+    let report;
+    try {
+      report = JSON.parse(await fs.readFile(verified.realTarget, 'utf8'));
+    } catch {
+      return false;
+    }
 
-    let freedBytes = verified.size;
+    let freedBytes = 0;
     for (const s of report.screenshots || []) {
       if (
         typeof s?.filename === 'string' &&
@@ -350,13 +358,24 @@ export class FeedbackStore {
         if (sp) {
           const sv = await assertRegularFileNotSymlink(sp, this.uploadsDir).catch(() => null);
           if (sv) {
-            await fs.unlink(sv.realTarget).catch(() => {});
-            freedBytes += sv.size;
+            const unlinked = await fs
+              .unlink(sv.realTarget)
+              .then(() => true)
+              .catch(() => false);
+            if (unlinked) freedBytes += sv.size;
           }
         }
       }
     }
-    await fs.unlink(verified.realTarget).catch(() => {});
+    const reportDeleted = await fs
+      .unlink(verified.realTarget)
+      .then(() => true)
+      .catch(() => false);
+    if (!reportDeleted) {
+      this._cachedUsageBytes = Math.max(0, this._cachedUsageBytes - freedBytes);
+      return false;
+    }
+    freedBytes += verified.size;
     this._cachedUsageBytes = Math.max(0, this._cachedUsageBytes - freedBytes);
     this._reportCount = Math.max(0, this._reportCount - 1);
     return true;
@@ -373,8 +392,7 @@ export class FeedbackStore {
       if (!verified) return null;
       const buffer = await fs.readFile(verified.realTarget);
       const ext = filename.split('.').pop();
-      const mime =
-        ext === 'png' ? 'image/png' : ext === 'jpg' ? 'image/jpeg' : 'image/webp';
+      const mime = ext === 'png' ? 'image/png' : ext === 'jpg' ? 'image/jpeg' : 'image/webp';
       return { buffer, mime, filename };
     } catch {
       return null;

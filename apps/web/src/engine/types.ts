@@ -52,13 +52,7 @@ export type YakuFilterLogic = 'and' | 'or';
 export type TerminologyPreset = 'romaji' | 'translated' | 'jp_kanji';
 export type ThemeId = 'felt' | 'dark' | 'light' | 'high_contrast';
 export type TileSetId =
-  | 'classic'
-  | 'black'
-  | 'black_gold'
-  | 'vintage_bone'
-  | 'midnight_jade'
-  | 'sakura'
-  | 'colorblind';
+  'classic' | 'black' | 'vintage_bone' | 'midnight_jade' | 'sakura' | 'colorblind';
 export type TileBackId = 'auto' | 'red' | 'emerald' | 'blue' | 'gold' | 'obsidian' | 'sakura';
 export type TileIndicesMode = 'off' | 'manzu_honors' | 'all';
 export type AssistBadgeStyle = 'classic' | 'ev_loss';
@@ -545,7 +539,7 @@ export interface YakuOddsResult {
 }
 
 export interface ChaseableYakuGroup {
-  id: 'common' | 'two_three_han' | 'flush' | 'yakuman';
+  id: 'common' | 'two_three_han' | 'flush' | 'other' | 'yakuman';
   yaku: readonly string[];
 }
 
@@ -575,6 +569,10 @@ export const CHASEABLE_YAKU_GROUPS: readonly ChaseableYakuGroup[] = [
     yaku: ['honitsu', 'chinitsu'],
   },
   {
+    id: 'other',
+    yaku: ['riichi', 'double_riichi', 'ippatsu', 'menzen_tsumo', 'haitei', 'houtei'],
+  },
+  {
     id: 'yakuman',
     yaku: [
       'kokushi_musou',
@@ -596,6 +594,7 @@ export const ALL_YAKU_KEYS = [
   'double_riichi',
   'ippatsu',
   'haitei',
+  'houtei',
   'pinfu',
   'tanyao',
   'iipeikou',

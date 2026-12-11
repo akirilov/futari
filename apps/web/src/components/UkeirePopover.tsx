@@ -157,11 +157,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
         if (e.pointerType !== 'touch') scheduleClose();
       }}
       className={`inline-flex flex-wrap items-center gap-0.5 rounded-md px-1 py-0.5 -mx-1 -my-0.5 transition ${
-        hasPopoverContent
-          ? isLight
-            ? 'hover:bg-emerald-600/12'
-            : 'hover:bg-white/10'
-          : ''
+        hasPopoverContent ? (isLight ? 'hover:bg-emerald-600/12' : 'hover:bg-white/10') : ''
       }`}
     >
       <span
@@ -238,9 +234,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
                   indicesMode={indicesMode}
                   colorblindMarkers={colorblindMarkers}
                 />
-                <span className="font-mono">
-                  {kindToMpsz(discard.kind, discard.is_red)}
-                </span>
+                <span className="font-mono">{kindToMpsz(discard.kind, discard.is_red)}</span>
                 {isFuriten && (
                   <span className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none text-slate-950">
                     {t('mahjong:furiten_badge')}

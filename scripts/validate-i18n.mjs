@@ -7,6 +7,7 @@ const localesDir = path.resolve(__dirname, '..', 'locales');
 const baseDir = path.join(localesDir, 'en');
 
 const REQUIRED_NAMESPACES = ['common.json', 'mahjong.json', 'yaku.json'];
+const OPTIONAL_NAMESPACES = ['glossary.json'];
 
 function loadJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -15,8 +16,9 @@ function loadJson(filePath) {
 function checkBalancedBraces(str) {
   let depth = 0;
   for (const ch of str) {
-    if (ch === '{') depth++;
-    if (ch === '}') {
+    if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
       depth--;
       if (depth < 0) return false;
     }
@@ -26,16 +28,25 @@ function checkBalancedBraces(str) {
 
 function extractPlaceholders(str) {
   const matches = new Set();
-  const re = /\{([a-zA-Z0-9_]+)(?:,|\})/g;
-  let m;
-  while ((m = re.exec(str)) !== null) {
-    matches.add(m[1]);
+  let depth = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '{') {
+      if (depth === 0) {
+        const rest = str.slice(i + 1);
+        const m = /^([a-zA-Z0-9_]+)(?:\s*,|\s*\})/.exec(rest);
+        if (m) matches.add(m[1]);
+      }
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+    }
   }
   return matches;
 }
 
 const baseData = {};
-for (const ns of REQUIRED_NAMESPACES) {
+for (const ns of [...REQUIRED_NAMESPACES, ...OPTIONAL_NAMESPACES]) {
   baseData[ns] = loadJson(path.join(baseDir, ns));
 }
 
@@ -65,6 +76,7 @@ for (const entry of entries) {
     const filePath = path.join(locDir, ns);
     const ref = baseData[ns];
     const refKeys = Object.keys(ref);
+    const refKeySet = new Set(refKeys);
     totalKeys += refKeys.length;
 
     if (!fs.existsSync(filePath)) {
@@ -72,6 +84,12 @@ for (const entry of entries) {
       continue;
     }
     const loc = loadJson(filePath);
+    for (const extraKey of Object.keys(loc)) {
+      if (!refKeySet.has(extraKey)) {
+        console.error(`[i18n] ${entry.name}/${ns}: unknown extra key "${extraKey}"`);
+        hasErrors = true;
+      }
+    }
     for (const key of refKeys) {
       if (typeof loc[key] === 'string' && loc[key].length > 0) {
         presentKeys++;
@@ -83,9 +101,7 @@ for (const entry of entries) {
         const locVars = extractPlaceholders(loc[key]);
         for (const v of refVars) {
           if (!locVars.has(v)) {
-            console.error(
-              `[i18n] ${entry.name}/${ns}:${key} missing placeholder "{${v}}"`,
-            );
+            console.error(`[i18n] ${entry.name}/${ns}:${key} missing placeholder "{${v}}"`);
             hasErrors = true;
           }
         }
@@ -93,8 +109,29 @@ for (const entry of entries) {
     }
   }
 
+  // Validate optional glossary.json structure & key parity when present
+  const glossaryPath = path.join(locDir, 'glossary.json');
+  if (fs.existsSync(glossaryPath)) {
+    const refGlossary = baseData['glossary.json'];
+    const refKeys = new Set(Object.keys(refGlossary));
+    const locGlossary = loadJson(glossaryPath);
+    for (const k of Object.keys(locGlossary)) {
+      if (!refKeys.has(k)) {
+        console.error(`[i18n] ${entry.name}/glossary.json: unknown extra key "${k}"`);
+        hasErrors = true;
+      }
+      const item = locGlossary[k];
+      if (!item || typeof item.definition !== 'string' || item.definition.trim().length === 0) {
+        console.error(`[i18n] ${entry.name}/glossary.json:${k} missing non-empty definition`);
+        hasErrors = true;
+      }
+    }
+  }
+
   const pct = totalKeys > 0 ? Math.round((presentKeys / totalKeys) * 100) : 100;
-  console.log(`[i18n] ${entry.name} (${manifest.nativeName}): ${presentKeys}/${totalKeys} keys (${pct}%)`);
+  console.log(
+    `[i18n] ${entry.name} (${manifest.nativeName}): ${presentKeys}/${totalKeys} keys (${pct}%)`,
+  );
 }
 
 if (hasErrors) {

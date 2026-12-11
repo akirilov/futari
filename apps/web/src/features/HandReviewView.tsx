@@ -23,24 +23,30 @@ import {
   GRADE_SYMBOLS,
   gradeFromEvRatio,
   kindToMpsz,
-  sortTiles,
-  tileAkadoraBit,
   tileKey,
   type AssistGrade,
   type CustomScenario,
-  type DiscardAnalysis,
   type HandAnalysisResult,
   type HandRecord,
-  type RiichiDecisionResult,
   type Rules,
   type Tile,
   type TurnActionKind,
   type TurnLogEntry,
 } from '../engine/types';
+import {
+  buildVisibleStats,
+  isMistakeTurn,
+  isTurnAnalyzable,
+  MAX_REVIEW_EV_SHANTEN,
+} from '../engine/handUtils';
+import {
+  computeRemainingCounts,
+  enrichAnalysisWithRiichi,
+  type EnrichedDiscardCandidate,
+} from '../engine/riichiAnalysis';
 import { buildEvOptions, updateHandRecord, type AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
 import { UkeirePopover } from '../components/UkeirePopover';
-import { computeRemainingCountsAfterDiscard } from '../engine/riichiAnalysis';
 import { TableWindBadge } from '../components/TableWindBadge';
 import { Term } from '../i18n/Term';
 
@@ -63,53 +69,18 @@ const GRADE_PILL_STYLE: Record<AssistGrade, string> = {
   blunder: 'border-rose-400/80 bg-rose-600/35 text-rose-100',
 };
 
-const MAX_REVIEW_EV_SHANTEN = 3;
-const MAX_RIICHI_EVAL_CANDIDATES = 6;
-
-interface EnrichedCandidate {
-  cand: DiscardAnalysis;
-  riichiDecision: RiichiDecisionResult | null;
-  recommendedAction: TurnActionKind;
-  effectiveEv: number;
-  effectiveWinProb: number;
-  effectiveEvLoss: number;
-  effectiveGrade: AssistGrade;
-}
-
 interface EnrichedTurnAnalysis {
   analysis: HandAnalysisResult;
   canRiichi: boolean;
-  candidates: EnrichedCandidate[];
+  candidates: EnrichedDiscardCandidate[];
   bestEv: number;
-  bestCandidate: EnrichedCandidate | null;
-  chosenCandidate: EnrichedCandidate | null;
+  bestCandidate: EnrichedDiscardCandidate | null;
+  chosenCandidate: EnrichedDiscardCandidate | null;
   chosenAction: TurnActionKind;
   chosenEv: number | null;
   chosenEvLoss: number;
   chosenGrade: AssistGrade | null;
   chosenIsOptimal: boolean;
-}
-
-function removeOneTile(hand14: Tile[], target: Tile): Tile[] {
-  let removed = false;
-  const remaining: Tile[] = [];
-  for (const tile of hand14) {
-    if (!removed && tile.kind === target.kind && tile.is_red === target.is_red) {
-      removed = true;
-      continue;
-    }
-    remaining.push(tile);
-  }
-  return sortTiles(remaining);
-}
-
-function isTurnAnalyzable(entry: TurnLogEntry): boolean {
-  return !entry.was_riichi_locked && entry.shanten_before <= MAX_REVIEW_EV_SHANTEN;
-}
-
-function isMistakeTurn(entry: TurnLogEntry): boolean {
-  if (entry.was_riichi_locked || !entry.ev_computed) return false;
-  return entry.ev_loss >= 15 || (entry.grade !== null && entry.grade !== 'optimal' && entry.grade !== 'excellent');
 }
 
 export const HandReviewView: React.FC<HandReviewViewProps> = ({
@@ -125,7 +96,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const engine = useMemo(() => getEngine(), []);
 
   const [localRecord, setLocalRecord] = useState<HandRecord>(record);
-  const turns = localRecord.turn_log ?? [];
+  const turns = useMemo(() => localRecord.turn_log ?? [], [localRecord.turn_log]);
 
   // Default to the first mistake turn if one exists, otherwise turn 0
   const initialIdx = useMemo(() => {
@@ -137,7 +108,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const [analysisCache, setAnalysisCache] = useState<Record<number, EnrichedTurnAnalysis>>({});
   const [analyzingTurn, setAnalyzingTurn] = useState<boolean>(false);
   const [analyzingAll, setAnalyzingAll] = useState<boolean>(false);
-  const [analyzeProgress, setAnalyzeProgress] = useState<{ done: number; total: number } | null>(null);
+  const [analyzeProgress, setAnalyzeProgress] = useState<{ done: number; total: number } | null>(
+    null,
+  );
   const [settingsChangedInReview, setSettingsChangedInReview] = useState<boolean>(false);
   const cancelAllRef = useRef<boolean>(false);
   const lastSettingsKeyRef = useRef<string | null>(null);
@@ -149,6 +122,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     const tList = record.turn_log ?? [];
     const firstMistake = tList.findIndex(isMistakeTurn);
     setTurnIdx(firstMistake >= 0 ? firstMistake : 0);
+    // Intentionally reset review state only when switching to a different hand record.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [record.id, record.timestamp_ms]);
 
   const evSettingsKey = useMemo(
@@ -186,10 +161,14 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   }, [evSettingsKey]);
 
   const currentTurn = turns[turnIdx] ?? null;
-  const doraTile: Tile = localRecord.dora_indicator_tile ?? {
-    kind: localRecord.dora_indicator,
-    is_red: false,
-  };
+  const doraTile: Tile = useMemo(
+    () =>
+      localRecord.dora_indicator_tile ?? {
+        kind: localRecord.dora_indicator,
+        is_red: false,
+      },
+    [localRecord.dora_indicator, localRecord.dora_indicator_tile],
+  );
   const uradoraTile: Tile | undefined = localRecord.uradora_indicator_tile;
 
   const reviewRules: Rules = useMemo(
@@ -205,16 +184,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const computeTurnAnalysis = useCallback(
     async (entry: TurnLogEntry): Promise<EnrichedTurnAnalysis> => {
       const hand14 = [...entry.hand13, entry.drawn];
-      const vis = new Array<number>(34).fill(0);
-      let visAka = 0;
-      vis[doraTile.kind] += 1;
-      visAka |= tileAkadoraBit(doraTile);
-      for (const d of entry.discards_before) {
-        vis[d.tile.kind] += 1;
-        visAka |= tileAkadoraBit(d.tile);
-      }
+      const { vis, visAka } = buildVisibleStats(doraTile, entry.discards_before);
       const discardsBeforeKinds = entry.discards_before.map((d) => d.tile.kind);
-      const evOptions = buildEvOptions(settings, 3, 300_000);
+      const evOptions = buildEvOptions(settings, MAX_REVIEW_EV_SHANTEN, 300_000);
       const res = await engine.analyzeDiscards({
         hand14,
         dora_indicators: [doraTile.kind],
@@ -226,112 +198,22 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         options: evOptions,
       });
 
-      const canRiichi = !entry.was_riichi_locked && entry.turn < res.max_turns;
-      const riichiMap = new Map<string, RiichiDecisionResult>();
-
-      if (canRiichi) {
-        const toEval: DiscardAnalysis[] = [];
-        const seen = new Set<string>();
-        for (const c of res.candidates) {
-          if (c.shanten === 0 && c.ev_computed && toEval.length < MAX_RIICHI_EVAL_CANDIDATES) {
-            const key = tileKey(c.discard);
-            if (!seen.has(key)) {
-              seen.add(key);
-              toEval.push(c);
-            }
-          }
-        }
-        const chosenCand = res.candidates.find(
-          (c) =>
-            c.discard.kind === entry.chosen_discard.kind &&
-            c.discard.is_red === entry.chosen_discard.is_red,
-        );
-        if (chosenCand && chosenCand.shanten === 0 && chosenCand.ev_computed) {
-          const key = tileKey(chosenCand.discard);
-          if (!seen.has(key)) {
-            seen.add(key);
-            toEval.push(chosenCand);
-          }
-        }
-
-        const evalResults = await Promise.all(
-          toEval.map(async (c) => {
-            const hand13After = removeOneTile(hand14, c.discard);
-            const rd = await engine.evaluateRiichi({
-              hand13: hand13After,
-              dora_indicators: [doraTile.kind],
-              visible_outside: vis,
-              visible_akadora: visAka,
-              discarded_kinds: [...discardsBeforeKinds, c.discard.kind],
-              turn: entry.turn,
-              rules: reviewRules,
-              options: evOptions,
-            });
-            return [tileKey(c.discard), rd] as const;
-          }),
-        );
-        for (const [k, rd] of evalResults) {
-          if (rd.is_tenpai) {
-            riichiMap.set(k, rd);
-          }
-        }
-      }
-
-      const rawCandidates = res.candidates.map((cand, originalIdx) => {
-        const rd = riichiMap.get(tileKey(cand.discard)) ?? null;
-        if (cand.ev_computed && rd && rd.is_tenpai) {
-          const recommendedAction: TurnActionKind = rd.recommend_riichi ? 'riichi' : 'dama';
-          const effectiveEv = rd.recommend_riichi ? rd.riichi_ev : rd.dama_ev;
-          const effectiveWinProb = rd.recommend_riichi ? rd.riichi_win_prob : rd.dama_win_prob;
-          return {
-            originalIdx,
-            cand,
-            riichiDecision: rd,
-            recommendedAction,
-            effectiveEv,
-            effectiveWinProb,
-          };
-        }
-        return {
-          originalIdx,
-          cand,
-          riichiDecision: null,
-          recommendedAction: 'discard' as TurnActionKind,
-          effectiveEv: cand.expected_score,
-          effectiveWinProb: cand.win_prob,
-        };
+      const enriched = await enrichAnalysisWithRiichi({
+        engine,
+        analysis: res,
+        hand14,
+        doraIndicators: [doraTile.kind],
+        visibleOutside: vis,
+        visibleAkadora: visAka,
+        discardsBeforeKinds,
+        turn: entry.turn,
+        canRiichi: !entry.was_riichi_locked && entry.turn < res.max_turns,
+        rules: reviewRules,
+        options: evOptions,
+        extraTileToEval: entry.chosen_discard,
       });
 
-      let bestEv = 0;
-      for (const item of rawCandidates) {
-        if (item.cand.ev_computed && item.effectiveEv > bestEv) {
-          bestEv = item.effectiveEv;
-        }
-      }
-
-      rawCandidates.sort((a, b) => {
-        if (a.cand.ev_computed !== b.cand.ev_computed) {
-          return a.cand.ev_computed ? -1 : 1;
-        }
-        if (a.cand.ev_computed && Math.abs(b.effectiveEv - a.effectiveEv) > 1e-4) {
-          return b.effectiveEv - a.effectiveEv;
-        }
-        return a.originalIdx - b.originalIdx;
-      });
-
-      const candidates: EnrichedCandidate[] = rawCandidates.map((item) => ({
-        cand: item.cand,
-        riichiDecision: item.riichiDecision,
-        recommendedAction: item.recommendedAction,
-        effectiveEv: item.effectiveEv,
-        effectiveWinProb: item.effectiveWinProb,
-        effectiveEvLoss: item.cand.ev_computed ? Math.max(0, bestEv - item.effectiveEv) : 0,
-        effectiveGrade: item.cand.ev_computed
-          ? gradeFromEvRatio(item.effectiveEv, bestEv)
-          : item.cand.grade,
-      }));
-
-      const bestCandidate = candidates[0] ?? null;
+      const { canRiichi, candidates, bestEv, bestCandidate } = enriched;
       const chosenCandidate =
         candidates.find(
           (c) =>
@@ -371,8 +253,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
 
       const tileMatchesBest = Boolean(
         bestCandidate &&
-          entry.chosen_discard.kind === bestCandidate.cand.discard.kind &&
-          entry.chosen_discard.is_red === bestCandidate.cand.discard.is_red,
+        entry.chosen_discard.kind === bestCandidate.cand.discard.kind &&
+        entry.chosen_discard.is_red === bestCandidate.cand.discard.is_red,
       );
       const stanceMatchesBest =
         !bestCandidate ||
@@ -412,10 +294,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
 
         const hasRiichiComparison = enriched.candidates.some((c) => c.riichiDecision !== null);
         const needsBackfill =
-          !currentTurn.ev_computed || (hasRiichiComparison && currentTurn.best_action === undefined);
+          !currentTurn.ev_computed ||
+          (hasRiichiComparison && currentTurn.best_action === undefined);
 
         // Backfill summary in localRecord when turn wasn't evaluated during live play or lacked Riichi vs Dama data
-        if (needsBackfill && enriched.chosenGrade !== null && enriched.bestCandidate?.cand.ev_computed) {
+        if (
+          needsBackfill &&
+          enriched.chosenGrade !== null &&
+          enriched.bestCandidate?.cand.ev_computed
+        ) {
           const nextTurns = turns.map((tr) =>
             tr.turn === currentTurn.turn
               ? {
@@ -450,14 +337,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     return () => {
       active = false;
     };
-  }, [
-    analysisCache,
-    computeTurnAnalysis,
-    currentTurn,
-    localRecord,
-    onRecordUpdated,
-    turns,
-  ]);
+  }, [analysisCache, computeTurnAnalysis, currentTurn, localRecord, onRecordUpdated, turns]);
 
   const pendingTurns = useMemo(
     () =>
@@ -538,10 +418,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   }, []);
 
   const mistakeIndices = useMemo(
-    () =>
-      turns
-        .map((tr, idx) => (isMistakeTurn(tr) ? idx : -1))
-        .filter((idx) => idx >= 0),
+    () => turns.map((tr, idx) => (isMistakeTurn(tr) ? idx : -1)).filter((idx) => idx >= 0),
     [turns],
   );
 
@@ -607,9 +484,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
 
   const tileMatchesBest = Boolean(
     currentTurn &&
-      bestTile &&
-      currentTurn.chosen_discard.kind === bestTile.kind &&
-      currentTurn.chosen_discard.is_red === bestTile.is_red,
+    bestTile &&
+    currentTurn.chosen_discard.kind === bestTile.kind &&
+    currentTurn.chosen_discard.is_red === bestTile.is_red,
   );
   const displayEvLoss = currentEnriched
     ? currentEnriched.chosenEvLoss
@@ -624,7 +501,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     ? currentEnriched.chosenIsOptimal
     : Boolean(
         tileMatchesBest &&
-          (bestAction === 'discard' || yourAction === bestAction || displayEvLoss < 1),
+        (bestAction === 'discard' || yourAction === bestAction || displayEvLoss < 1),
       );
   const stanceMismatchOnBestTile =
     tileMatchesBest && bestAction !== 'discard' && yourAction !== bestAction && !chosenIsOptimal;
@@ -643,10 +520,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
       ? chosenEnriched
       : null;
 
-  const totalEvLoss = turns.reduce(
-    (acc, tr) => acc + (tr.was_riichi_locked ? 0 : tr.ev_loss),
-    0,
-  );
+  const totalEvLoss = turns.reduce((acc, tr) => acc + (tr.was_riichi_locked ? 0 : tr.ev_loss), 0);
   const analyzedTurnsCount = turns.filter((tr) => !tr.was_riichi_locked && tr.ev_computed).length;
   const analyzableTurnsCount = turns.filter(isTurnAnalyzable).length;
 
@@ -656,22 +530,23 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   );
   const reviewRemainingByKind = useMemo(() => {
     if (!currentTurn || hand14.length === 0) return undefined;
-    const vis = new Array<number>(34).fill(0);
-    vis[doraTile.kind] += 1;
-    for (const d of currentTurn.discards_before) {
-      vis[d.tile.kind] += 1;
-    }
-    return computeRemainingCountsAfterDiscard(hand14, hand14[0], vis);
-  }, [currentTurn, doraTile.kind, hand14]);
+    const { vis } = buildVisibleStats(doraTile, currentTurn.discards_before);
+    return computeRemainingCounts(hand14, vis);
+  }, [currentTurn, doraTile, hand14]);
 
   if (turns.length === 0) {
     return (
       <div className="futari-panel mx-auto max-w-3xl p-6 text-center space-y-4">
         <p className="text-sm opacity-80">
-          This legacy hand record does not include a saved turn-by-turn log. You can still replay its starting hand.
+          This legacy hand record does not include a saved turn-by-turn log. You can still replay
+          its starting hand.
         </p>
         <div className="flex justify-center gap-2">
-          <button type="button" onClick={onBack} className="futari-btn-secondary px-4 py-1.5 text-xs">
+          <button
+            type="button"
+            onClick={onBack}
+            className="futari-btn-secondary px-4 py-1.5 text-xs"
+          >
             {t('common:btn_back')}
           </button>
         </div>
@@ -747,7 +622,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                 </span>
               ) : (
                 <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold">
-                  {localRecord.tenpai ? 'Draw (Tenpai)' : `Draw (${localRecord.ending_shanten}-shanten)`}
+                  {localRecord.tenpai
+                    ? 'Draw (Tenpai)'
+                    : `Draw (${localRecord.ending_shanten}-shanten)`}
                 </span>
               )}
               {analyzedTurnsCount === 0 ? (
@@ -964,7 +841,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-2.5 rounded-xl bg-black/30 px-3 py-1.5" dir="ltr">
+              <div
+                className="flex items-center gap-2.5 rounded-xl bg-black/30 px-3 py-1.5"
+                dir="ltr"
+              >
                 <span className="text-[11px] opacity-75">Dora:</span>
                 <TileView
                   tile={doraTile}
@@ -981,7 +861,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                       tile={uradoraTile}
                       size="xs"
                       theme={settings.theme}
-                  tileSet={settings.tileSet}
+                      tileSet={settings.tileSet}
                       indicesMode={settings.tileIndices}
                       colorblindMarkers={settings.colorblindMarkers}
                     />
@@ -1021,13 +901,16 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                       tile={currentTurn.chosen_discard}
                       size="xs"
                       theme={settings.theme}
-                  tileSet={settings.tileSet}
+                      tileSet={settings.tileSet}
                       indicesMode={settings.tileIndices}
                       colorblindMarkers={settings.colorblindMarkers}
                       rotated={currentTurn.declared_riichi}
                     />
                     <span className="font-mono font-bold">
-                      {kindToMpsz(currentTurn.chosen_discard.kind, currentTurn.chosen_discard.is_red)}
+                      {kindToMpsz(
+                        currentTurn.chosen_discard.kind,
+                        currentTurn.chosen_discard.is_red,
+                      )}
                     </span>
                     {yourAction === 'riichi' && (
                       <span className="inline-flex items-center gap-0.5 rounded bg-rose-500/30 border border-rose-400/50 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-200">
@@ -1056,7 +939,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         tile={bestTile}
                         size="xs"
                         theme={settings.theme}
-                  tileSet={settings.tileSet}
+                        tileSet={settings.tileSet}
                         indicesMode={settings.tileIndices}
                         colorblindMarkers={settings.colorblindMarkers}
                         rotated={bestAction === 'riichi'}
@@ -1126,7 +1009,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                           tile={d.tile}
                           size="xs"
                           theme={settings.theme}
-                  tileSet={settings.tileSet}
+                          tileSet={settings.tileSet}
                           indicesMode={settings.tileIndices}
                           colorblindMarkers={settings.colorblindMarkers}
                           rotated={d.isRiichi}
@@ -1207,7 +1090,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             tile={tile}
                             size="fill"
                             theme={settings.theme}
-                  tileSet={settings.tileSet}
+                            tileSet={settings.tileSet}
                             indicesMode={settings.tileIndices}
                             colorblindMarkers={settings.colorblindMarkers}
                             selected={isYou}
@@ -1227,7 +1110,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold">
-                    Turn {currentTurn.turn} — <Term id="ev" showTooltip={settings.glossaryTooltips} /> Breakdown
+                    Turn {currentTurn.turn} —{' '}
+                    <Term id="ev" showTooltip={settings.glossaryTooltips} /> Breakdown
                   </h3>
                   <p className="text-[11px] opacity-70">
                     {currentTurn.was_riichi_locked
@@ -1366,288 +1250,295 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             ) : (
               <div className="space-y-3">
                 {/* Riichi vs. Dama Decision Breakdown Card (shown on Tenpai-eligible turns) */}
-                {primaryRiichiComp?.riichiDecision && (() => {
-                  const rd = primaryRiichiComp.riichiDecision;
-                  const targetTile = primaryRiichiComp.cand.discard;
-                  const isChosenTarget =
-                    targetTile.kind === currentTurn.chosen_discard.kind &&
-                    targetTile.is_red === currentTurn.chosen_discard.is_red;
-                  const diffPts = Math.round(Math.abs(rd.ev_diff));
+                {primaryRiichiComp?.riichiDecision &&
+                  (() => {
+                    const rd = primaryRiichiComp.riichiDecision;
+                    const targetTile = primaryRiichiComp.cand.discard;
+                    const isChosenTarget =
+                      targetTile.kind === currentTurn.chosen_discard.kind &&
+                      targetTile.is_red === currentTurn.chosen_discard.is_red;
+                    const diffPts = Math.round(Math.abs(rd.ev_diff));
 
-                  return (
-                    <div className="rounded-xl border border-white/15 bg-black/25 p-3 text-xs tabular-nums space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 font-bold">
-                          <Flame className="h-3.5 w-3.5 text-rose-400" />
-                          <span>{t('mahjong:riichi_modal_title')}</span>
-                          <span className="font-mono text-emerald-200">
-                            ({kindToMpsz(targetTile.kind, targetTile.is_red)})
-                          </span>
-                          {rd.is_furiten && (
-                            <span className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black text-slate-950">
-                              {t('mahjong:furiten_badge')}
+                    return (
+                      <div className="rounded-xl border border-white/15 bg-black/25 p-3 text-xs tabular-nums space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 font-bold">
+                            <Flame className="h-3.5 w-3.5 text-rose-400" />
+                            <span>{t('mahjong:riichi_modal_title')}</span>
+                            <span className="font-mono text-emerald-200">
+                              ({kindToMpsz(targetTile.kind, targetTile.is_red)})
                             </span>
-                          )}
-                        </div>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                            rd.recommend_riichi
-                              ? 'bg-rose-500/25 border border-rose-400/50 text-rose-200'
-                              : 'bg-sky-500/25 border border-sky-400/50 text-sky-200'
-                          }`}
-                        >
-                          {rd.recommend_riichi
-                            ? `Recommend Riichi (+${diffPts.toLocaleString()} EV)`
-                            : `Recommend Dama (+${diffPts.toLocaleString()} EV)`}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <div
-                          className={`rounded-lg border px-2.5 py-2 ${
-                            rd.recommend_riichi
-                              ? 'border-emerald-400/50 bg-emerald-500/15'
-                              : 'border-white/10 bg-white/5'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase opacity-80">
-                            <span>Riichi</span>
-                            {isChosenTarget && currentTurn.declared_riichi && (
-                              <span className="rounded bg-white/20 px-1 py-0.5 text-[9px] text-white">
-                                YOU
+                            {rd.is_furiten && (
+                              <span className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black text-slate-950">
+                                {t('mahjong:furiten_badge')}
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 text-sm font-black text-emerald-200">
-                            {Math.round(rd.riichi_ev).toLocaleString()} pts
-                          </div>
-                          <div className="text-[10px] opacity-75">
-                            Win {(rd.riichi_win_prob * 100).toFixed(1)}% · Avg{' '}
-                            {Math.round(rd.riichi_avg_win_score).toLocaleString()}
-                          </div>
-                        </div>
-
-                        <div
-                          className={`rounded-lg border px-2.5 py-2 ${
-                            !rd.recommend_riichi
-                              ? 'border-emerald-400/50 bg-emerald-500/15'
-                              : 'border-white/10 bg-white/5'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase opacity-80">
-                            <span>Dama</span>
-                            {isChosenTarget && !currentTurn.declared_riichi && (
-                              <span className="rounded bg-white/20 px-1 py-0.5 text-[9px] text-white">
-                                YOU
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-0.5 text-sm font-black text-sky-200">
-                            {Math.round(rd.dama_ev).toLocaleString()} pts
-                          </div>
-                          <div className="text-[10px] opacity-75">
-                            Win {(rd.dama_win_prob * 100).toFixed(1)}% · Avg{' '}
-                            {Math.round(rd.dama_avg_win_score).toLocaleString()}
-                          </div>
-                        </div>
-                      </div>
-
-                      {secondaryChosenRiichiComp?.riichiDecision && (
-                        <div className="border-t border-white/10 pt-1.5 text-[11px] opacity-80">
-                          Your{' '}
-                          <span className="font-mono font-bold">
-                            {kindToMpsz(
-                              secondaryChosenRiichiComp.cand.discard.kind,
-                              secondaryChosenRiichiComp.cand.discard.is_red,
-                            )}
-                          </span>{' '}
-                          ({currentTurn.declared_riichi ? 'Riichi' : 'Dama'}): Riichi{' '}
-                          <span className="font-semibold">
-                            {Math.round(secondaryChosenRiichiComp.riichiDecision.riichi_ev).toLocaleString()}
-                          </span>{' '}
-                          vs Dama{' '}
-                          <span className="font-semibold">
-                            {Math.round(secondaryChosenRiichiComp.riichiDecision.dama_ev).toLocaleString()}
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                              rd.recommend_riichi
+                                ? 'bg-rose-500/25 border border-rose-400/50 text-rose-200'
+                                : 'bg-sky-500/25 border border-sky-400/50 text-sky-200'
+                            }`}
+                          >
+                            {rd.recommend_riichi
+                              ? `Recommend Riichi (+${diffPts.toLocaleString()} EV)`
+                              : `Recommend Dama (+${diffPts.toLocaleString()} EV)`}
                           </span>
                         </div>
-                      )}
-                    </div>
-                  );
-                })()}
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div
+                            className={`rounded-lg border px-2.5 py-2 ${
+                              rd.recommend_riichi
+                                ? 'border-emerald-400/50 bg-emerald-500/15'
+                                : 'border-white/10 bg-white/5'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase opacity-80">
+                              <span>Riichi</span>
+                              {isChosenTarget && currentTurn.declared_riichi && (
+                                <span className="rounded bg-white/20 px-1 py-0.5 text-[9px] text-white">
+                                  YOU
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-sm font-black text-emerald-200">
+                              {Math.round(rd.riichi_ev).toLocaleString()} pts
+                            </div>
+                            <div className="text-[10px] opacity-75">
+                              Win {(rd.riichi_win_prob * 100).toFixed(1)}% · Avg{' '}
+                              {Math.round(rd.riichi_avg_win_score).toLocaleString()}
+                            </div>
+                          </div>
+
+                          <div
+                            className={`rounded-lg border px-2.5 py-2 ${
+                              !rd.recommend_riichi
+                                ? 'border-emerald-400/50 bg-emerald-500/15'
+                                : 'border-white/10 bg-white/5'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase opacity-80">
+                              <span>Dama</span>
+                              {isChosenTarget && !currentTurn.declared_riichi && (
+                                <span className="rounded bg-white/20 px-1 py-0.5 text-[9px] text-white">
+                                  YOU
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-sm font-black text-sky-200">
+                              {Math.round(rd.dama_ev).toLocaleString()} pts
+                            </div>
+                            <div className="text-[10px] opacity-75">
+                              Win {(rd.dama_win_prob * 100).toFixed(1)}% · Avg{' '}
+                              {Math.round(rd.dama_avg_win_score).toLocaleString()}
+                            </div>
+                          </div>
+                        </div>
+
+                        {secondaryChosenRiichiComp?.riichiDecision && (
+                          <div className="border-t border-white/10 pt-1.5 text-[11px] opacity-80">
+                            Your{' '}
+                            <span className="font-mono font-bold">
+                              {kindToMpsz(
+                                secondaryChosenRiichiComp.cand.discard.kind,
+                                secondaryChosenRiichiComp.cand.discard.is_red,
+                              )}
+                            </span>{' '}
+                            ({currentTurn.declared_riichi ? 'Riichi' : 'Dama'}): Riichi{' '}
+                            <span className="font-semibold">
+                              {Math.round(
+                                secondaryChosenRiichiComp.riichiDecision.riichi_ev,
+                              ).toLocaleString()}
+                            </span>{' '}
+                            vs Dama{' '}
+                            <span className="font-semibold">
+                              {Math.round(
+                                secondaryChosenRiichiComp.riichiDecision.dama_ev,
+                              ).toLocaleString()}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                 <div className="overflow-x-auto" dir="ltr">
-                <table className="w-full text-left text-xs tabular-nums">
-                  <thead>
-                    <tr className="border-b border-white/10 text-[11px] opacity-70">
-                      <th className="py-1.5 pe-2">{t('mahjong:col_discard')}</th>
-                      <th className="py-1.5 pe-2">{t('mahjong:col_grade')}</th>
-                      <th className="py-1.5 pe-2 text-right">{t('mahjong:col_ev')}</th>
-                      <th className="py-1.5 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
-                      <th className="py-1.5 pe-2 text-right">{t('mahjong:col_tenpai_prob')}</th>
-                      <th className="py-1.5">
-                        <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody
-                    className={`divide-y divide-white/5 transition-opacity ${
-                      analyzingTurn ? 'opacity-60' : 'opacity-100'
-                    }`}
-                  >
-                    {currentEnriched?.candidates.map((item, idx) => {
-                      const { cand, riichiDecision: rd, recommendedAction } = item;
-                      const isChosenRow =
-                        cand.discard.kind === currentTurn.chosen_discard.kind &&
-                        cand.discard.is_red === currentTurn.chosen_discard.is_red;
-                      const isBestRow = idx === 0 && cand.ev_computed;
-                      const chosenRowOptimal = isChosenRow && chosenIsOptimal;
-                      const rowBg = isChosenRow
-                        ? chosenRowOptimal
-                          ? 'bg-emerald-500/20'
-                          : 'bg-rose-500/20'
-                        : isBestRow
-                          ? 'bg-emerald-500/10'
-                          : '';
-                      const chosenStanceDiffers =
-                        isChosenRow &&
-                        rd !== null &&
-                        recommendedAction !== 'discard' &&
-                        yourAction !== recommendedAction &&
-                        Math.abs(rd.ev_diff) >= 1;
+                  <table className="w-full text-left text-xs tabular-nums">
+                    <thead>
+                      <tr className="border-b border-white/10 text-[11px] opacity-70">
+                        <th className="py-1.5 pe-2">{t('mahjong:col_discard')}</th>
+                        <th className="py-1.5 pe-2">{t('mahjong:col_grade')}</th>
+                        <th className="py-1.5 pe-2 text-right">{t('mahjong:col_ev')}</th>
+                        <th className="py-1.5 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
+                        <th className="py-1.5 pe-2 text-right">{t('mahjong:col_tenpai_prob')}</th>
+                        <th className="py-1.5">
+                          <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody
+                      className={`divide-y divide-white/5 transition-opacity ${
+                        analyzingTurn ? 'opacity-60' : 'opacity-100'
+                      }`}
+                    >
+                      {currentEnriched?.candidates.map((item, idx) => {
+                        const { cand, riichiDecision: rd, recommendedAction } = item;
+                        const isChosenRow =
+                          cand.discard.kind === currentTurn.chosen_discard.kind &&
+                          cand.discard.is_red === currentTurn.chosen_discard.is_red;
+                        const isBestRow = idx === 0 && cand.ev_computed;
+                        const chosenRowOptimal = isChosenRow && chosenIsOptimal;
+                        const rowBg = isChosenRow
+                          ? chosenRowOptimal
+                            ? 'bg-emerald-500/20'
+                            : 'bg-rose-500/20'
+                          : isBestRow
+                            ? 'bg-emerald-500/10'
+                            : '';
+                        const chosenStanceDiffers =
+                          isChosenRow &&
+                          rd !== null &&
+                          recommendedAction !== 'discard' &&
+                          yourAction !== recommendedAction &&
+                          Math.abs(rd.ev_diff) >= 1;
 
-                      return (
-                        <tr key={`${tileKey(cand.discard)}-${idx}`} className={rowBg}>
-                          <td className="py-1.5 pe-2">
-                            <div className="flex flex-wrap items-center gap-1">
-                              <TileView
-                                tile={cand.discard}
-                                size="xs"
+                        return (
+                          <tr key={`${tileKey(cand.discard)}-${idx}`} className={rowBg}>
+                            <td className="py-1.5 pe-2">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <TileView
+                                  tile={cand.discard}
+                                  size="xs"
+                                  theme={settings.theme}
+                                  tileSet={settings.tileSet}
+                                  indicesMode={settings.tileIndices}
+                                  colorblindMarkers={settings.colorblindMarkers}
+                                  rotated={isChosenRow && currentTurn.declared_riichi}
+                                />
+                                <div className="flex flex-col items-start gap-0.5">
+                                  {isChosenRow && (
+                                    <span
+                                      className={`rounded px-1 py-0.5 text-[9px] font-bold leading-none ${
+                                        yourAction === 'riichi'
+                                          ? 'bg-rose-500/35 text-rose-100'
+                                          : yourAction === 'dama'
+                                            ? 'bg-sky-500/30 text-sky-100'
+                                            : 'bg-white/15'
+                                      }`}
+                                      title={
+                                        yourAction === 'riichi'
+                                          ? 'Your play: Declared Riichi'
+                                          : yourAction === 'dama'
+                                            ? 'Your play: Stayed Dama'
+                                            : 'Your discard'
+                                      }
+                                    >
+                                      {yourAction === 'riichi'
+                                        ? 'YOU·R'
+                                        : yourAction === 'dama'
+                                          ? 'YOU·D'
+                                          : 'YOU'}
+                                    </span>
+                                  )}
+                                  {rd && recommendedAction !== 'discard' && (
+                                    <span
+                                      className={`rounded px-1 py-0.5 text-[9px] font-extrabold leading-none ${
+                                        recommendedAction === 'riichi'
+                                          ? 'border border-rose-400/50 bg-rose-500/20 text-rose-200'
+                                          : 'border border-sky-400/50 bg-sky-500/20 text-sky-200'
+                                      }`}
+                                      title={`Riichi: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs Dama: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
+                                    >
+                                      {recommendedAction === 'riichi' ? 'Riichi' : 'Dama'}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-1.5 pe-2 font-bold">
+                              <div className="flex flex-col items-start gap-0.5">
+                                <span>
+                                  {cand.ev_computed
+                                    ? GRADE_SYMBOLS[item.effectiveGrade]
+                                    : `S${cand.shanten}`}
+                                </span>
+                                {(() => {
+                                  const risk = classifyFuritenRisk(cand);
+                                  if (risk === 'guaranteed') {
+                                    return (
+                                      <span
+                                        className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none tracking-wide text-slate-950"
+                                        title="Guaranteed furiten wait — Tsumo-only (cannot win by Ron)"
+                                      >
+                                        F · {t('mahjong:furiten_badge')}
+                                      </span>
+                                    );
+                                  }
+                                  if (risk === 'likely') {
+                                    const pct = Math.round((cand.furiten_prob ?? 0) * 100);
+                                    return (
+                                      <span
+                                        className="rounded border border-amber-500/80 bg-amber-200 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-amber-950 tabular-nums"
+                                        title={`Likely furiten: ~${pct}% of optimal tenpai paths from this discard end in a furiten wait`}
+                                      >
+                                        F {pct}%
+                                      </span>
+                                    );
+                                  }
+                                  return null;
+                                })()}
+                              </div>
+                            </td>
+                            <td className="py-1.5 pe-2 text-right font-semibold">
+                              {cand.ev_computed ? (
+                                <div>
+                                  <div>{Math.round(item.effectiveEv).toLocaleString()}</div>
+                                  {item.effectiveEvLoss >= 1 && (
+                                    <div className="text-[10px] text-rose-300">
+                                      -{Math.round(item.effectiveEvLoss)}
+                                    </div>
+                                  )}
+                                  {chosenStanceDiffers && currentEnriched.chosenEv !== null && (
+                                    <div className="text-[10px] text-amber-300">
+                                      {yourAction === 'riichi' ? 'Riichi' : 'Dama'}:{' '}
+                                      {Math.round(currentEnriched.chosenEv).toLocaleString()}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="py-1.5 pe-2 text-right">
+                              {cand.ev_computed
+                                ? `${(item.effectiveWinProb * 100).toFixed(1)}%`
+                                : '—'}
+                            </td>
+                            <td className="py-1.5 pe-2 text-right">
+                              {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                            </td>
+                            <td className="py-1.5">
+                              <UkeirePopover
+                                discard={cand.discard}
+                                shantenAfter={cand.shanten}
+                                ukeireCount={cand.ukeire_count}
+                                ukeireTiles={cand.ukeire_tiles}
+                                isFuriten={cand.is_furiten}
+                                remainingByKind={reviewRemainingByKind}
+                                maxInline={5}
                                 theme={settings.theme}
-                  tileSet={settings.tileSet}
+                                tileSet={settings.tileSet}
                                 indicesMode={settings.tileIndices}
                                 colorblindMarkers={settings.colorblindMarkers}
-                                rotated={isChosenRow && currentTurn.declared_riichi}
                               />
-                              <div className="flex flex-col items-start gap-0.5">
-                                {isChosenRow && (
-                                  <span
-                                    className={`rounded px-1 py-0.5 text-[9px] font-bold leading-none ${
-                                      yourAction === 'riichi'
-                                        ? 'bg-rose-500/35 text-rose-100'
-                                        : yourAction === 'dama'
-                                          ? 'bg-sky-500/30 text-sky-100'
-                                          : 'bg-white/15'
-                                    }`}
-                                    title={
-                                      yourAction === 'riichi'
-                                        ? 'Your play: Declared Riichi'
-                                        : yourAction === 'dama'
-                                          ? 'Your play: Stayed Dama'
-                                          : 'Your discard'
-                                    }
-                                  >
-                                    {yourAction === 'riichi'
-                                      ? 'YOU·R'
-                                      : yourAction === 'dama'
-                                        ? 'YOU·D'
-                                        : 'YOU'}
-                                  </span>
-                                )}
-                                {rd && recommendedAction !== 'discard' && (
-                                  <span
-                                    className={`rounded px-1 py-0.5 text-[9px] font-extrabold leading-none ${
-                                      recommendedAction === 'riichi'
-                                        ? 'border border-rose-400/50 bg-rose-500/20 text-rose-200'
-                                        : 'border border-sky-400/50 bg-sky-500/20 text-sky-200'
-                                    }`}
-                                    title={`Riichi: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs Dama: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
-                                  >
-                                    {recommendedAction === 'riichi' ? 'Riichi' : 'Dama'}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </td>
-                          <td className="py-1.5 pe-2 font-bold">
-                            <div className="flex flex-col items-start gap-0.5">
-                              <span>
-                                {cand.ev_computed
-                                  ? GRADE_SYMBOLS[item.effectiveGrade]
-                                  : `S${cand.shanten}`}
-                              </span>
-                              {(() => {
-                                const risk = classifyFuritenRisk(cand);
-                                if (risk === 'guaranteed') {
-                                  return (
-                                    <span
-                                      className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none tracking-wide text-slate-950"
-                                      title="Guaranteed furiten wait — Tsumo-only (cannot win by Ron)"
-                                    >
-                                      F · {t('mahjong:furiten_badge')}
-                                    </span>
-                                  );
-                                }
-                                if (risk === 'likely') {
-                                  const pct = Math.round((cand.furiten_prob ?? 0) * 100);
-                                  return (
-                                    <span
-                                      className="rounded border border-amber-500/80 bg-amber-200 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-amber-950 tabular-nums"
-                                      title={`Likely furiten: ~${pct}% of optimal tenpai paths from this discard end in a furiten wait`}
-                                    >
-                                      F {pct}%
-                                    </span>
-                                  );
-                                }
-                                return null;
-                              })()}
-                            </div>
-                          </td>
-                          <td className="py-1.5 pe-2 text-right font-semibold">
-                            {cand.ev_computed ? (
-                              <div>
-                                <div>{Math.round(item.effectiveEv).toLocaleString()}</div>
-                                {item.effectiveEvLoss >= 1 && (
-                                  <div className="text-[10px] text-rose-300">
-                                    -{Math.round(item.effectiveEvLoss)}
-                                  </div>
-                                )}
-                                {chosenStanceDiffers && currentEnriched.chosenEv !== null && (
-                                  <div className="text-[10px] text-amber-300">
-                                    {yourAction === 'riichi' ? 'Riichi' : 'Dama'}:{' '}
-                                    {Math.round(currentEnriched.chosenEv).toLocaleString()}
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-                          <td className="py-1.5 pe-2 text-right">
-                            {cand.ev_computed ? `${(item.effectiveWinProb * 100).toFixed(1)}%` : '—'}
-                          </td>
-                          <td className="py-1.5 pe-2 text-right">
-                            {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
-                          </td>
-                          <td className="py-1.5">
-                            <UkeirePopover
-                              discard={cand.discard}
-                              shantenAfter={cand.shanten}
-                              ukeireCount={cand.ukeire_count}
-                              ukeireTiles={cand.ukeire_tiles}
-                              isFuriten={cand.is_furiten}
-                              remainingByKind={reviewRemainingByKind}
-                              maxInline={5}
-                              theme={settings.theme}
-                  tileSet={settings.tileSet}
-                              indicesMode={settings.tileIndices}
-                              colorblindMarkers={settings.colorblindMarkers}
-                            />
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}

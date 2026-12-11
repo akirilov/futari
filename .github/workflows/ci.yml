@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test, wasm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check rustfmt
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Rust unit tests
+        run: cargo test --release
+      - name: Verify WASM target compiles
+        run: cargo build -p mahjong-wasm --target wasm32-unknown-unknown --release
+
+  web-and-server:
+    name: Web & Server (ESLint, Prettier, tests, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/web/package-lock.json
+            apps/server/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen-cli
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Install npm dependencies
+        run: |
+          npm ci
+          npm --prefix apps/web ci
+          npm --prefix apps/server ci
+      - name: ESLint
+        run: npm run lint:js
+      - name: Prettier format check
+        run: npm run format:check:js
+      - name: Validate i18n packs
+        run: npm run validate:i18n
+      - name: Run server security & API tests
+        run: npm run test:server
+      - name: Run web unit tests
+        run: npm run test:web
+      - name: Build WASM + Vite production bundle
+        run: npm run build
+
+  python:
+    name: Python (Ruff lint & 2-space format)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-ruff@v3
+      - name: Ruff lint
+        run: ruff check scripts
+      - name: Ruff format check
+        run: ruff format --check scripts

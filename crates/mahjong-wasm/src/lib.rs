@@ -27,7 +27,9 @@ fn validate_indicators(inds: &[u8]) -> Result<(), JsValue> {
     }
     for &ind in inds {
         if (ind as usize) >= NUM_TILES {
-            return Err(JsValue::from_str("Dora indicator tile kind out of range 0..33"));
+            return Err(JsValue::from_str(
+                "Dora indicator tile kind out of range 0..33",
+            ));
         }
     }
     Ok(())
@@ -125,7 +127,9 @@ pub struct AnalyzeRequest {
 pub fn analyze_discards_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let mut req: AnalyzeRequest = from_js(req_js)?;
     if req.hand14.len() != 14 {
-        return Err(JsValue::from_str("analyze_discards requires exactly 14 tiles"));
+        return Err(JsValue::from_str(
+            "analyze_discards requires exactly 14 tiles",
+        ));
     }
     validate_indicators(&req.dora_indicators)?;
     req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
@@ -169,7 +173,9 @@ pub struct RiichiDecisionRequest {
 pub fn evaluate_riichi_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let mut req: RiichiDecisionRequest = from_js(req_js)?;
     if req.hand13.len() != 13 {
-        return Err(JsValue::from_str("evaluate_riichi requires exactly 13 tiles"));
+        return Err(JsValue::from_str(
+            "evaluate_riichi requires exactly 13 tiles",
+        ));
     }
     validate_indicators(&req.dora_indicators)?;
     req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
@@ -299,7 +305,12 @@ pub fn simulate_chunk_js(
     for i in 0..safe_count {
         let idx = (start_index as u64) + (i as u64);
         let hand_seed = seed0.wrapping_add(idx.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        records.push(simulate_single_hand(&rules, safe_thresh, hand_seed, idx + 1));
+        records.push(simulate_single_hand(
+            &rules,
+            safe_thresh,
+            hand_seed,
+            idx + 1,
+        ));
     }
     to_js(&records)
 }

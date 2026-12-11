@@ -1,0 +1,11 @@
+node_modules/
+target/
+apps/web/dist/
+apps/web/src/wasm/
+apps/web/public/tiles/
+apps/server/data/
+package-lock.json
+apps/web/package-lock.json
+apps/server/package-lock.json
+Cargo.lock
+*.svg

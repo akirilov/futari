@@ -44,11 +44,7 @@ export const LanguagePackManifestSchema = z.object({
     .max(32)
     .regex(SAFE_LOCALE_ID_RE, 'Invalid pack ID (must match BCP-47 style tag without dots)')
     .refine((id) => !FORBIDDEN_KEYS.has(id), 'Forbidden pack ID'),
-  bcp47: z
-    .string()
-    .min(2)
-    .max(35)
-    .regex(SAFE_LOCALE_ID_RE, 'Invalid BCP-47 language tag'),
+  bcp47: z.string().min(2).max(35).regex(SAFE_LOCALE_ID_RE, 'Invalid BCP-47 language tag'),
   nativeName: z.string().min(1).max(80),
   englishName: z.string().min(1).max(80),
   dir: z.enum(['ltr', 'rtl']).default('ltr'),

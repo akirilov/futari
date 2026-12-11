@@ -1,13 +1,26 @@
 {
   "name": "futari-workspace",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.4.0",
+  "type": "module",
   "description": "Futari — Modern Cleanroom Solo Riichi Mahjong Trainer",
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
     "dev": "npm --prefix apps/web run dev",
     "start": "npm --prefix apps/server run start",
     "build": "npm run build:wasm && npm --prefix apps/web run build",
+    "lint:rust": "cargo clippy --workspace --all-targets -- -D warnings",
+    "lint:js": "eslint .",
+    "lint:py": "ruff check scripts",
+    "lint": "npm run lint:js && npm run validate:i18n && npm run lint:rust && npm run lint:py",
+    "format:check:js": "prettier --check \"apps/web/src/**/*.{ts,tsx}\" \"apps/server/**/*.mjs\" \"scripts/**/*.mjs\" \"eslint.config.mjs\" \"locales/**/*.json\"",
+    "format:check:rust": "cargo fmt --all -- --check",
+    "format:check:py": "ruff format --check scripts",
+    "format:check": "npm run format:check:js && npm run format:check:rust && npm run format:check:py",
+    "format:js": "prettier --write \"apps/web/src/**/*.{ts,tsx}\" \"apps/server/**/*.mjs\" \"scripts/**/*.mjs\" \"eslint.config.mjs\" \"locales/**/*.json\"",
+    "format:rust": "cargo fmt --all",
+    "format:py": "ruff format scripts",
+    "format": "npm run format:js && npm run format:rust && npm run format:py",
     "test:rust": "cargo test --release",
     "test:web": "npm --prefix apps/web run test",
     "test:server": "npm --prefix apps/server run test",
@@ -15,5 +28,15 @@
     "validate:i18n": "node scripts/validate-i18n.mjs",
     "review:feedback": "node scripts/review-feedback.mjs",
     "download:tiles": "node scripts/download-tiles.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "eslint": "^9.22.0",
+    "eslint-config-prettier": "^10.1.1",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.19",
+    "globals": "^16.0.0",
+    "prettier": "^3.5.3",
+    "typescript-eslint": "^8.26.1"
   }
 }

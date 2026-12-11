@@ -17,11 +17,7 @@ import {
   UUID_V4_RE,
   verifyAdminToken,
 } from './security.mjs';
-import {
-  FEEDBACK_STATUSES,
-  FeedbackStore,
-  validateFeedbackFields,
-} from './storage.mjs';
+import { FEEDBACK_STATUSES, FeedbackStore, validateFeedbackFields } from './storage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DIST_DIR = path.resolve(__dirname, '..', '..', 'web', 'dist');
@@ -31,6 +27,7 @@ const MAX_FILES = 3;
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB per screenshot
 const MAX_TOTAL_BODY_BYTES = 16 * 1024 * 1024; // 16 MB total multipart request
 const MAX_JSON_BODY_BYTES = 16 * 1024; // 16 KB for admin JSON PATCH
+const MAX_STATIC_FILE_BYTES = 32 * 1024 * 1024; // 32 MB static asset safety guard
 const MAX_CONCURRENT_UPLOADS = 4;
 
 const MIME_BY_EXT = {
@@ -310,6 +307,14 @@ export function createFutariServer(options = {}) {
   });
 
   let inFlightUploads = 0;
+  let cachedRealDistDir = null;
+
+  async function getRealDistDir() {
+    if (!cachedRealDistDir) {
+      cachedRealDistDir = await fs.realpath(distDir);
+    }
+    return cachedRealDistDir;
+  }
 
   async function serveStaticFile(req, res, pathname) {
     if (pathname.includes('\0') || pathname.includes('\\')) {
@@ -380,12 +385,18 @@ export function createFutariServer(options = {}) {
     }
 
     // Verify canonical realpath stays inside distDir (blocks symlink escape)
-    const realBase = await fs.realpath(distDir);
+    const realBase = await getRealDistDir();
     const realFile = await fs.realpath(candidate);
     const relReal = path.relative(realBase, realFile).replace(/\\/g, '/');
     if (relReal.startsWith('..') || path.isAbsolute(relReal)) {
       applySecurityHeaders(res, { mode: 'api' });
       sendJson(res, 403, { error: 'Forbidden' });
+      return;
+    }
+
+    if (stat.size > MAX_STATIC_FILE_BYTES) {
+      applySecurityHeaders(res, { mode: 'api' });
+      sendJson(res, 500, { error: 'Static asset exceeds size limit' });
       return;
     }
 
@@ -456,7 +467,9 @@ export function createFutariServer(options = {}) {
         const origin = req.headers.origin;
         const canTrustHostHeader = trustProxy && isTrustedProxySocket(req, trustedProxies);
         const rawHost = canTrustHostHeader
-          ? String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim()
+          ? String(req.headers['x-forwarded-host'] || req.headers.host || '')
+              .split(',')[0]
+              .trim()
           : String(req.headers.host || '').trim();
 
         if (origin && rawHost) {

@@ -28,9 +28,9 @@ const TEST_CASES = [
   ['1133m5577p99s1133z', '3z', '2z', false, false, false, true, false], // Chiitoi Tsumo 3h 25f
   ['223344m556677p88s', '4m', '1z', false, false, false, true, false], // Ryanpeikou + Pinfu + Tanyao + Tsumo
   ['223344m567p234s88p', '6p', '9s', true, false, false, true, false], // 4h 30f Tenhou (11700)
-  ['223344m567p234s88p', '6p', '9s', true, false, false, true, true],  // 4h 30f Kiriage (12000)
-  ['234m234p234s678p55m', '6p', '1z', true, true, false, true, true],  // Sanshoku + Pinfu + Tanyao + Riichi + Ippatsu + Tsumo
-  ['123456789m234s55p', '5p', '9p', true, false, true, false, false],  // Ittsu + Riichi + Tsumo + Haitei
+  ['223344m567p234s88p', '6p', '9s', true, false, false, true, true], // 4h 30f Kiriage (12000)
+  ['234m234p234s678p55m', '6p', '1z', true, true, false, true, true], // Sanshoku + Pinfu + Tanyao + Riichi + Ippatsu + Tsumo
+  ['123456789m234s55p', '5p', '9p', true, false, true, false, false], // Ittsu + Riichi + Tsumo + Haitei
   ['111m999m111p999p55z', '5z', '1m', false, false, false, true, false], // Suuankou Tanki (Tenhou single yakuman)
   ['123m789m123p789s11z', '7m', '9z', false, false, false, true, false], // Wait 9z invalid - replaced below
 ];
@@ -39,9 +39,9 @@ TEST_CASES.push(
   ['123m789m123p789s11z', '7m', '7z', false, false, false, true, false], // Chanta + Tsumo
   ['123m789m123p789s99p', '7m', '7z', false, false, false, true, false], // Junchan + Tsumo
   ['222m444p666s888m55p', '5p', '1z', false, false, false, true, false], // Suuankou Tanki tanyao
-  ['1112345678999m5m', '5m', '1z', false, false, false, true, false],    // Junsei Chuuren
-  ['19m19p19s12345677z', '7z', '2m', false, false, false, true, false],  // Kokushi 13-wait
-  ['234m406p234s567m88s', '6p', '4p', true, false, false, true, true],   // Akadora + Dora + Riichi + Tsumo + Tanyao + Pinfu
+  ['1112345678999m5m', '5m', '1z', false, false, false, true, false], // Junsei Chuuren
+  ['19m19p19s12345677z', '7z', '2m', false, false, false, true, false], // Kokushi 13-wait
+  ['234m406p234s567m88s', '6p', '4p', true, false, false, true, true], // Akadora + Dora + Riichi + Tsumo + Tanyao + Pinfu
   ['111z234m567p234s99m', '9m', '1m', false, false, false, true, false], // Double East (2 han) + Tsumo
   ['555z666z77z234m567p', '7z', '1m', false, false, false, true, false], // Shousangen + Haku + Hatsu + Tsumo
 );
@@ -76,7 +76,16 @@ function toKobalabPai(mpsz) {
 }
 
 let passed = 0;
-for (const [handMpsz, winMpsz, doraIndMpsz, isRiichi, isIppatsu, isHaitei, isDealer, kiriage] of TEST_CASES) {
+for (const [
+  handMpsz,
+  winMpsz,
+  doraIndMpsz,
+  isRiichi,
+  isIppatsu,
+  isHaitei,
+  isDealer,
+  kiriage,
+] of TEST_CASES) {
   const handTiles = wasmMod.parse_mpsz_js(handMpsz);
   const winTile = wasmMod.parse_mpsz_js(winMpsz)[0];
   const doraInd = wasmMod.parse_mpsz_js(doraIndMpsz)[0];
@@ -114,10 +123,10 @@ for (const [handMpsz, winMpsz, doraIndMpsz, isRiichi, isIppatsu, isHaitei, isDea
 
   const shoupai = mpszToKobalab(handMpsz, winMpsz);
   const kRule = Majiang.rule({
-    '切り上げ満貫あり': kiriage,
-    'ダブル役満あり': false,
-    '役満の複合あり': true,
-    '連風牌は2符': false,
+    切り上げ満貫あり: kiriage,
+    ダブル役満あり: false,
+    役満の複合あり: true,
+    連風牌は2符: false,
   });
   const kRes = Majiang.Util.hule(shoupai, null, {
     rule: kRule,
@@ -137,7 +146,9 @@ for (const [handMpsz, winMpsz, doraIndMpsz, isRiichi, isIppatsu, isHaitei, isDea
   });
 
   if (!futari || !kRes) {
-    console.error(`Mismatch null on ${handMpsz}: futari=${Boolean(futari)}, kobalab=${Boolean(kRes)}`);
+    console.error(
+      `Mismatch null on ${handMpsz}: futari=${Boolean(futari)}, kobalab=${Boolean(kRes)}`,
+    );
     process.exit(1);
   }
   if (futari.points !== kRes.defen) {
@@ -151,4 +162,6 @@ for (const [handMpsz, winMpsz, doraIndMpsz, isRiichi, isIppatsu, isHaitei, isDea
   passed++;
 }
 
-console.log(`[diff-scoring] ${passed}/${TEST_CASES.length} diverse Riichi hands matched @kobalab/majiang-core 100% identically!`);
+console.log(
+  `[diff-scoring] ${passed}/${TEST_CASES.length} diverse Riichi hands matched @kobalab/majiang-core 100% identically!`,
+);

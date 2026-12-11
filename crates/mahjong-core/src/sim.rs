@@ -48,8 +48,8 @@ pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
 
     wall.shuffle(&mut rng);
 
-    let dora_indicator = wall.pop().unwrap();
-    let uradora_indicator = wall.pop().unwrap();
+    let dora_indicator = wall.pop().expect("wall has at least 2 indicator tiles");
+    let uradora_indicator = wall.pop().expect("wall has at least 2 indicator tiles");
     let mut hand13: Vec<Tile> = wall.drain(0..13).collect();
     hand13.sort_by_key(|t| (t.kind, !t.is_red));
 
@@ -378,7 +378,7 @@ pub fn compute_detailed_analysis(
             },
         })
         .collect();
-    yaku_stats.sort_by(|a, b| b.count.cmp(&a.count));
+    yaku_stats.sort_by_key(|a| std::cmp::Reverse(a.count));
 
     let score_buckets: Vec<ScoreBucket> = bucket_defs
         .iter()
@@ -407,7 +407,11 @@ pub fn compute_detailed_analysis(
 
     DetailedAnalysisReport {
         hands_played: n,
-        expected_value: if n > 0 { (total_score as f64) / n_f } else { 0.0 },
+        expected_value: if n > 0 {
+            (total_score as f64) / n_f
+        } else {
+            0.0
+        },
         avg_win_score: if win_count > 0 {
             (total_score as f64) / w_f
         } else {
@@ -483,7 +487,7 @@ pub fn simulate_single_hand(
     hand_id: u64,
 ) -> HandRecord {
     let dealt = deal_hand(rules, seed);
-    let mut hand = HandCounts::from_tiles(&dealt.hand13).unwrap();
+    let mut hand = HandCounts::from_tiles(&dealt.hand13).expect("dealt hand13 is valid");
     let initial_mpsz = hand.to_mpsz();
     let dora_ind = dealt.dora_indicator.kind;
     let ura_ind = dealt.uradora_indicator.kind;
@@ -528,7 +532,7 @@ pub fn simulate_single_hand(
             } else {
                 0
             };
-            let is_ippatsu = riichi && riichi_turn.map_or(false, |rt| turn == rt + 1);
+            let is_ippatsu = riichi && riichi_turn.is_some_and(|rt| turn == rt + 1);
             let ctx = WinContext {
                 win_tile: draw.kind,
                 is_tsumo: true,
@@ -642,7 +646,9 @@ pub fn run_batch_simulation(
 ) -> (Vec<HandRecord>, DetailedAnalysisReport) {
     let mut records = Vec::with_capacity(config.num_hands);
     for i in 0..config.num_hands {
-        let hand_seed = config.seed.wrapping_add((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let hand_seed = config
+            .seed
+            .wrapping_add((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         records.push(simulate_single_hand(
             rules,
             config.ev_shanten_threshold,

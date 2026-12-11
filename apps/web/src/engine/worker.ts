@@ -63,7 +63,11 @@ const workerApi = {
   async computeUkeire(
     tiles: Tile[],
     visibleOutside: number[],
-  ): Promise<{ shanten: number; tiles: { kind: number; remaining: number }[]; total_count: number }> {
+  ): Promise<{
+    shanten: number;
+    tiles: { kind: number; remaining: number }[];
+    total_count: number;
+  }> {
     await ensureReady();
     return compute_ukeire_js(tiles, visibleOutside) as {
       shanten: number;

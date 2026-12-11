@@ -22,7 +22,7 @@ export const CHANGELOG_RELEASES: ChangelogRelease[] = [
     date: '2026-12-11',
     title: 'Tile Sets, Japanese UI & Yaku Odds Calculator',
     major: [
-      '7 Alternate Tile Sets & 6 Tile Backs: switch tile face graphics (Classic Ivory, Obsidian Black, Black & Gold, Vintage Bone, Midnight Jade, Sakura Blossom, Colorblind Safe) and tile back colors independently of your table theme in Settings, alongside a quick Corner Indices selector.',
+      '6 Alternate Tile Sets & 6 Tile Backs: switch tile face graphics (Classic Ivory, Obsidian Black, Vintage Bone, Midnight Jade, Sakura Blossom, Colorblind Safe) and tile back colors independently of your table theme in Settings, alongside a quick Corner Indices selector.',
       'Full Built-in Japanese (日本語) Language Support: complete Japanese localization across the entire interface (including Japanese yaku names and glossary tooltips) with a compact EN / 日本語 toggle in the top header bar.',
       '"What are the odds...?" Yaku Chasing Calculator: click "Odds?" on the table to pick any target yaku or multi-yaku combo and live-calculate your Target Win %, Tenpai %, Average Value, Chasing EV vs. normal optimal EV, and Best Chasing Discard via Rust/WASM guided rollouts.',
     ],

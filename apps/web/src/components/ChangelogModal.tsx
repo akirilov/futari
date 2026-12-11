@@ -1,11 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Bug, History, Sparkles, Wrench, X } from 'lucide-react';
-import {
-  APP_VERSION,
-  CHANGELOG_RELEASES,
-  type ChangelogRelease,
-} from '../data/changelog';
+import { APP_VERSION, CHANGELOG_RELEASES, type ChangelogRelease } from '../data/changelog';
 import type { ThemeId } from '../engine/types';
 
 export interface ChangelogModalProps {
@@ -168,9 +164,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
               {rel.minor.length > 0 && (
                 <div
                   className={`rounded-xl border p-3 space-y-1.5 ${
-                    isLight
-                      ? 'border-sky-600/30 bg-sky-50/90'
-                      : 'border-sky-400/25 bg-sky-500/10'
+                    isLight ? 'border-sky-600/30 bg-sky-50/90' : 'border-sky-400/25 bg-sky-500/10'
                   }`}
                 >
                   <div

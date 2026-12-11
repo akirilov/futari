@@ -1,17 +1,17 @@
 # Futari — Modern Solo Riichi Mahjong Trainer
 
-**Futari** (*"your partner in Mahjong learning"*) is a cleanroom, cross-platform solo Riichi Mahjong trainer inspired by Ara's classic *Hitori Mahjong Renshuki (一人麻雀練習機)*.
+**Futari** (*"your partner in Mahjong learning"*) is a cleanroom, open-source, cross-platform solo Riichi Mahjong trainer inspired by Ara's classic *Hitori Mahjong Renshuki (一人麻雀練習機)*.
 
 - **Cleanroom & MIT-licensed:** Built from scratch in Rust + WebAssembly + React/TypeScript using CC0 vector tile art (`FluffyStuff/riichi-mahjong-tiles`) and programmatically generated shanten lookup tables (zero copied code or `.bin` files).
-- **Rule Presets:** **Mahjong Soul (Jantama)** (default), **Tenhou**, and **Classic HMR (v1.52)**, plus granular toggles for every rule.
+- **Rule Presets & Wind Progression:** **Mahjong Soul (Jantama)** (default), **Tenhou**, and **Classic HMR (v1.52)**, granular rule toggles, plus **Fixed**, **Random**, **Tonpuu (E1–E4)**, and **Hanchan (E1–S4)** wind progression modes.
 - **Full Feature Parity + Modern Upgrades:**
-  - All 4 practice modes: **Normal (136)**, **Chinitsu (36)**, **Honitsu (64)**, **Kokushi (52)**.
-  - Exact analytical EV engine (0–3 shanten vectorized DP, exact 5-bucket hypergeometric uradora, **What to Discard?**, **Assist Mode** badges, **Deep Tegawari**, and **Riichi vs. Dama Judgment**).
-  - **Turn-by-Turn Hand Review & Persistent Run History:** Every finished hand saves its full per-turn log locally in IndexedDB; review any run turn-by-turn with mistake jumps (`[` / `]`), `YOU` vs `BEST` tile callouts, **"Analyze All Turns"** (even for hands played with Assist OFF), and **"Play From This Turn"**.
-  - Visual 37-tile **Hand Editor**, MPSZ & legacy `.hmr` import, Undo/Redo, and **Spoiler-Free Quiz Links**.
-  - **6-Tab Detailed Analysis** (Overview, Shanten progression, Winning Yaku, Winning Score, Tile Analysis, Detailed Yaku Analysis) + **COM Batch Simulation** benchmarks + JSON/CSV export.
-  - **Built-In Feedback / Bug Report Form:** Accepts text + up to 3 PNG/JPEG/WebP screenshots (drag-and-drop or `Ctrl+V` paste) via a hardened internal HTTP server (`apps/server`) with a token-gated Admin Feedback Inbox and CLI review tool.
-  - **English-first with Extensible Language Packs:** Drag-and-drop runtime `.json` packs, Translator Debug Mode with missing-key template export, and decoupled Mahjong terminology presets (*Romaji* / *Translated English* / *Kanji*) with interactive glossary tooltips.
+  - **5 Practice Modes:** **Realistic (4P)** (Tenhou Houou calibration — default), **Classic (136)**, **Chinitsu (36)**, **Honitsu (64)**, and **Kokushi (52)**.
+  - **Exact Analytical EV Engine:** 0–3 shanten vectorized DP, exact 5-bucket hypergeometric uradora, **What to Discard?** with hoverable full-ukeire popovers, **Assist Mode** badges (`A` hotkey), **Deep Tegawari**, furiten probability tracking, and **Riichi vs. Dama Judgment**.
+  - **"What are the odds...?" Yaku Chasing Calculator:** Guided Rust/WASM Monte Carlo solver to estimate win %, tenpai %, average value, chasing EV vs. optimal play, and best chasing discard for any yaku or multi-yaku combination.
+  - **6 Tile Sets & 6 Tile Backs:** Classic Ivory, Obsidian Black, Vintage Bone, Midnight Jade, Sakura Blossom, and Colorblind Safe, paired with independent tile back colors and corner index toggles.
+  - **English & Full Built-in Japanese (`日本語`) UI:** Instant `EN / 日本語` header toggle, 100% localized UI/yaku/glossary, drag-and-drop external `.json` language packs, Translator Debug Mode, and decoupled terminology presets (*Romaji* / *Translated English* / *Kanji*).
+  - **Turn-by-Turn Hand Review & Persistent Run History:** Per-turn IndexedDB logs with mistake jumps (`[` / `]`), Riichi vs. Dama review callouts, **"Analyze All Turns"**, and **"Play From This Turn"**.
+  - **Visual 37-Tile Hand Editor**, MPSZ & legacy `.hmr` import, Undo/Redo, **Spoiler-Free Quiz Links**, **6-Tab Detailed Analysis**, **COM Batch Simulation**, and a hardened **Feedback / Bug Report** server (`apps/server`).
 
 ---
 
@@ -20,24 +20,23 @@
 ### Prerequisites
 - **Rust** (stable toolchain + `wasm32-unknown-unknown` target)
 - **`wasm-pack`** or **`wasm-bindgen-cli` 0.2.130**
-- **Node.js 20+** (LTS)
+- **Node.js 22+** (LTS)
+- **Python 3.11+** & **Ruff** (optional, for `scripts/*.py`)
 
 ### Quick Start
 ```bash
 # 1. Add WASM target
 rustup target add wasm32-unknown-unknown
 
-# 2. Install dependencies
+# 2. Install workspace, web, and server dependencies
+npm install
 npm --prefix apps/web install
 npm --prefix apps/server install
 
-# 3. Download CC0 SVG tile assets (already committed under apps/web/public/tiles/)
-npm run download:tiles
-
-# 4. Build the Rust/WASM solver
+# 3. Build the Rust/WASM solver
 npm run build:wasm
 
-# 5. Start the frontend dev server (hot reload at http://localhost:5173)
+# 4. Start the frontend dev server (hot reload at http://localhost:5173)
 npm run dev
 
 # Optional: in a second terminal, run the backend server on http://127.0.0.1:8080
@@ -47,15 +46,19 @@ FUTARI_ADMIN_TOKEN=$(openssl rand -hex 32) npm run start
 
 > **Windows PowerShell note:** Use `npm.cmd` instead of `npm` if PowerShell script execution policy blocks `npm.ps1`.
 
-### Testing & Validation
+### Testing, Linting & Validation
 ```bash
-npm run test:rust       # Rust shanten, scoring, exact EV & Monte Carlo convergence tests
-npm run test:web        # Frontend Vitest suite (i18n schema, security, CSV escaping, quiz codec)
+npm run lint            # ESLint (TS/TSX/MJS) + Rust Clippy + Ruff (Python) + i18n check
+npm run format:check    # Prettier + rustfmt + ruff format checks
+npm run test:rust       # Rust shanten, scoring, exact EV, yaku odds & Monte Carlo tests
+npm run test:web        # Frontend Vitest suite (i18n parity, schema, CSV escaping, quiz codec)
 npm run test:server     # Production HTTP server & upload/auth security regression tests
 npm run test:diff       # Differential scoring check against MIT @kobalab/majiang-core
 npm run validate:i18n   # Validate all language packs under locales/
 npm run build           # Full production WASM + Vite PWA build
 ```
+
+See **[docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md)** and **[CONTRIBUTING.md](CONTRIBUTING.md)** for coding standards (Google Style Guides across TypeScript, JavaScript, Rust, and 2-space Python).
 
 ---
 

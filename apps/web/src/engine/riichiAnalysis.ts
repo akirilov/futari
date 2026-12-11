@@ -48,13 +48,12 @@ export function removeOneTile(hand14: Tile[], target: Tile): Tile[] {
 }
 
 /**
- * Computes remaining unseen count (0..4) for each of the 34 tile kinds after discarding `discard`
- * from `hand14`, given `visibleOutside` (dora indicators + previous discards).
+ * Computes remaining unseen count (0..4) for each of the 34 tile kinds given the current
+ * 14-tile hand and `visibleOutside` (dora indicators + previous discards).
  */
-export function computeRemainingCountsAfterDiscard(
-  hand14: Tile[],
-  discard: Tile,
-  visibleOutside: number[],
+export function computeRemainingCounts(
+  hand14: readonly Tile[],
+  visibleOutside: readonly number[],
 ): number[] {
   const seen = new Array<number>(34).fill(0);
   for (let k = 0; k < 34; k++) {
@@ -63,8 +62,6 @@ export function computeRemainingCountsAfterDiscard(
   for (const t of hand14) {
     seen[t.kind] += 1;
   }
-  // Note: `discard` is already counted inside `hand14`, so total seen includes hand13 + discard + visibleOutside
-  void discard;
   return seen.map((c) => Math.max(0, 4 - c));
 }
 
@@ -114,8 +111,7 @@ export async function enrichAnalysisWithRiichi(params: {
     if (extraTileToEval) {
       const extraCand = analysis.candidates.find(
         (c) =>
-          c.discard.kind === extraTileToEval.kind &&
-          c.discard.is_red === extraTileToEval.is_red,
+          c.discard.kind === extraTileToEval.kind && c.discard.is_red === extraTileToEval.is_red,
       );
       if (extraCand && extraCand.shanten === 0 && extraCand.ev_computed) {
         const key = tileKey(extraCand.discard);

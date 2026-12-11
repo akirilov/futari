@@ -108,9 +108,7 @@ export const TableWindBadge: React.FC<TableWindBadgeProps> = ({
           </span>
           <span
             className={`inline-flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-md text-xs sm:text-sm font-black leading-none shadow-sm ring-1 ring-black/20 ${
-              isDealer
-                ? 'bg-amber-300 text-slate-950'
-                : 'bg-sky-200 text-slate-950'
+              isDealer ? 'bg-amber-300 text-slate-950' : 'bg-sky-200 text-slate-950'
             }`}
             aria-hidden="true"
           >
@@ -310,10 +308,26 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
           <div className="grid grid-cols-2 gap-2 text-xs">
             {(
               [
-                { id: 'fixed' as const, label: t('mahjong:wind_mode_fixed'), sub: t('mahjong:wind_mode_fixed_sub') },
-                { id: 'random' as const, label: t('mahjong:wind_mode_random'), sub: t('mahjong:wind_mode_random_sub') },
-                { id: 'tonpuu' as const, label: t('mahjong:wind_mode_tonpuu'), sub: t('mahjong:wind_mode_tonpuu_sub') },
-                { id: 'hanchan' as const, label: t('mahjong:wind_mode_hanchan'), sub: t('mahjong:wind_mode_hanchan_sub') },
+                {
+                  id: 'fixed' as const,
+                  label: t('mahjong:wind_mode_fixed'),
+                  sub: t('mahjong:wind_mode_fixed_sub'),
+                },
+                {
+                  id: 'random' as const,
+                  label: t('mahjong:wind_mode_random'),
+                  sub: t('mahjong:wind_mode_random_sub'),
+                },
+                {
+                  id: 'tonpuu' as const,
+                  label: t('mahjong:wind_mode_tonpuu'),
+                  sub: t('mahjong:wind_mode_tonpuu_sub'),
+                },
+                {
+                  id: 'hanchan' as const,
+                  label: t('mahjong:wind_mode_hanchan'),
+                  sub: t('mahjong:wind_mode_hanchan_sub'),
+                },
               ] as const
             ).map((opt) => {
               const active = windMode === opt.id;
@@ -392,7 +406,9 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                   key={w}
                   type="button"
                   aria-pressed={selected}
-                  onClick={() => onChange({ round_wind: w, seat_wind: seatWind, windMode: 'fixed' })}
+                  onClick={() =>
+                    onChange({ round_wind: w, seat_wind: seatWind, windMode: 'fixed' })
+                  }
                   className={`flex items-center gap-3 rounded-xl border p-3 text-left transition cursor-pointer ${
                     selected
                       ? 'border-emerald-400 bg-emerald-500/20 ring-1 ring-emerald-400/50'
@@ -437,7 +453,9 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                   key={w}
                   type="button"
                   aria-pressed={selected}
-                  onClick={() => onChange({ round_wind: roundWind, seat_wind: w, windMode: 'fixed' })}
+                  onClick={() =>
+                    onChange({ round_wind: roundWind, seat_wind: w, windMode: 'fixed' })
+                  }
                   className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 text-center transition cursor-pointer ${
                     selected
                       ? dealer
@@ -461,9 +479,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                       {t('mahjong:wind_dealer')}
                     </span>
                   ) : (
-                    <span className="text-[10px] opacity-65">
-                      {t('mahjong:wind_non_dealer')}
-                    </span>
+                    <span className="text-[10px] opacity-65">{t('mahjong:wind_non_dealer')}</span>
                   )}
                 </button>
               );

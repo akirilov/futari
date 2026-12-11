@@ -31,7 +31,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
 }) => {
   const { t } = useTranslation(['common']);
 
-  const [category, setCategory] = useState<'bug' | 'feature' | 'ev_scoring' | 'translation' | 'other'>('bug');
+  const [category, setCategory] = useState<
+    'bug' | 'feature' | 'ev_scoring' | 'translation' | 'other'
+  >('bug');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [contact, setContact] = useState('');
@@ -52,36 +54,41 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     language: settings.language,
     terminology: settings.terminology,
     theme: settings.theme,
-    viewport: typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : 'unknown',
+    viewport:
+      typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : 'unknown',
     appVersion: APP_VERSION,
   };
 
   const addFiles = useCallback((fileList: FileList | File[]) => {
-    setError(null);
     const incoming = Array.from(fileList);
-    setShots((prev) => {
-      const next = [...prev];
-      for (const file of incoming) {
-        if (next.length >= MAX_FILES) {
-          setError(`Maximum ${MAX_FILES} screenshots allowed.`);
-          break;
-        }
-        if (!ALLOWED_TYPES.has(file.type)) {
-          setError('Only PNG, JPEG, and WebP screenshots are supported.');
-          continue;
-        }
-        if (file.size > MAX_FILE_BYTES) {
-          setError(`"${file.name}" exceeds the 5 MB limit.`);
-          continue;
-        }
-        next.push({
-          id: `${Date.now()}_${Math.random().toString(36).slice(2)}`,
-          file,
-          previewUrl: URL.createObjectURL(file),
-        });
+    const next = [...shotsRef.current];
+    let validationError: string | null = null;
+
+    for (const file of incoming) {
+      if (next.length >= MAX_FILES) {
+        validationError = `Maximum ${MAX_FILES} screenshots allowed.`;
+        break;
       }
-      return next;
-    });
+      if (!ALLOWED_TYPES.has(file.type)) {
+        validationError = 'Only PNG, JPEG, and WebP screenshots are supported.';
+        continue;
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        validationError = `"${file.name}" exceeds the 5 MB limit.`;
+        continue;
+      }
+      next.push({
+        id: `${Date.now()}_${Math.random().toString(36).slice(2)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      });
+    }
+
+    setError(validationError);
+    if (next.length !== shotsRef.current.length) {
+      shotsRef.current = next;
+      setShots(next);
+    }
   }, []);
 
   const removeShot = (id: string) => {
@@ -216,9 +223,12 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
           <div className="space-y-4 py-6 text-center">
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" />
             <div>
-              <h3 className="text-base font-bold text-emerald-200">{t('common:feedback_received')}</h3>
+              <h3 className="text-base font-bold text-emerald-200">
+                {t('common:feedback_received')}
+              </h3>
               <p className="mt-1 text-xs opacity-75">
-                {t('common:feedback_ref_id')}: <span className="font-mono font-semibold">{submittedId}</span>
+                {t('common:feedback_ref_id')}:{' '}
+                <span className="font-mono font-semibold">{submittedId}</span>
               </p>
             </div>
             <div className="flex justify-center gap-2">
@@ -259,7 +269,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block">
-                <span className="mb-1 block font-semibold opacity-80">{t('common:feedback_category')}</span>
+                <span className="mb-1 block font-semibold opacity-80">
+                  {t('common:feedback_category')}
+                </span>
                 <select
                   value={category}
                   onChange={(e) =>
@@ -293,7 +305,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             </div>
 
             <label className="block">
-              <span className="mb-1 block font-semibold opacity-80">{t('common:feedback_summary')}</span>
+              <span className="mb-1 block font-semibold opacity-80">
+                {t('common:feedback_summary')}
+              </span>
               <input
                 type="text"
                 required
@@ -307,7 +321,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             </label>
 
             <label className="block">
-              <span className="mb-1 block font-semibold opacity-80">{t('common:feedback_details')}</span>
+              <span className="mb-1 block font-semibold opacity-80">
+                {t('common:feedback_details')}
+              </span>
               <textarea
                 required
                 minLength={5}

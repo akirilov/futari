@@ -1,9 +1,8 @@
 use crate::rules::Rules;
 use crate::tile::{
-    indicator_to_dora, is_dragon, is_honor, is_simple, is_terminal, is_terminal_or_honor,
-    is_wind, tile_rank, tile_suit, HandCounts, NUM_TILES, TILE_1M, TILE_1P, TILE_1S, TILE_9M,
-    TILE_9P, TILE_9S, TILE_EAST, TILE_GREEN, TILE_NORTH, TILE_RED, TILE_SOUTH, TILE_WEST,
-    TILE_WHITE,
+    indicator_to_dora, is_dragon, is_honor, is_simple, is_terminal, is_terminal_or_honor, is_wind,
+    tile_rank, tile_suit, HandCounts, NUM_TILES, TILE_1M, TILE_1P, TILE_1S, TILE_9M, TILE_9P,
+    TILE_9S, TILE_EAST, TILE_GREEN, TILE_NORTH, TILE_RED, TILE_SOUTH, TILE_WEST, TILE_WHITE,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +15,7 @@ pub enum Yaku {
     DoubleRiichi,
     Ippatsu,
     Haitei,
+    Houtei,
     Pinfu,
     Tanyao,
     Iipeikou,
@@ -125,12 +125,12 @@ enum WaitKind {
 
 #[inline]
 const fn ceil_100(pts: u32) -> u32 {
-    ((pts + 99) / 100) * 100
+    pts.div_ceil(100) * 100
 }
 
 #[inline]
 const fn ceil_10(fu: u8) -> u8 {
-    ((fu + 9) / 10) * 10
+    fu.div_ceil(10) * 10
 }
 
 /// Computes total Tsumo payout from base points `a` (before dealer/child split).
@@ -188,34 +188,61 @@ pub const fn points_from_han_fu_with_win_type(
 
     if han >= 13 {
         if rules.kazoe_yakuman {
-            return (payout_from_base(8000, is_dealer, is_tsumo), LimitTier::KazoeYakuman);
+            return (
+                payout_from_base(8000, is_dealer, is_tsumo),
+                LimitTier::KazoeYakuman,
+            );
         } else {
-            return (payout_from_base(6000, is_dealer, is_tsumo), LimitTier::Sanbaiman);
+            return (
+                payout_from_base(6000, is_dealer, is_tsumo),
+                LimitTier::Sanbaiman,
+            );
         }
     }
     if han >= 11 {
-        return (payout_from_base(6000, is_dealer, is_tsumo), LimitTier::Sanbaiman);
+        return (
+            payout_from_base(6000, is_dealer, is_tsumo),
+            LimitTier::Sanbaiman,
+        );
     }
     if han >= 8 {
-        return (payout_from_base(4000, is_dealer, is_tsumo), LimitTier::Baiman);
+        return (
+            payout_from_base(4000, is_dealer, is_tsumo),
+            LimitTier::Baiman,
+        );
     }
     if han >= 6 {
-        return (payout_from_base(3000, is_dealer, is_tsumo), LimitTier::Haneman);
+        return (
+            payout_from_base(3000, is_dealer, is_tsumo),
+            LimitTier::Haneman,
+        );
     }
     if han == 5 {
-        return (payout_from_base(2000, is_dealer, is_tsumo), LimitTier::Mangan);
+        return (
+            payout_from_base(2000, is_dealer, is_tsumo),
+            LimitTier::Mangan,
+        );
     }
 
     // Kiriage mangan: 4 han 30 fu or 3 han 60 fu
     if rules.kiriage_mangan && ((han == 4 && fu == 30) || (han == 3 && fu == 60)) {
-        return (payout_from_base(2000, is_dealer, is_tsumo), LimitTier::Mangan);
+        return (
+            payout_from_base(2000, is_dealer, is_tsumo),
+            LimitTier::Mangan,
+        );
     }
 
     let base = (fu as u32) << (han as u32 + 2);
     if base >= 2000 {
-        (payout_from_base(2000, is_dealer, is_tsumo), LimitTier::Mangan)
+        (
+            payout_from_base(2000, is_dealer, is_tsumo),
+            LimitTier::Mangan,
+        )
     } else {
-        (payout_from_base(base, is_dealer, is_tsumo), LimitTier::Normal)
+        (
+            payout_from_base(base, is_dealer, is_tsumo),
+            LimitTier::Normal,
+        )
     }
 }
 
@@ -251,8 +278,8 @@ fn check_kokushi(counts: &[u8; NUM_TILES], win_tile: usize) -> Option<bool> {
         TILE_NORTH, TILE_WHITE, TILE_GREEN, TILE_RED,
     ];
     let mut pair_tile = None;
-    for k in 0..NUM_TILES {
-        if !is_terminal_or_honor(k) && counts[k] > 0 {
+    for (k, &cnt) in counts.iter().enumerate() {
+        if !is_terminal_or_honor(k) && cnt > 0 {
             return None;
         }
     }
@@ -366,7 +393,11 @@ fn decompose_standard(counts: &[u8; NUM_TILES]) -> Vec<([Meld; 4], u8)> {
     out
 }
 
-fn score_chiitoitsu(counts: &[u8; NUM_TILES], ctx: &WinContext, rules: &Rules) -> Option<ScoreResult> {
+fn score_chiitoitsu(
+    counts: &[u8; NUM_TILES],
+    ctx: &WinContext,
+    rules: &Rules,
+) -> Option<ScoreResult> {
     let mut pair_count = 0u8;
     for &c in counts {
         match c {
@@ -400,7 +431,8 @@ fn score_chiitoitsu(counts: &[u8; NUM_TILES], ctx: &WinContext, rules: &Rules) -
     }
 
     if yakuman_mult > 0 {
-        let (points, tier) = points_from_han_fu_with_win_type(0, 25, yakuman_mult, rules, ctx.is_tsumo);
+        let (points, tier) =
+            points_from_han_fu_with_win_type(0, 25, yakuman_mult, rules, ctx.is_tsumo);
         return Some(ScoreResult {
             points,
             han: yakuman_mult * 13,
@@ -450,7 +482,11 @@ fn score_chiitoitsu(counts: &[u8; NUM_TILES], ctx: &WinContext, rules: &Rules) -
     }
     if ctx.is_haitei && rules.haitei {
         yaku.push(YakuEntry {
-            yaku: Yaku::Haitei,
+            yaku: if ctx.is_tsumo {
+                Yaku::Haitei
+            } else {
+                Yaku::Houtei
+            },
             han: 1,
         });
         han += 1;
@@ -507,7 +543,10 @@ fn score_chiitoitsu(counts: &[u8; NUM_TILES], ctx: &WinContext, rules: &Rules) -
     } else {
         0
     };
-    let total_han = han.saturating_add(ctx.dora).saturating_add(aka).saturating_add(ura);
+    let total_han = han
+        .saturating_add(ctx.dora)
+        .saturating_add(aka)
+        .saturating_add(ura);
     let (points, tier) = points_from_han_fu_with_win_type(total_han, 25, 0, rules, ctx.is_tsumo);
 
     Some(ScoreResult {
@@ -646,7 +685,8 @@ fn score_standard_decomp(
     }
 
     if yakuman_mult > 0 {
-        let (points, tier) = points_from_han_fu_with_win_type(0, 20, yakuman_mult, rules, ctx.is_tsumo);
+        let (points, tier) =
+            points_from_han_fu_with_win_type(0, 20, yakuman_mult, rules, ctx.is_tsumo);
         return Some(ScoreResult {
             points,
             han: yakuman_mult * 13,
@@ -702,15 +742,18 @@ fn score_standard_decomp(
 
     if ctx.is_haitei && rules.haitei {
         yaku.push(YakuEntry {
-            yaku: Yaku::Haitei,
+            yaku: if ctx.is_tsumo {
+                Yaku::Haitei
+            } else {
+                Yaku::Houtei
+            },
             han: 1,
         });
         han += 1;
     }
 
     // Pinfu
-    let is_value_pair =
-        is_dragon(pair_u) || pair_u == round_wind_kind || pair_u == seat_wind_kind;
+    let is_value_pair = is_dragon(pair_u) || pair_u == round_wind_kind || pair_u == seat_wind_kind;
     let is_pinfu = trip_count == 0 && wait == WaitKind::Ryanmen && !is_value_pair;
     if is_pinfu {
         yaku.push(YakuEntry {
@@ -805,7 +848,8 @@ fn score_standard_decomp(
     }
 
     // Ittsu (2 han closed)
-    if (0..3).any(|s| seq_counts[s * 9] > 0 && seq_counts[s * 9 + 3] > 0 && seq_counts[s * 9 + 6] > 0)
+    if (0..3)
+        .any(|s| seq_counts[s * 9] > 0 && seq_counts[s * 9 + 3] > 0 && seq_counts[s * 9 + 6] > 0)
     {
         yaku.push(YakuEntry {
             yaku: Yaku::Ittsu,
@@ -928,14 +972,20 @@ fn score_standard_decomp(
 
     // --- 3. Fu calculation (closed Tsumo or closed Ron) ---
     let fu = if is_pinfu {
-        if ctx.is_tsumo { 20u8 } else { 30u8 }
+        if ctx.is_tsumo {
+            20u8
+        } else {
+            30u8
+        }
     } else {
         let mut raw_fu = 20u8 + if ctx.is_tsumo { 2 } else { 10 }; // tsumo +2 vs menzen-ron +10
         let mut open_ron_trip_applied = false;
         for &m in melds {
             if let Meld::Trip(k) = m {
-                let is_open_ron_trip =
-                    !ctx.is_tsumo && wait == WaitKind::Shanpon && k == ctx.win_tile && !open_ron_trip_applied;
+                let is_open_ron_trip = !ctx.is_tsumo
+                    && wait == WaitKind::Shanpon
+                    && k == ctx.win_tile
+                    && !open_ron_trip_applied;
                 if is_open_ron_trip {
                     open_ron_trip_applied = true;
                     raw_fu += if is_terminal_or_honor(k as usize) {
@@ -1055,7 +1105,7 @@ pub fn score_hand(
             {
                 if best
                     .as_ref()
-                    .map_or(true, |b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
+                    .is_none_or(|b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
                 {
                     best = Some(cand);
                 }
@@ -1081,7 +1131,7 @@ pub fn score_hand(
                 if let Some(cand) = score_standard_decomp(counts, &melds, pair, w, ctx, rules) {
                     if best
                         .as_ref()
-                        .map_or(true, |b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
+                        .is_none_or(|b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
                     {
                         best = Some(cand);
                     }
@@ -1131,8 +1181,8 @@ pub fn expected_score_with_uradora(
     // Partition unseen wall tiles into 5 buckets by how many matching dora tiles exist in the winning hand
     let mut buckets = [0u32; 5];
     let mut total_unseen = 0u32;
-    for ind in 0..NUM_TILES {
-        let w = wall_remaining[ind] as u32;
+    for (ind, &rem) in wall_remaining.iter().enumerate() {
+        let w = rem as u32;
         if w == 0 {
             continue;
         }
@@ -1149,11 +1199,11 @@ pub fn expected_score_with_uradora(
     if num_uradora == 1 {
         let inv_w = 1.0 / (total_unseen as f64);
         let mut ev = 0.0f64;
-        for u in 0..=4usize {
-            if buckets[u] == 0 {
+        for (u, &bucket) in buckets.iter().enumerate() {
+            if bucket == 0 {
                 continue;
             }
-            let prob = (buckets[u] as f64) * inv_w;
+            let prob = (bucket as f64) * inv_w;
             let (pts, _) = points_from_han_fu_with_win_type(
                 base.han.saturating_add(u as u8),
                 base.fu,
@@ -1207,7 +1257,11 @@ pub fn expected_score_with_uradora(
 }
 
 /// Convenience helper for scoring a `HandCounts`.
-pub fn score_hand_counts(hand: &HandCounts, ctx: &WinContext, rules: &Rules) -> Option<ScoreResult> {
+pub fn score_hand_counts(
+    hand: &HandCounts,
+    ctx: &WinContext,
+    rules: &Rules,
+) -> Option<ScoreResult> {
     let mut c = *ctx;
     c.akadora = hand.akadora_count();
     score_hand(&hand.counts, &c, rules)
@@ -1364,8 +1418,8 @@ mod tests {
         // Brute force over every single remaining tile in the wall
         let mut total_pts = 0.0f64;
         let mut total_tiles = 0u32;
-        for ind in 0..NUM_TILES {
-            let count = wall[ind] as u32;
+        for (ind, &w) in wall.iter().enumerate() {
+            let count = w as u32;
             if count == 0 {
                 continue;
             }

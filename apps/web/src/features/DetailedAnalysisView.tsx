@@ -12,6 +12,7 @@ import {
   type PracticeMode,
   type YakuFilterLogic,
 } from '../engine/types';
+import { countMistakesInTurns, hasEvAnalysis } from '../engine/handUtils';
 import {
   clearProfileHands,
   exportHandsToCsv,
@@ -31,13 +32,7 @@ interface DetailedAnalysisViewProps {
 }
 
 type AnalysisTab =
-  | 'overview'
-  | 'shanten'
-  | 'win_yaku'
-  | 'score'
-  | 'tiles'
-  | 'yaku_detail'
-  | 'blunders';
+  'overview' | 'shanten' | 'win_yaku' | 'score' | 'tiles' | 'yaku_detail' | 'blunders';
 
 const DEFAULT_FILTER: AnalysisFilter = {
   recent_n: null,
@@ -54,8 +49,10 @@ const DEFAULT_FILTER: AnalysisFilter = {
 function matchesAnalysisFilter(records: HandRecord[], filter: AnalysisFilter): HandRecord[] {
   let filtered = records.filter((r) => {
     if (filter.mode !== null && r.mode !== filter.mode) return false;
-    if (filter.min_start_shanten !== null && r.starting_shanten < filter.min_start_shanten) return false;
-    if (filter.max_start_shanten !== null && r.starting_shanten > filter.max_start_shanten) return false;
+    if (filter.min_start_shanten !== null && r.starting_shanten < filter.min_start_shanten)
+      return false;
+    if (filter.max_start_shanten !== null && r.starting_shanten > filter.max_start_shanten)
+      return false;
     if (filter.min_end_shanten !== null && r.ending_shanten < filter.min_end_shanten) return false;
     if (filter.max_end_shanten !== null && r.ending_shanten > filter.max_end_shanten) return false;
     if (filter.riichi !== null && r.riichi !== filter.riichi) return false;
@@ -73,13 +70,6 @@ function matchesAnalysisFilter(records: HandRecord[], filter: AnalysisFilter): H
     filtered = filtered.slice(filtered.length - filter.recent_n);
   }
   return filtered;
-}
-
-function hasEvAnalysis(rec: HandRecord): boolean {
-  if (rec.turn_log && rec.turn_log.length > 0) {
-    return rec.turn_log.some((tr) => !tr.was_riichi_locked && tr.ev_computed);
-  }
-  return rec.total_ev_loss > 0;
 }
 
 export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
@@ -225,14 +215,21 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
   const fmtPct = (v: number) => `${(v * 100).toFixed(2)}%`;
 
   const deltaBadge = (val: number, base?: number, isPct = false) => {
-    if (source !== 'player' || !comBaseline || comBaseline.hands_played === 0 || base === undefined) {
+    if (
+      source !== 'player' ||
+      !comBaseline ||
+      comBaseline.hands_played === 0 ||
+      base === undefined
+    ) {
       return null;
     }
     const d = val - base;
     const sign = d >= 0 ? '+' : '';
     const txt = isPct ? `${sign}${(d * 100).toFixed(1)}%` : `${sign}${Math.round(d)}`;
     return (
-      <span className={`ms-1.5 text-[11px] font-semibold ${d >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+      <span
+        className={`ms-1.5 text-[11px] font-semibold ${d >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}
+      >
         ({txt} vs COM)
       </span>
     );
@@ -581,7 +578,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                         ? playerEvStats.analyzedCount === 0
                           ? {
                               val: !settings.assistEnabled
-                                ? 'Disabled (Assist off)'
+                                ? t('mahjong:review_disabled_short')
                                 : t('mahjong:review_not_analyzed'),
                               muted: true,
                             }
@@ -679,7 +676,10 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                     { title: t('mahjong:analysis_start_dist'), data: report.start_shanten_dist },
                     { title: t('mahjong:analysis_end_dist'), data: report.end_shanten_dist },
                   ].map((box) => (
-                    <div key={box.title} className="rounded-xl border border-white/10 bg-white/5 p-3">
+                    <div
+                      key={box.title}
+                      className="rounded-xl border border-white/10 bg-white/5 p-3"
+                    >
                       <h4 className="mb-2 text-xs font-bold opacity-80">{box.title}</h4>
                       <div className="space-y-1.5 text-xs">
                         {Object.entries(box.data).map(([sh, cnt]) => {
@@ -859,19 +859,12 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                   savedRunList.map((rec, idx) => {
                     const hasLog = Boolean(rec.turn_log && rec.turn_log.length > 0);
                     const analyzedTurns =
-                      rec.turn_log?.filter((tr) => !tr.was_riichi_locked && tr.ev_computed).length ?? 0;
+                      rec.turn_log?.filter((tr) => !tr.was_riichi_locked && tr.ev_computed)
+                        .length ?? 0;
                     const analyzableTurns =
-                      rec.turn_log?.filter((tr) => !tr.was_riichi_locked && tr.shanten_before <= 3).length ?? 0;
-                    const mistakeCount =
-                      rec.turn_log?.filter(
-                        (tr) =>
-                          !tr.was_riichi_locked &&
-                          tr.ev_computed &&
-                          (tr.ev_loss >= 15 ||
-                            (tr.grade !== null &&
-                              tr.grade !== 'optimal' &&
-                              tr.grade !== 'excellent')),
-                      ).length ?? 0;
+                      rec.turn_log?.filter((tr) => !tr.was_riichi_locked && tr.shanten_before <= 3)
+                        .length ?? 0;
+                    const mistakeCount = rec.turn_log ? countMistakesInTurns(rec.turn_log) : 0;
 
                     return (
                       <div
@@ -888,7 +881,8 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                             </span>
                           </div>
                           <div className="opacity-75">
-                            {t(`mahjong:mode_${rec.mode}`, { defaultValue: rec.mode })} · Start {rec.starting_shanten}-sh →{' '}
+                            {t(`mahjong:mode_${rec.mode}`, { defaultValue: rec.mode })} · Start{' '}
+                            {rec.starting_shanten}-sh →{' '}
                             {rec.won
                               ? `Win ${rec.score.toLocaleString()} pts (${rec.han}h ${rec.fu}f)`
                               : rec.tenpai
@@ -915,7 +909,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                                 ? `${mistakeCount} err · -${Math.round(rec.total_ev_loss)} EV`
                                 : rec.total_ev_loss >= 1
                                   ? `-${Math.round(rec.total_ev_loss)} EV`
-                                  : '0 EV loss'}
+                                  : t('mahjong:review_zero_ev_loss')}
                               {hasLog && analyzedTurns < analyzableTurns && (
                                 <span className="ms-1 font-normal opacity-65">
                                   ({analyzedTurns}/{analyzableTurns})

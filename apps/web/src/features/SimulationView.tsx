@@ -120,7 +120,9 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
               step={100}
               value={numHands}
               disabled={running}
-              onChange={(e) => setNumHands(Math.max(10, Math.min(20000, Number(e.target.value) || 100)))}
+              onChange={(e) =>
+                setNumHands(Math.max(10, Math.min(20000, Number(e.target.value) || 100)))
+              }
               className="futari-input w-full tabular-nums"
             />
           </label>
@@ -192,15 +194,11 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
               </div>
               <div className="rounded-xl bg-white/5 p-3">
                 <div className="text-[11px] opacity-70">{t('mahjong:metric_win_rate')}</div>
-                <div className="text-xl font-black">
-                  {(report.win_rate * 100).toFixed(2)}%
-                </div>
+                <div className="text-xl font-black">{(report.win_rate * 100).toFixed(2)}%</div>
               </div>
               <div className="rounded-xl bg-white/5 p-3">
                 <div className="text-[11px] opacity-70">{t('mahjong:metric_tenpai_rate')}</div>
-                <div className="text-xl font-black">
-                  {(report.tenpai_rate * 100).toFixed(2)}%
-                </div>
+                <div className="text-xl font-black">{(report.tenpai_rate * 100).toFixed(2)}%</div>
               </div>
               <div className="rounded-xl bg-white/5 p-3">
                 <div className="text-[11px] opacity-70">{t('mahjong:metric_avg_score')}</div>

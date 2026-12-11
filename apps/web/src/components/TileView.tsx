@@ -97,8 +97,7 @@ export const TileView: React.FC<TileViewProps> = ({
   useEffect(() => clearLongPress, []);
   const effectiveSet: TileSetId = tileSet ?? (theme === 'dark' ? 'black' : 'classic');
   const setDir = effectiveSet === 'classic' ? 'regular' : effectiveSet;
-  const isDarkFace =
-    effectiveSet === 'black' || effectiveSet === 'black_gold' || effectiveSet === 'midnight_jade';
+  const isDarkFace = effectiveSet === 'black' || effectiveSet === 'midnight_jade';
   const file = faceDown || !tile ? 'Back.svg' : tileSvgFilename(tile);
   const frontFile = 'Front.svg';
   const mainSrc =
@@ -169,9 +168,7 @@ export const TileView: React.FC<TileViewProps> = ({
         <span
           aria-hidden="true"
           className={`pointer-events-none absolute top-0.5 left-0.5 rounded px-0.5 text-[9px] font-bold leading-none ${
-            isDarkFace
-              ? 'bg-slate-900/90 text-amber-200'
-              : 'bg-white/90 text-slate-800 shadow-xs'
+            isDarkFace ? 'bg-slate-900/90 text-amber-200' : 'bg-white/90 text-slate-800 shadow-xs'
           }`}
         >
           {tileShortIndex(tile.kind)}

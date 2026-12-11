@@ -13,3 +13,6 @@ rand = { version = "0.8", default-features = false, features = ["small_rng"] }
 
 [dev-dependencies]
 rand = { version = "0.8", features = ["small_rng", "std_rng"] }
+
+[lints]
+workspace = true

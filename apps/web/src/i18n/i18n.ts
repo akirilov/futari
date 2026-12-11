@@ -236,7 +236,11 @@ export function getGlossaryEntry(termId: string, languageId: string): GlossaryEn
   return enGloss && Object.hasOwn(enGloss, termId) ? enGloss[termId] : undefined;
 }
 
-export function isKeyMissingInPack(ns: 'common' | 'mahjong' | 'yaku', key: string, languageId: string): boolean {
+export function isKeyMissingInPack(
+  ns: 'common' | 'mahjong' | 'yaku',
+  key: string,
+  languageId: string,
+): boolean {
   if (languageId === 'en') return false;
   const pack = registry.get(languageId);
   const val = pack?.namespaces[ns]?.[key];

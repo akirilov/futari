@@ -1,6 +1,4 @@
-use crate::ev::{
-    houou_opponent_cutoff_hazard, is_tenpai_furiten, EvModel, EvOptions,
-};
+use crate::ev::{houou_opponent_cutoff_hazard, is_tenpai_furiten, EvModel, EvOptions};
 use crate::rules::{PracticeMode, Rules};
 use crate::scoring::{count_dora, score_hand, ScoreResult, WinContext, Yaku};
 use crate::shanten::{chiitoitsu_shanten, kokushi_shanten, shanten};
@@ -104,11 +102,12 @@ fn has_any(targets: &[Yaku], list: &[Yaku]) -> bool {
 }
 
 /// Validates whether a set of target yaku can coexist in a single closed-hand Riichi win
-/// under the given rules and EV model. Returns `Err(reason_key)` when impossible.
+/// under the given rules, EV model, and current `turn`. Returns `Err(reason_key)` when impossible.
 pub fn check_yaku_compatibility(
     targets: &[Yaku],
     rules: &Rules,
     options: &EvOptions,
+    turn: u8,
 ) -> Result<(), String> {
     if targets.is_empty() {
         return Err("no_yaku_selected".to_string());
@@ -134,9 +133,30 @@ pub fn check_yaku_compatibility(
         return Err("kokushi_exclusive".to_string());
     }
 
-    // 3. Closed-hand Toitoi in Solo (Tsumo-only) always becomes Suuankou
+    // 3. Situational rules & Ron/Tsumo requirements
     let allow_ron = options.ev_model == EvModel::Realistic4p && options.realistic_ron;
-    if has_yaku(&uniq, Yaku::Toitoi) && !allow_ron {
+    if has_yaku(&uniq, Yaku::DoubleRiichi) && (!rules.double_riichi || turn > 1) {
+        return Err("double_riichi_turn1_only".to_string());
+    }
+    if has_yaku(&uniq, Yaku::Ippatsu) && !rules.ippatsu {
+        return Err("ippatsu_disabled".to_string());
+    }
+    if has_any(&uniq, &[Yaku::Haitei, Yaku::Houtei]) && !rules.haitei {
+        return Err("haitei_disabled".to_string());
+    }
+    if has_yaku(&uniq, Yaku::Houtei) && !allow_ron {
+        return Err("houtei_requires_ron".to_string());
+    }
+    if has_yaku(&uniq, Yaku::Haitei) && has_yaku(&uniq, Yaku::Houtei) {
+        return Err("haitei_houtei_conflict".to_string());
+    }
+    if has_yaku(&uniq, Yaku::MenzenTsumo) && has_yaku(&uniq, Yaku::Houtei) {
+        return Err("tsumo_ron_conflict".to_string());
+    }
+    // Closed-hand Toitoi on Tsumo (or in Solo Tsumo-only mode) always becomes Suuankou
+    if has_yaku(&uniq, Yaku::Toitoi)
+        && (!allow_ron || has_any(&uniq, &[Yaku::MenzenTsumo, Yaku::Haitei]))
+    {
         return Err("toitoi_closed_tsumo_suuankou".to_string());
     }
 
@@ -168,6 +188,7 @@ pub fn check_yaku_compatibility(
             Yaku::Ippatsu,
             Yaku::MenzenTsumo,
             Yaku::Haitei,
+            Yaku::Houtei,
         ];
         if uniq.iter().any(|y| !allowed_with_chiitoi.contains(y)) {
             return Err("chiitoitsu_incompatible".to_string());
@@ -234,11 +255,7 @@ pub fn check_yaku_compatibility(
 
     // 11. Honitsu conflicts with multi-suit or no-honor yaku
     if has_yaku(&uniq, Yaku::Honitsu) {
-        let honitsu_conflicts = [
-            Yaku::SanshokuDoujun,
-            Yaku::SanshokuDoukou,
-            Yaku::Junchan,
-        ];
+        let honitsu_conflicts = [Yaku::SanshokuDoujun, Yaku::SanshokuDoukou, Yaku::Junchan];
         if has_any(&uniq, &honitsu_conflicts) {
             return Err("honitsu_conflict".to_string());
         }
@@ -286,7 +303,10 @@ pub fn check_yaku_compatibility(
 
     // 15. SanshokuDoujun + Ittsu / Ryanpeikou
     if has_yaku(&uniq, Yaku::SanshokuDoujun)
-        && has_any(&uniq, &[Yaku::Ittsu, Yaku::Ryanpeikou, Yaku::SanshokuDoukou])
+        && has_any(
+            &uniq,
+            &[Yaku::Ittsu, Yaku::Ryanpeikou, Yaku::SanshokuDoukou],
+        )
     {
         return Err("meld_budget_exceeded".to_string());
     }
@@ -322,7 +342,10 @@ pub fn check_yaku_compatibility(
         }
         // Ryuuiisou cannot combine with Daisangen or Wind yakuman
         if has_yaku(&uniq, Yaku::Ryuuiisou)
-            && has_any(&uniq, &[Yaku::Daisangen, Yaku::Shousuushii, Yaku::Daisuushii])
+            && has_any(
+                &uniq,
+                &[Yaku::Daisangen, Yaku::Shousuushii, Yaku::Daisuushii],
+            )
         {
             return Err("yakuman_incompatible".to_string());
         }
@@ -335,10 +358,14 @@ pub fn check_yaku_compatibility(
     }
 
     // 17. Meld slot budget check (4 melds maximum in standard hand)
-    if !has_yaku(&uniq, Yaku::Chiitoitsu) && !has_any(&uniq, &[Yaku::KokushiMusou, Yaku::Kokushi13Wait])
+    if !has_yaku(&uniq, Yaku::Chiitoitsu)
+        && !has_any(&uniq, &[Yaku::KokushiMusou, Yaku::Kokushi13Wait])
     {
         let same_wind = rules.round_wind == rules.seat_wind;
-        let wind_trips = match (has_yaku(&uniq, Yaku::RoundWind), has_yaku(&uniq, Yaku::SeatWind)) {
+        let wind_trips = match (
+            has_yaku(&uniq, Yaku::RoundWind),
+            has_yaku(&uniq, Yaku::SeatWind),
+        ) {
             (true, true) => {
                 if same_wind {
                     1
@@ -377,14 +404,15 @@ pub fn check_yaku_compatibility(
         } else {
             0
         };
-        let min_trips = (total_honor_trips + suited_trips)
-            .max(if has_any(&uniq, &[Yaku::Toitoi, Yaku::Suuankou, Yaku::SuuankouTanki]) {
+        let min_trips = (total_honor_trips + suited_trips).max(
+            if has_any(&uniq, &[Yaku::Toitoi, Yaku::Suuankou, Yaku::SuuankouTanki]) {
                 4
             } else if has_yaku(&uniq, Yaku::Sanankou) {
                 3
             } else {
                 0
-            });
+            },
+        );
 
         let mut min_seqs = 0u8;
         if has_yaku(&uniq, Yaku::Pinfu) || has_yaku(&uniq, Yaku::Ryanpeikou) {
@@ -491,7 +519,8 @@ pub fn check_yaku_compatibility(
 }
 
 /// Returns true if `score` satisfies all requested `targets` (allowing natural upgrades like
-/// SuuankouTanki for Suuankou, Kokushi13Wait for KokushiMusou, Ryanpeikou for Iipeikou).
+/// SuuankouTanki for Suuankou, Kokushi13Wait for KokushiMusou, Ryanpeikou for Iipeikou, and
+/// yakuman hands that strictly imply lower yaku such as Chuuren Poutou for Chinitsu).
 fn score_matches_targets(score: &ScoreResult, targets: &[Yaku]) -> bool {
     targets.iter().all(|&req| {
         score.yaku.iter().any(|entry| match req {
@@ -502,6 +531,31 @@ fn score_matches_targets(score: &ScoreResult, targets: &[Yaku]) -> bool {
             Yaku::ChuurenPoutou => {
                 matches!(entry.yaku, Yaku::ChuurenPoutou | Yaku::JunseiChuuren)
             }
+            Yaku::Chinitsu => matches!(
+                entry.yaku,
+                Yaku::Chinitsu | Yaku::ChuurenPoutou | Yaku::JunseiChuuren
+            ),
+            Yaku::Toitoi => matches!(
+                entry.yaku,
+                Yaku::Toitoi
+                    | Yaku::Suuankou
+                    | Yaku::SuuankouTanki
+                    | Yaku::Chinroutou
+                    | Yaku::Daisuushii
+            ),
+            Yaku::Sanankou => matches!(
+                entry.yaku,
+                Yaku::Sanankou | Yaku::Suuankou | Yaku::SuuankouTanki
+            ),
+            Yaku::Honroutou => matches!(
+                entry.yaku,
+                Yaku::Honroutou | Yaku::Chinroutou | Yaku::Tsuuiisou
+            ),
+            Yaku::Haku => matches!(entry.yaku, Yaku::Haku | Yaku::Daisangen),
+            Yaku::Hatsu => matches!(entry.yaku, Yaku::Hatsu | Yaku::Daisangen),
+            Yaku::Chun => matches!(entry.yaku, Yaku::Chun | Yaku::Daisangen),
+            Yaku::Shousangen => matches!(entry.yaku, Yaku::Shousangen | Yaku::Daisangen),
+            Yaku::Shousuushii => matches!(entry.yaku, Yaku::Shousuushii | Yaku::Daisuushii),
             Yaku::Riichi => matches!(entry.yaku, Yaku::Riichi | Yaku::DoubleRiichi),
             Yaku::Iipeikou => matches!(entry.yaku, Yaku::Iipeikou | Yaku::Ryanpeikou),
             other => entry.yaku == other,
@@ -511,18 +565,26 @@ fn score_matches_targets(score: &ScoreResult, targets: &[Yaku]) -> bool {
 
 /// Evaluates a 13-tile tenpai hand (`shanten == 0`):
 /// returns `(target_wait_outs, total_wait_outs, has_any_target_wait_kind)`.
+#[allow(clippy::too_many_arguments)]
 fn inspect_tenpai_waits(
     hand13: &HandCounts,
     wall_counts: &[u8; NUM_TILES],
     dora_indicators: &[u8],
     targets: &[Yaku],
+    plan: &ChasePlan,
     rules: &Rules,
     allow_ron: bool,
+    cur_turn: u8,
 ) -> (u8, u8, bool) {
     let mut target_outs = 0u8;
     let mut total_outs = 0u8;
     let mut any_target_kind = false;
     let mut test = hand13.counts;
+
+    let sim_daburi = plan.needs_daburi && cur_turn == 1 && rules.double_riichi;
+    let sim_riichi = plan.needs_riichi || sim_daburi;
+    let sim_ippatsu = plan.needs_ippatsu && rules.ippatsu;
+    let sim_haitei = plan.needs_haitei_turn && rules.haitei;
 
     for k in 0..NUM_TILES {
         if test[k] >= 4 {
@@ -537,10 +599,10 @@ fn inspect_tenpai_waits(
             let ctx_tsumo = WinContext {
                 win_tile: k as u8,
                 is_tsumo: true,
-                is_riichi: false,
-                is_double_riichi: false,
-                is_ippatsu: false,
-                is_haitei: false,
+                is_riichi: sim_riichi,
+                is_double_riichi: sim_daburi,
+                is_ippatsu: sim_ippatsu,
+                is_haitei: sim_haitei,
                 is_tenhou: false,
                 dora,
                 akadora: hand13.akadora_count(),
@@ -554,7 +616,7 @@ fn inspect_tenpai_waits(
                     matches_target = true;
                 }
             }
-            // If closed Ron is active (e.g. for Toitoi!), check Ron too
+            // If closed Ron is active (e.g. for Toitoi or Houtei), check Ron too
             if allow_ron && !matches_target {
                 let ctx_ron = WinContext {
                     is_tsumo: false,
@@ -592,12 +654,18 @@ struct ChasePlan {
     has_chuuren: bool,
     has_ittsu: bool,
     has_toitoi_or_suuankou: bool,
+    needs_riichi: bool,
+    needs_daburi: bool,
+    needs_ippatsu: bool,
+    needs_haitei_turn: bool,
     round_wind_kind: usize,
     seat_wind_kind: usize,
 }
 
 impl ChasePlan {
     fn from_targets(targets: &[Yaku], rules: &Rules) -> Self {
+        let needs_daburi = has_yaku(targets, Yaku::DoubleRiichi);
+        let needs_ippatsu = has_yaku(targets, Yaku::Ippatsu);
         Self {
             has_chiitoi: has_yaku(targets, Yaku::Chiitoitsu),
             has_kokushi: has_any(targets, &[Yaku::KokushiMusou, Yaku::Kokushi13Wait]),
@@ -611,6 +679,10 @@ impl ChasePlan {
                 targets,
                 &[Yaku::Toitoi, Yaku::Suuankou, Yaku::SuuankouTanki],
             ),
+            needs_riichi: has_yaku(targets, Yaku::Riichi) || needs_daburi || needs_ippatsu,
+            needs_daburi,
+            needs_ippatsu,
+            needs_haitei_turn: has_any(targets, &[Yaku::Haitei, Yaku::Houtei]),
             round_wind_kind: rules.round_wind.tile_kind(),
             seat_wind_kind: rules.seat_wind.tile_kind(),
         }
@@ -618,6 +690,7 @@ impl ChasePlan {
 }
 
 /// Computes a fast heuristic score (higher is better) for a 13-tile hand chasing `targets`.
+#[allow(clippy::too_many_arguments)]
 fn chasing_heuristic(
     hand13: &HandCounts,
     wall: &[u8; NUM_TILES],
@@ -628,6 +701,7 @@ fn chasing_heuristic(
     rules: &Rules,
     allow_ron: bool,
     check_furiten: bool,
+    cur_turn: u8,
 ) -> f32 {
     let c = &hand13.counts;
 
@@ -643,8 +717,16 @@ fn chasing_heuristic(
     // If tenpai, inspect actual winning outs toward the target yaku!
     let mut tenpai_bonus = 0.0f32;
     if base_sh == 0 {
-        let (target_outs, total_outs, any_target_kind) =
-            inspect_tenpai_waits(hand13, wall, dora_indicators, targets, rules, allow_ron);
+        let (target_outs, total_outs, any_target_kind) = inspect_tenpai_waits(
+            hand13,
+            wall,
+            dora_indicators,
+            targets,
+            plan,
+            rules,
+            allow_ron,
+            cur_turn,
+        );
         if target_outs > 0 {
             let fur_pen = if check_furiten && is_tenpai_furiten(c, discarded_mask) {
                 0.70
@@ -703,19 +785,19 @@ fn chasing_heuristic(
             }
             Yaku::Pinfu => {
                 let mut pen = 0.0f32;
-                for k in 0..NUM_TILES {
-                    if c[k] == 0 {
+                for (k, &cnt) in c.iter().enumerate() {
+                    if cnt == 0 {
                         continue;
                     }
-                    if c[k] >= 3 {
+                    if cnt >= 3 {
                         pen += 2.0;
                     }
                     if is_honor(k) {
                         let is_val =
                             is_dragon(k) || k == plan.round_wind_kind || k == plan.seat_wind_kind;
                         if is_val {
-                            pen += (c[k] as f32) * 1.4;
-                        } else if c[k] == 1 {
+                            pen += (cnt as f32) * 1.4;
+                        } else if cnt == 1 {
                             pen += 0.6;
                         }
                     }
@@ -812,11 +894,11 @@ fn chasing_heuristic(
                                 req[(k2 % 9) + o] += 2;
                             }
                             let mut od = 0.0f32;
-                            for r in 0..9 {
-                                if req[r] > 0 {
+                            for (r, &need) in req.iter().enumerate() {
+                                if need > 0 {
                                     let k = base + r;
-                                    od += req[r].saturating_sub(c[k]) as f32;
-                                    if c[k] + wall[k] < req[r] {
+                                    od += need.saturating_sub(c[k]) as f32;
+                                    if c[k] + wall[k] < need {
                                         od += 14.0;
                                     }
                                 }
@@ -834,7 +916,8 @@ fn chasing_heuristic(
                 deficit += triplet_deficit(c, wall, plan.round_wind_kind) * 2.4;
             }
             Yaku::SeatWind => {
-                if !has_yaku(targets, Yaku::RoundWind) || plan.seat_wind_kind != plan.round_wind_kind
+                if !has_yaku(targets, Yaku::RoundWind)
+                    || plan.seat_wind_kind != plan.round_wind_kind
                 {
                     deficit += triplet_deficit(c, wall, plan.seat_wind_kind) * 2.4;
                 }
@@ -1049,8 +1132,7 @@ fn chasing_heuristic(
             Yaku::Tsuuiisou => {
                 let non_honors: u8 = c[0..27].iter().sum();
                 let (trips, pairs) = count_trips_and_pairs(c);
-                deficit +=
-                    (non_honors as f32) * 2.6 - (trips as f32) * 0.7 - (pairs as f32) * 0.35;
+                deficit += (non_honors as f32) * 2.6 - (trips as f32) * 0.7 - (pairs as f32) * 0.35;
             }
             Yaku::Chinroutou => {
                 let terms: u8 =
@@ -1072,11 +1154,11 @@ fn chasing_heuristic(
                 let b = s * 9;
                 const REQ: [u8; 9] = [3, 1, 1, 1, 1, 1, 1, 1, 3];
                 let mut missing = 0.0f32;
-                for r in 0..9 {
+                for (r, &req_cnt) in REQ.iter().enumerate() {
                     let k = b + r;
-                    let need = REQ[r].saturating_sub(c[k]);
+                    let need = req_cnt.saturating_sub(c[k]);
                     missing += need as f32;
-                    if c[k] + wall[k] < REQ[r] {
+                    if c[k] + wall[k] < req_cnt {
                         missing += 14.0;
                     }
                 }
@@ -1325,6 +1407,27 @@ fn run_single_rollout(
         count_dora(counts, &ura_ind)
     };
 
+    let should_declare_riichi = |t_outs: u8, tot_outs: u8, cur_turn: u8| -> bool {
+        if t_outs == 0 {
+            return false;
+        }
+        let turns_left = max_turns.saturating_sub(cur_turn);
+        if turns_left == 0 {
+            return false;
+        }
+        if plan.needs_daburi {
+            return cur_turn == 1 && rules.double_riichi;
+        }
+        if plan.needs_haitei_turn && strict_target_only {
+            // Delay Riichi until the penultimate turn so passing early Rons won't cause Riichi-furiten
+            return plan.needs_riichi && cur_turn + 1 == max_turns;
+        }
+        if plan.needs_riichi {
+            return true;
+        }
+        !plan.needs_haitei_turn && (t_outs == tot_outs || turns_left <= 6 || strict_target_only)
+    };
+
     // Check initial post-root-discard tenpai & potential immediate Riichi
     let mut cur_sh = shanten(&hand13.counts);
     if cur_sh == 0 {
@@ -1333,14 +1436,15 @@ fn run_single_rollout(
             &wall_counts,
             dora_indicators,
             targets,
+            plan,
             rules,
             allow_ron,
+            start_turn,
         );
         if any_t {
             reached_target_tenpai = true;
         }
-        let turns_left = max_turns.saturating_sub(start_turn);
-        if t_outs > 0 && (t_outs == tot_outs || turns_left <= 6 || strict_target_only) {
+        if should_declare_riichi(t_outs, tot_outs, start_turn) {
             is_riichi = true;
             is_double_riichi = start_turn == 1 && rules.double_riichi;
             riichi_turn = start_turn;
@@ -1366,7 +1470,7 @@ fn run_single_rollout(
                     opp_draws += 1;
                 }
                 let rem_slice_len = wall_len - wall_pos;
-                for _ in 0..opp_draws {
+                for opp_idx in 0..opp_draws {
                     if rem_slice_len == 0 {
                         break;
                     }
@@ -1381,15 +1485,22 @@ fn run_single_rollout(
                             && turn == riichi_turn + 1
                             && rules.ippatsu
                             && rng.gen::<f64>() < ippatsu_keep;
-                        let ura =
-                            sample_uradora(&h14_ron.counts, shuffled_wall, wall_pos, is_riichi, rng);
+                        let ura = sample_uradora(
+                            &h14_ron.counts,
+                            shuffled_wall,
+                            wall_pos,
+                            is_riichi,
+                            rng,
+                        );
+                        let is_houtei =
+                            turn == max_turns && rules.haitei && opp_idx + 1 == opp_draws;
                         let ctx = WinContext {
                             win_tile: opp_tile.kind,
                             is_tsumo: false,
                             is_riichi,
                             is_double_riichi,
                             is_ippatsu,
-                            is_haitei: turn == max_turns && rules.haitei,
+                            is_haitei: is_houtei,
                             is_tenhou: false,
                             dora: count_dora(&h14_ron.counts, dora_indicators),
                             akadora: h14_ron.akadora_count(),
@@ -1473,6 +1584,7 @@ fn run_single_rollout(
                 rules,
                 allow_ron,
                 check_furiten,
+                turn,
             );
             if sc > best_score
                 || ((sc - best_score).abs() < 1e-5
@@ -1495,14 +1607,15 @@ fn run_single_rollout(
                 &wall_counts,
                 dora_indicators,
                 targets,
+                plan,
                 rules,
                 allow_ron,
+                turn,
             );
             if any_t {
                 reached_target_tenpai = true;
             }
-            let turns_left = max_turns.saturating_sub(turn);
-            if t_outs > 0 && (t_outs == tot_outs || turns_left <= 6 || strict_target_only) {
+            if should_declare_riichi(t_outs, tot_outs, turn) {
                 is_riichi = true;
                 is_double_riichi = false;
                 riichi_turn = turn;
@@ -1543,7 +1656,7 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
         }
     }
 
-    if let Err(reason) = check_yaku_compatibility(&targets, &rules, &req.options) {
+    if let Err(reason) = check_yaku_compatibility(&targets, &rules, &req.options, turn) {
         return Ok(YakuOddsResult {
             incompatible: true,
             incompatible_reason: Some(reason),
@@ -1599,6 +1712,7 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
                 &rules,
                 allow_ron,
                 check_furiten,
+                turn,
             );
             (tile, h13, mask, heur)
         })
@@ -1625,10 +1739,14 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
     let seed = req.seed.unwrap_or_else(|| {
         let mut h = 0x9E37_79B9_7F4A_7C15u64 ^ (turn as u64);
         for (i, &cnt) in hand14.counts.iter().enumerate() {
-            h = h.wrapping_mul(6364136223846793005).wrapping_add((cnt as u64) << (i % 7));
+            h = h
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add((cnt as u64) << (i % 7));
         }
         for &y in &targets {
-            h = h.wrapping_mul(1442695040888963407).wrapping_add((y as u64) + 1);
+            h = h
+                .wrapping_mul(1442695040888963407)
+                .wrapping_add((y as u64) + 1);
         }
         h
     });
@@ -1691,10 +1809,10 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
         }
     };
 
-    let mut refine_candidate = |target_ci: usize,
-                                stats: &mut [RolloutStats],
-                                scratch_wall: &mut Vec<Tile>,
-                                wall_rng: &mut SmallRng| {
+    let refine_candidate = |target_ci: usize,
+                            stats: &mut [RolloutStats],
+                            scratch_wall: &mut Vec<Tile>,
+                            wall_rng: &mut SmallRng| {
         let extra = simulations.saturating_sub(stats[target_ci].runs);
         if extra == 0 {
             return;
@@ -1743,19 +1861,18 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
     // Phase 2: Iteratively refine the current leader up to full `simulations` until no
     // unrefined candidate has a higher estimated target_win_prob (guarantees best_discard
     // truly beats all runner-ups at full precision).
-    let mut best_idx = 0usize;
-    loop {
-        best_idx = 0;
+    let best_idx = loop {
+        let mut best = 0usize;
         for ci in 1..top_m {
-            if is_better_stat(ci, best_idx, &stats) {
-                best_idx = ci;
+            if is_better_stat(ci, best, &stats) {
+                best = ci;
             }
         }
-        if stats[best_idx].runs >= simulations {
-            break;
+        if stats[best].runs >= simulations {
+            break best;
         }
-        refine_candidate(best_idx, &mut stats, &mut scratch_wall, &mut wall_rng);
-    }
+        refine_candidate(best, &mut stats, &mut scratch_wall, &mut wall_rng);
+    };
 
     let best_st = stats[best_idx];
     let best_tile = candidates[best_idx].0;
@@ -1850,25 +1967,157 @@ mod tests {
     fn test_conflict_detection() {
         let rules = Rules::default();
         let solo_opts = EvOptions::default();
-        let mut r4p_opts = EvOptions::default();
-        r4p_opts.ev_model = EvModel::Realistic4p;
+        let r4p_opts = EvOptions {
+            ev_model: EvModel::Realistic4p,
+            ..EvOptions::default()
+        };
 
-        assert!(check_yaku_compatibility(&[Yaku::Tanyao, Yaku::Chanta], &rules, &solo_opts).is_err());
-        assert!(check_yaku_compatibility(&[Yaku::Chiitoitsu, Yaku::Pinfu], &rules, &solo_opts).is_err());
-        assert!(check_yaku_compatibility(&[Yaku::Chinitsu, Yaku::Honitsu], &rules, &solo_opts).is_err());
-        assert!(check_yaku_compatibility(&[Yaku::KokushiMusou, Yaku::Honroutou], &rules, &solo_opts).is_err());
-        assert!(check_yaku_compatibility(&[Yaku::Suuankou, Yaku::Tanyao], &rules, &solo_opts).is_err());
-        assert!(check_yaku_compatibility(&[Yaku::Ittsu, Yaku::SanshokuDoujun], &rules, &solo_opts).is_err());
+        assert!(
+            check_yaku_compatibility(&[Yaku::Tanyao, Yaku::Chanta], &rules, &solo_opts, 1).is_err()
+        );
+        assert!(
+            check_yaku_compatibility(&[Yaku::Chiitoitsu, Yaku::Pinfu], &rules, &solo_opts, 1)
+                .is_err()
+        );
+        assert!(
+            check_yaku_compatibility(&[Yaku::Chinitsu, Yaku::Honitsu], &rules, &solo_opts, 1)
+                .is_err()
+        );
+        assert!(check_yaku_compatibility(
+            &[Yaku::KokushiMusou, Yaku::Honroutou],
+            &rules,
+            &solo_opts,
+            1
+        )
+        .is_err());
+        assert!(
+            check_yaku_compatibility(&[Yaku::Suuankou, Yaku::Tanyao], &rules, &solo_opts, 1)
+                .is_err()
+        );
+        assert!(check_yaku_compatibility(
+            &[Yaku::Ittsu, Yaku::SanshokuDoujun],
+            &rules,
+            &solo_opts,
+            1
+        )
+        .is_err());
+
+        // Situational conflicts
+        assert!(check_yaku_compatibility(&[Yaku::DoubleRiichi], &rules, &solo_opts, 1).is_ok());
+        assert!(check_yaku_compatibility(&[Yaku::DoubleRiichi], &rules, &solo_opts, 2).is_err());
+        assert!(check_yaku_compatibility(&[Yaku::Houtei], &rules, &solo_opts, 1).is_err());
+        assert!(check_yaku_compatibility(&[Yaku::Houtei], &rules, &r4p_opts, 1).is_ok());
+        assert!(
+            check_yaku_compatibility(&[Yaku::Haitei, Yaku::Houtei], &rules, &r4p_opts, 1).is_err()
+        );
+        assert!(
+            check_yaku_compatibility(&[Yaku::MenzenTsumo, Yaku::Houtei], &rules, &r4p_opts, 1)
+                .is_err()
+        );
+        assert!(
+            check_yaku_compatibility(&[Yaku::Toitoi, Yaku::MenzenTsumo], &rules, &r4p_opts, 1)
+                .is_err()
+        );
 
         // Toitoi in Solo (Tsumo-only) becomes Suuankou, but is valid in Realistic 4P (closed Ron)
-        assert!(check_yaku_compatibility(&[Yaku::Toitoi], &rules, &solo_opts).is_err());
-        assert!(check_yaku_compatibility(&[Yaku::Toitoi], &rules, &r4p_opts).is_ok());
+        assert!(check_yaku_compatibility(&[Yaku::Toitoi], &rules, &solo_opts, 1).is_err());
+        assert!(check_yaku_compatibility(&[Yaku::Toitoi], &rules, &r4p_opts, 1).is_ok());
 
         // Valid multi-yaku combos
-        assert!(check_yaku_compatibility(&[Yaku::Tanyao, Yaku::Pinfu, Yaku::SanshokuDoujun], &rules, &solo_opts).is_ok());
-        assert!(check_yaku_compatibility(&[Yaku::Honitsu, Yaku::Chiitoitsu], &rules, &solo_opts).is_ok());
-        assert!(check_yaku_compatibility(&[Yaku::Chinitsu, Yaku::Ittsu], &rules, &solo_opts).is_ok());
-        assert!(check_yaku_compatibility(&[Yaku::Suuankou, Yaku::Daisangen], &rules, &solo_opts).is_ok());
+        assert!(check_yaku_compatibility(
+            &[Yaku::Tanyao, Yaku::Pinfu, Yaku::SanshokuDoujun],
+            &rules,
+            &solo_opts,
+            1
+        )
+        .is_ok());
+        assert!(check_yaku_compatibility(
+            &[Yaku::Honitsu, Yaku::Chiitoitsu],
+            &rules,
+            &solo_opts,
+            1
+        )
+        .is_ok());
+        assert!(
+            check_yaku_compatibility(&[Yaku::Chinitsu, Yaku::Ittsu], &rules, &solo_opts, 1).is_ok()
+        );
+        assert!(check_yaku_compatibility(
+            &[Yaku::Suuankou, Yaku::Daisangen],
+            &rules,
+            &solo_opts,
+            1
+        )
+        .is_ok());
+        assert!(check_yaku_compatibility(
+            &[Yaku::Riichi, Yaku::Ippatsu, Yaku::MenzenTsumo, Yaku::Haitei],
+            &rules,
+            &r4p_opts,
+            5
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn test_situational_yaku_odds() {
+        init_tables();
+        // Already tenpai on 5m/8m after discarding 1z
+        let mut req_riichi = make_req("234m345p456s67m55s1z", vec![Yaku::Riichi], 5, 600);
+        req_riichi.options.ev_model = EvModel::Realistic4p;
+        let res_r = estimate_yaku_odds(&req_riichi).unwrap();
+        assert!(!res_r.incompatible);
+        assert_eq!(res_r.best_discard.unwrap().kind, 27);
+        assert!(
+            res_r.target_win_prob > 0.35,
+            "riichi win prob={}",
+            res_r.target_win_prob
+        );
+
+        // Ippatsu on tenpai hand should produce non-zero hits strictly below overall Riichi win prob
+        let mut req_ipp = make_req("234m345p456s67m55s1z", vec![Yaku::Ippatsu], 5, 1000);
+        req_ipp.options.ev_model = EvModel::Realistic4p;
+        let res_ipp = estimate_yaku_odds(&req_ipp).unwrap();
+        assert!(!res_ipp.incompatible);
+        assert!(
+            res_ipp.target_win_prob > 0.02 && res_ipp.target_win_prob < res_r.target_win_prob,
+            "ippatsu={}, riichi={}",
+            res_ipp.target_win_prob,
+            res_r.target_win_prob
+        );
+
+        // Double Riichi works on turn 1 and reports incompatible on turn 2
+        let req_daburi_t1 = make_req("234m345p456s67m55s1z", vec![Yaku::DoubleRiichi], 1, 500);
+        let res_d1 = estimate_yaku_odds(&req_daburi_t1).unwrap();
+        assert!(!res_d1.incompatible);
+        assert!(res_d1.target_win_prob > 0.30);
+
+        let req_daburi_t2 = make_req("234m345p456s67m55s1z", vec![Yaku::DoubleRiichi], 2, 500);
+        let res_d2 = estimate_yaku_odds(&req_daburi_t2).unwrap();
+        assert!(res_d2.incompatible);
+        assert_eq!(
+            res_d2.incompatible_reason.as_deref(),
+            Some("double_riichi_turn1_only")
+        );
+
+        // Haitei and Houtei on turn 17 (1 draw/discard left) in Realistic 4P
+        let mut req_haitei = make_req("234m345p456s67m55s1z", vec![Yaku::Haitei], 17, 1000);
+        req_haitei.options.ev_model = EvModel::Realistic4p;
+        let res_hai = estimate_yaku_odds(&req_haitei).unwrap();
+        assert!(!res_hai.incompatible);
+        assert!(
+            res_hai.target_win_prob > 0.01,
+            "haitei={}",
+            res_hai.target_win_prob
+        );
+
+        let mut req_houtei = make_req("234m345p456s67m55s1z", vec![Yaku::Houtei], 17, 1000);
+        req_houtei.options.ev_model = EvModel::Realistic4p;
+        let res_hou = estimate_yaku_odds(&req_houtei).unwrap();
+        assert!(!res_hou.incompatible);
+        assert!(
+            res_hou.target_win_prob > 0.01,
+            "houtei={}",
+            res_hou.target_win_prob
+        );
     }
 
     #[test]
@@ -1892,7 +2141,12 @@ mod tests {
     fn test_tanyao_pinfu_combo() {
         init_tables();
         // Already tenpai for Tanyao + Pinfu after discarding 1z
-        let req = make_req("234m345p456s67m55s1z", vec![Yaku::Tanyao, Yaku::Pinfu], 6, 600);
+        let req = make_req(
+            "234m345p456s67m55s1z",
+            vec![Yaku::Tanyao, Yaku::Pinfu],
+            6,
+            600,
+        );
         let res = estimate_yaku_odds(&req).unwrap();
         assert!(!res.incompatible);
         assert_eq!(res.best_discard.unwrap().kind, 27); // Discard 1z
@@ -1921,6 +2175,10 @@ mod tests {
         let res = estimate_yaku_odds(&req).unwrap();
         assert!(!res.incompatible);
         assert_eq!(res.best_discard.unwrap().kind, 27); // Discard 1z -> shanpon tenpai for 3p/6s
-        assert!(res.target_win_prob > 0.05, "expected Ron Toitoi wins, got {}", res.target_win_prob);
+        assert!(
+            res.target_win_prob > 0.05,
+            "expected Ron Toitoi wins, got {}",
+            res.target_win_prob
+        );
     }
 }

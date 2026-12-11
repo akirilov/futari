@@ -129,9 +129,7 @@ impl ShantenTables {
     fn generate() -> Self {
         // 1. Build combinatorial ranking DP table: comb[k][s]
         let mut comb = [[0u32; 15]; 10];
-        for s in 0..=14 {
-            comb[0][s] = 1;
-        }
+        comb[0].fill(1);
         for k in 1..=9 {
             for s in 0..=14 {
                 let mut total = 0u32;
@@ -469,12 +467,12 @@ pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> Uke
 
     let mut kok_unique = 0i8;
     let mut kok_pairs = 0i8;
-    for k in 0..NUM_TILES {
+    for (k, &cnt) in counts.iter().enumerate() {
         if is_terminal_or_honor(k) {
-            if counts[k] >= 1 {
+            if cnt >= 1 {
                 kok_unique += 1;
             }
-            if counts[k] >= 2 {
+            if cnt >= 2 {
                 kok_pairs += 1;
             }
         }
@@ -502,7 +500,11 @@ pub fn ukeire(counts: &[u8; NUM_TILES], wall_remaining: &[u8; NUM_TILES]) -> Uke
         // Incremental kokushi check
         let new_kok = if base_kok <= base_sh + 1 && is_terminal_or_honor(c) {
             let nu = kok_unique + if counts[c] == 0 { 1 } else { 0 };
-            let hp = if kok_pairs > 0 || counts[c] >= 1 { 1 } else { 0 };
+            let hp = if kok_pairs > 0 || counts[c] >= 1 {
+                1
+            } else {
+                0
+            };
             13 - nu - hp
         } else {
             base_kok
@@ -588,11 +590,9 @@ mod tests {
                 return;
             }
             // Lower bound pruning
-            let max_rem_melds = 4 - melds;
-            if 8 - 2 * 4 - 1 >= *best {
+            if *best <= -1 {
                 return;
             }
-            let _ = max_rem_melds;
 
             // Try triplet
             if counts[i] >= 3 {
@@ -690,8 +690,8 @@ mod tests {
     fn test_random_hands_symmetry_and_oracle() {
         let mut rng = SmallRng::seed_from_u64(42);
         let mut wall = [0u8; 136];
-        for i in 0..136 {
-            wall[i] = (i / 4) as u8;
+        for (i, slot) in wall.iter_mut().enumerate() {
+            *slot = (i / 4) as u8;
         }
 
         for _ in 0..2000 {
@@ -706,9 +706,14 @@ mod tests {
             }
 
             let dp_std = standard_shanten(&counts);
-            let has_quad = counts.iter().any(|&c| c == 4);
+            let has_quad = counts.contains(&4);
             if !has_quad {
-                assert_eq!(dp_std, naive_standard_shanten(&counts), "Hand: {:?}", counts);
+                assert_eq!(
+                    dp_std,
+                    naive_standard_shanten(&counts),
+                    "Hand: {:?}",
+                    counts
+                );
             } else {
                 // With quads, legal replacement distance >= naive (which allows 5th tile)
                 assert!(dp_std >= naive_standard_shanten(&counts));
@@ -759,8 +764,8 @@ mod tests {
         // Known theoretical average 14-tile dealt shanten = 3.15594 (tomohxx)
         let mut rng = SmallRng::seed_from_u64(123456);
         let mut wall = [0u8; 136];
-        for i in 0..136 {
-            wall[i] = (i / 4) as u8;
+        for (i, slot) in wall.iter_mut().enumerate() {
+            *slot = (i / 4) as u8;
         }
         let n = 20_000usize;
         let mut sum = 0i64;

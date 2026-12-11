@@ -162,9 +162,14 @@ export async function loadOrCreateSettings(): Promise<AppSettings> {
   try {
     const existing = await db.settings.get('singleton');
     if (existing) {
+      const normalizedTileSet: TileSetId =
+        (existing.tileSet as string) === 'black_gold'
+          ? 'black'
+          : (existing.tileSet ?? DEFAULT_SETTINGS.tileSet);
       return {
         ...DEFAULT_SETTINGS,
         ...existing,
+        tileSet: normalizedTileSet,
         // Returning users upgrading from a build before changelog tracking existed
         // get treated as coming from LEGACY_PREVIOUS_VERSION so they see the latest update popup.
         lastSeenVersion:

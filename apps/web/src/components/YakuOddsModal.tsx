@@ -153,7 +153,8 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
   };
 
   const displayedEv = result ? (strictTargetOnly ? result.strict_ev : result.total_ev) : 0;
-  const evDelta = optimalEv !== null && result && !result.incompatible ? displayedEv - optimalEv : null;
+  const evDelta =
+    optimalEv !== null && result && !result.incompatible ? displayedEv - optimalEv : null;
 
   const formatPct = (p: number) => {
     const pct = p * 100;
@@ -301,7 +302,9 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                 </div>
               </div>
             ) : (
-              <div className={`space-y-3 transition-opacity ${loading ? 'opacity-65' : 'opacity-100'}`}>
+              <div
+                className={`space-y-3 transition-opacity ${loading ? 'opacity-65' : 'opacity-100'}`}
+              >
                 {/* Selected Yaku Header + Refine */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -363,13 +366,15 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                     >
                       {result ? formatPct(result.target_win_prob) : '—'}
                     </div>
-                    {result && !strictTargetOnly && result.total_win_prob > result.target_win_prob + 0.001 && (
-                      <div className="mt-0.5 text-[10px] opacity-70">
-                        {t('mahjong:odds_total_win_sub', {
-                          pct: formatPct(result.total_win_prob),
-                        })}
-                      </div>
-                    )}
+                    {result &&
+                      !strictTargetOnly &&
+                      result.total_win_prob > result.target_win_prob + 0.001 && (
+                        <div className="mt-0.5 text-[10px] opacity-70">
+                          {t('mahjong:odds_total_win_sub', {
+                            pct: formatPct(result.total_win_prob),
+                          })}
+                        </div>
+                      )}
                   </div>
 
                   {/* Target Tenpai % */}
@@ -513,7 +518,9 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                               className="inline-flex items-center gap-1 font-mono"
                             >
                               <span>{kindToMpsz(cand.discard.kind, cand.discard.is_red)}</span>
-                              <span className="opacity-80">({formatPct(cand.target_win_prob)})</span>
+                              <span className="opacity-80">
+                                ({formatPct(cand.target_win_prob)})
+                              </span>
                             </span>
                           ))}
                         </div>
@@ -593,6 +600,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                   {group.yaku.map((y) => {
                     const active = selectedYaku.includes(y);
                     const isYakumanGroup = group.id === 'yakuman';
+                    const isOtherGroup = group.id === 'other';
                     return (
                       <button
                         key={y}
@@ -603,7 +611,9 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                           active
                             ? isYakumanGroup
                               ? 'border-amber-400 bg-amber-400 text-slate-950 shadow'
-                              : 'border-emerald-400 bg-emerald-500 text-slate-950 shadow'
+                              : isOtherGroup
+                                ? 'border-sky-400 bg-sky-400 text-slate-950 shadow'
+                                : 'border-emerald-400 bg-emerald-500 text-slate-950 shadow'
                             : isLight
                               ? 'border-slate-300 bg-slate-100/80 text-slate-800 hover:bg-slate-200'
                               : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/15'

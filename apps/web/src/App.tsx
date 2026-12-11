@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   BarChart3,
@@ -12,12 +12,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { getEngine } from './engine/adapter';
-import {
-  parseQuizHash,
-  RULES_PRESETS,
-  type CustomScenario,
-  type HandRecord,
-} from './engine/types';
+import { parseQuizHash, RULES_PRESETS, type CustomScenario, type HandRecord } from './engine/types';
 import {
   DEFAULT_SETTINGS,
   loadOrCreateSettings,
@@ -77,11 +72,25 @@ export const App: React.FC = () => {
     returnTo: ActiveRoute;
   } | null>(null);
 
+  const toastTimerRef = useRef<number | null>(null);
+
   const notify = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => {
-      setToast((cur) => (cur === msg ? null : cur));
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
     }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
@@ -541,10 +550,7 @@ export const App: React.FC = () => {
       />
 
       {/* Owner Admin Feedback Inbox Modal */}
-      <AdminFeedbackModal
-        open={showAdminInbox}
-        onClose={() => setShowAdminInbox(false)}
-      />
+      <AdminFeedbackModal open={showAdminInbox} onClose={() => setShowAdminInbox(false)} />
 
       {/* Changelog / What's New Modal */}
       <ChangelogModal

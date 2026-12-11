@@ -12,7 +12,9 @@ const VALID_PNG = Buffer.from(
   'hex',
 );
 
-const FAKE_SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+const FAKE_SVG = Buffer.from(
+  '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+);
 const JPEG_POLYGLOT = Buffer.concat([
   Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
   Buffer.from('<script>alert(1)</script>'),
@@ -26,7 +28,11 @@ function rawHttpRequest(port, rawPath, headers = {}, body = null) {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () =>
-          resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }),
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          }),
         );
       },
     );
@@ -50,7 +56,10 @@ describe('Futari Production Server & Security Regression Suite', () => {
     distDir = path.join(tmpDir, 'dist');
     dataDir = path.join(tmpDir, 'data');
     await fs.mkdir(distDir, { recursive: true });
-    await fs.writeFile(path.join(distDir, 'index.html'), '<!doctype html><html><body>Futari</body></html>');
+    await fs.writeFile(
+      path.join(distDir, 'index.html'),
+      '<!doctype html><html><body>Futari</body></html>',
+    );
     await fs.writeFile(path.join(distDir, '.env'), 'SECRET=1');
 
     const created = createFutariServer({
@@ -82,7 +91,10 @@ describe('Futari Production Server & Security Regression Suite', () => {
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('x-frame-options'), 'DENY');
-    assert.match(res.headers.get('content-security-policy') || '', /style-src-attr 'unsafe-inline'/);
+    assert.match(
+      res.headers.get('content-security-policy') || '',
+      /style-src-attr 'unsafe-inline'/,
+    );
 
     const trav = await fetch(`${baseUrl}/..%2f..%2fetc%2fpasswd`);
     assert.ok([400, 403, 404].includes(trav.status));
@@ -136,6 +148,7 @@ describe('Futari Production Server & Security Regression Suite', () => {
     const postRes = await fetch(`${baseUrl}/api/feedback`, { method: 'POST', body: form });
     assert.equal(postRes.status, 201);
     const created = await postRes.json();
+    assert.ok(created.id);
 
     const listRes = await fetch(`${baseUrl}/api/admin/feedback`, {
       headers: { Authorization: `Bearer ${adminToken}` },

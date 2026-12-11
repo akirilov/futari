@@ -16,6 +16,11 @@ apps/server/data/
 *.tsbuildinfo
 *.local
 
+# Python
+.ruff_cache/
+__pycache__/
+*.pyc
+
 # OS / IDE
 .DS_Store
 Thumbs.db

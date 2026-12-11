@@ -1,11 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  sanitizeText,
-  SCREENSHOT_FILENAME_RE,
-  UUID_V4_RE,
-} from '../apps/server/src/security.mjs';
+import { sanitizeText, SCREENSHOT_FILENAME_RE, UUID_V4_RE } from '../apps/server/src/security.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = path.resolve(

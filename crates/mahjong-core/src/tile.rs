@@ -34,12 +34,9 @@ pub const AKA_SOU: u8 = 1 << 2;
 /// Honors (E,S,W,N,P,F,C) first, then 1, 9, 2, 8, 3, 7, 4, 6, 5 across suits.
 pub const TIE_BREAK_ORDER: [u8; NUM_TILES] = [
     // Manzu 1..9 -> 1,9,2,8,3,7,4,6,5 => ranks 7,13,19,25,31,28,22,16,10
-    7, 13, 19, 25, 31, 28, 22, 16, 10,
-    // Pinzu 1..9
-    8, 14, 20, 26, 32, 29, 23, 17, 11,
-    // Souzu 1..9
-    9, 15, 21, 27, 33, 30, 24, 18, 12,
-    // Honors E,S,W,N,P,F,C
+    7, 13, 19, 25, 31, 28, 22, 16, 10, // Pinzu 1..9
+    8, 14, 20, 26, 32, 29, 23, 17, 11, // Souzu 1..9
+    9, 15, 21, 27, 33, 30, 24, 18, 12, // Honors E,S,W,N,P,F,C
     0, 1, 2, 3, 4, 5, 6,
 ];
 
@@ -387,7 +384,8 @@ impl HandCounts {
                         buf.push('5');
                     }
                 } else {
-                    let ch = char::from_digit((k - base + 1) as u32, 10).unwrap();
+                    let ch = char::from_digit((k - base + 1) as u32, 10)
+                        .expect("suit rank 1..=9 is a valid base-10 digit");
                     for _ in 0..c {
                         buf.push(ch);
                     }
@@ -399,9 +397,10 @@ impl HandCounts {
             }
         }
         let mut zbuf = String::new();
-        for k in 27..34 {
-            let ch = char::from_digit((k - 26) as u32, 10).unwrap();
-            for _ in 0..self.counts[k] {
+        for (k, &cnt) in self.counts.iter().enumerate().skip(27) {
+            let ch = char::from_digit((k - 26) as u32, 10)
+                .expect("honor rank 1..=7 is a valid base-10 digit");
+            for _ in 0..cnt {
                 zbuf.push(ch);
             }
         }
@@ -537,7 +536,9 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
             return Err("Scenario missing hand tiles".to_string());
         }
         discards.truncate(17);
-        let resolved_turn = turn.unwrap_or((discards.len() + 1).clamp(1, 18) as u8).clamp(1, 18);
+        let resolved_turn = turn
+            .unwrap_or((discards.len() + 1).clamp(1, 18) as u8)
+            .clamp(1, 18);
         return Ok(CustomScenario {
             hand: hand.into_iter().take(14).collect(),
             dora_indicators: dora.into_iter().take(5).collect(),
@@ -577,7 +578,8 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
         .filter(|s| !s.is_empty())
         .map(|s| s.parse::<u8>())
         .collect();
-    let nums = nums.map_err(|_| "Unrecognized scenario format (expected MPSZ or tile IDs)".to_string())?;
+    let nums =
+        nums.map_err(|_| "Unrecognized scenario format (expected MPSZ or tile IDs)".to_string())?;
     if nums.len() < 13 {
         return Err("Scenario must contain at least 13 hand tiles".to_string());
     }

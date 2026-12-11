@@ -312,7 +312,10 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         </div>
 
         {/* Current Position Preview */}
-        <div className="futari-table mb-5 space-y-4 rounded-xl border border-white/10 p-4" dir="ltr">
+        <div
+          className="futari-table mb-5 space-y-4 rounded-xl border border-white/10 p-4"
+          dir="ltr"
+        >
           <div className="w-full">
             <div className="mb-1 flex items-center gap-2 text-xs font-semibold opacity-75">
               <span>{t('mahjong:editor_hand_header', { count: hand.length })}</span>

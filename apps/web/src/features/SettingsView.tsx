@@ -275,10 +275,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }
                 className="futari-select w-full"
               >
-                <option value="east">{t('mahjong:wind_east')} ({t('mahjong:wind_dealer')})</option>
-                <option value="south">{t('mahjong:wind_south')} ({t('mahjong:wind_non_dealer')})</option>
-                <option value="west">{t('mahjong:wind_west')} ({t('mahjong:wind_non_dealer')})</option>
-                <option value="north">{t('mahjong:wind_north')} ({t('mahjong:wind_non_dealer')})</option>
+                <option value="east">
+                  {t('mahjong:wind_east')} ({t('mahjong:wind_dealer')})
+                </option>
+                <option value="south">
+                  {t('mahjong:wind_south')} ({t('mahjong:wind_non_dealer')})
+                </option>
+                <option value="west">
+                  {t('mahjong:wind_west')} ({t('mahjong:wind_non_dealer')})
+                </option>
+                <option value="north">
+                  {t('mahjong:wind_north')} ({t('mahjong:wind_non_dealer')})
+                </option>
               </select>
             </label>
           </div>
@@ -413,9 +421,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span className="mb-1 block opacity-75">Ippatsu Unbroken Rate</span>
               <select
                 value={settings.realisticIppatsuKeep}
-                onChange={(e) =>
-                  onUpdateSettings({ realisticIppatsuKeep: Number(e.target.value) })
-                }
+                onChange={(e) => onUpdateSettings({ realisticIppatsuKeep: Number(e.target.value) })}
                 className="futari-select w-full tabular-nums"
               >
                 <option value={0.75}>75% — Heavy calling table</option>
@@ -609,7 +615,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             [
               'classic',
               'black',
-              'black_gold',
               'vintage_bone',
               'midnight_jade',
               'sakura',
@@ -676,33 +681,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
           <span className="block font-semibold opacity-80">{t('common:tileback_label')}</span>
           <div className="flex flex-wrap gap-2">
-            {(
-              ['auto', 'red', 'emerald', 'blue', 'gold', 'obsidian', 'sakura'] as TileBackId[]
-            ).map((backId) => {
-              const active = settings.tileBack === backId;
-              return (
-                <button
-                  key={backId}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onUpdateSettings({ tileBack: backId })}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                    active
-                      ? 'border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400/50'
-                      : 'border-[var(--border-subtle)] bg-[var(--input-bg)] hover:border-emerald-400/40'
-                  }`}
-                >
-                  <TileView
-                    faceDown
-                    size="xs"
-                    theme={settings.theme}
-                    tileSet={settings.tileSet}
-                    tileBack={backId}
-                  />
-                  <span>{t(`common:tileback_${backId}`)}</span>
-                </button>
-              );
-            })}
+            {(['auto', 'red', 'emerald', 'blue', 'gold', 'obsidian', 'sakura'] as TileBackId[]).map(
+              (backId) => {
+                const active = settings.tileBack === backId;
+                return (
+                  <button
+                    key={backId}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onUpdateSettings({ tileBack: backId })}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      active
+                        ? 'border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400/50'
+                        : 'border-[var(--border-subtle)] bg-[var(--input-bg)] hover:border-emerald-400/40'
+                    }`}
+                  >
+                    <TileView
+                      faceDown
+                      size="xs"
+                      theme={settings.theme}
+                      tileSet={settings.tileSet}
+                      tileBack={backId}
+                    />
+                    <span>{t(`common:tileback_${backId}`)}</span>
+                  </button>
+                );
+              },
+            )}
           </div>
         </div>
       </section>

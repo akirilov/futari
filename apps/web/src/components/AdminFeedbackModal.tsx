@@ -33,6 +33,7 @@ export const AdminFeedbackModal: React.FC<AdminFeedbackModalProps> = ({ open, on
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const shotUrlsRef = useRef<Record<string, string>>({});
+  const inFlightShotsRef = useRef<Set<string>>(new Set());
   const openRef = useRef<boolean>(open);
   openRef.current = open;
 
@@ -41,6 +42,7 @@ export const AdminFeedbackModal: React.FC<AdminFeedbackModalProps> = ({ open, on
       URL.revokeObjectURL(url);
     }
     shotUrlsRef.current = {};
+    inFlightShotsRef.current.clear();
     setShotUrls({});
     setLightboxUrl(null);
   }, []);
@@ -100,7 +102,8 @@ export const AdminFeedbackModal: React.FC<AdminFeedbackModalProps> = ({ open, on
 
   const loadScreenshot = async (reportId: string, filename: string) => {
     const key = `${reportId}/${filename}`;
-    if (shotUrlsRef.current[key]) return;
+    if (shotUrlsRef.current[key] || inFlightShotsRef.current.has(key)) return;
+    inFlightShotsRef.current.add(key);
     try {
       const res = await fetch(
         `/api/admin/feedback/${encodeURIComponent(reportId)}/screenshot/${encodeURIComponent(filename)}`,
@@ -120,10 +123,16 @@ export const AdminFeedbackModal: React.FC<AdminFeedbackModalProps> = ({ open, on
       if (!openRef.current) return;
       const safeBlob = new Blob([bytes], { type: rawCt });
       const url = URL.createObjectURL(safeBlob);
+      const prevUrl = shotUrlsRef.current[key];
+      if (prevUrl) {
+        URL.revokeObjectURL(prevUrl);
+      }
       shotUrlsRef.current = { ...shotUrlsRef.current, [key]: url };
       setShotUrls({ ...shotUrlsRef.current });
     } catch {
       setError('Failed to load screenshot.');
+    } finally {
+      inFlightShotsRef.current.delete(key);
     }
   };
 

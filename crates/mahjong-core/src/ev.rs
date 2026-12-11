@@ -1,9 +1,7 @@
 use crate::rules::Rules;
 use crate::scoring::{count_dora, expected_score_with_uradora, score_hand, WinContext};
 use crate::shanten::{kokushi_shanten, shanten, ukeire};
-use crate::tile::{
-    kind_akadora_bit, HandCounts, Tile, NUM_TILES, TIE_BREAK_ORDER,
-};
+use crate::tile::{kind_akadora_bit, HandCounts, Tile, NUM_TILES, TIE_BREAK_ORDER};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -264,8 +262,8 @@ fn connected_tiles_mask(counts: &[u8; NUM_TILES], cur_shanten: i8) -> u64 {
             }
         }
     }
-    for k in 27..NUM_TILES {
-        if counts[k] > 0 {
+    for (k, &cnt) in counts.iter().enumerate().skip(27) {
+        if cnt > 0 {
             mask |= 1u64 << k;
         }
     }
@@ -467,8 +465,7 @@ impl<'a> EvSolver<'a> {
 
     #[inline]
     fn is_cancelled(&self) -> bool {
-        self.cancel
-            .map_or(false, |flag| flag.load(Ordering::Relaxed))
+        self.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 
     #[inline]
@@ -568,7 +565,10 @@ impl<'a> EvSolver<'a> {
                 && (self.visible_akadora & aka_bit) == 0;
 
             let branches: [(u8, u8); 2] = if can_draw_red {
-                [(1, hand.akadora_count() + 1), (rem_c - 1, hand.akadora_count())]
+                [
+                    (1, hand.akadora_count() + 1),
+                    (rem_c - 1, hand.akadora_count()),
+                ]
             } else {
                 [(rem_c, hand.akadora_count()), (0, 0)]
             };
@@ -593,13 +593,9 @@ impl<'a> EvSolver<'a> {
                         akadora: aka_cnt,
                         uradora: 0,
                     };
-                    if let Some(ev) = expected_score_with_uradora(
-                        &win_counts,
-                        &win_wall,
-                        &ctx,
-                        self.rules,
-                        1,
-                    ) {
+                    if let Some(ev) =
+                        expected_score_with_uradora(&win_counts, &win_wall, &ctx, self.rules, 1)
+                    {
                         avg_tsumo[mask] += p_tile * ev;
                     }
                     if realistic_ron {
@@ -649,7 +645,10 @@ impl<'a> EvSolver<'a> {
         }
 
         let is_furiten = self.tracks_furiten()
-            && (uk.tiles.iter().any(|ut| (discarded_mask & (1u64 << ut.kind)) != 0)
+            && (uk
+                .tiles
+                .iter()
+                .any(|ut| (discarded_mask & (1u64 << ut.kind)) != 0)
                 || is_tenpai_furiten(&hand.counts, discarded_mask));
 
         let r_f = total_unseen as f64;
@@ -671,7 +670,7 @@ impl<'a> EvSolver<'a> {
             };
             let use_cutoff = self.use_cutoff();
 
-            for rem in 1..=self.max_turns {
+            for (rem, slot) in out.iter_mut().enumerate().take(self.max_turns + 1).skip(1) {
                 let use_daburi =
                     is_turn1_daburi && self.rules.double_riichi && rem + 1 == self.max_turns;
                 let s_t_arr = if use_daburi {
@@ -741,7 +740,7 @@ impl<'a> EvSolver<'a> {
                     ev_score *= scale;
                 }
 
-                out[rem] = TurnEval {
+                *slot = TurnEval {
                     tenpai_prob: 1.0,
                     win_prob: win_prob as f32,
                     expected_score: ev_score as f32,
@@ -753,7 +752,7 @@ impl<'a> EvSolver<'a> {
         }
 
         // Classic Solo Tsumo-only mode (with optional saturation-aware furiten penalty)
-        for rem in 1..=self.max_turns {
+        for (rem, slot) in out.iter_mut().enumerate().take(self.max_turns + 1).skip(1) {
             let scores = if is_turn1_daburi && self.rules.double_riichi && rem + 1 == self.max_turns
             {
                 &avg_tsumo_daburi
@@ -791,7 +790,7 @@ impl<'a> EvSolver<'a> {
                 ev_score *= scale;
             }
 
-            out[rem] = TurnEval {
+            *slot = TurnEval {
                 tenpai_prob: 1.0,
                 win_prob: win_prob as f32,
                 expected_score: ev_score as f32,
@@ -1002,7 +1001,8 @@ impl<'a> EvSolver<'a> {
                             } else {
                                 0
                             };
-                            let v = self.eval_hand_13(h13, cur_shanten, tegawari_budget - 1, next_mask);
+                            let v =
+                                self.eval_hand_13(h13, cur_shanten, tegawari_budget - 1, next_mask);
                             cand_vecs.push((d as u8, v));
                         }
                     }
@@ -1114,6 +1114,7 @@ impl<'a> EvSolver<'a> {
 /// Evaluates all distinct candidate discards for a 14-tile hand at `turn` (1..=max_turns).
 /// `discarded_mask` is a 34-bit bitmask of tile kinds previously discarded by the player
 /// (excluding dora indicators), used for furiten detection and optional EV penalty.
+#[allow(clippy::too_many_arguments)]
 pub fn analyze_discards(
     hand14: &HandCounts,
     dora_indicators: &[u8],
@@ -1174,12 +1175,17 @@ pub fn analyze_discards(
         let allow_ev = sh13 <= options.max_ev_shanten
             && (options.evaluate_backtrack_at_root || sh13 <= cur_sh);
 
-        let (ev_computed, ev_val, wp_val, tp_val, dp_fur_tp) = if allow_ev && !solver.is_cancelled() {
+        let (ev_computed, ev_val, wp_val, tp_val, dp_fur_tp) = if allow_ev && !solver.is_cancelled()
+        {
             let vec = if sh13 == 0 {
                 solver.eval_tenpai_riichi(&h13, turn == 1, cand_discarded_mask)
             } else {
                 let budget = if options.allow_tegawari {
-                    if sh13 == 1 { 2 } else { 1 }
+                    if sh13 == 1 {
+                        2
+                    } else {
+                        1
+                    }
                 } else if sh13 <= 2 && options.improve_1shanten {
                     1
                 } else {
@@ -1282,6 +1288,7 @@ pub fn analyze_discards(
 
 /// Evaluates **Riichi Judgment (リーチ？)** on a 13-tile Tenpai hand at `turn`:
 /// compares immediate Riichi EV against staying Dama (open to tegawari & optional later Riichi).
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_riichi_decision(
     hand13: &HandCounts,
     dora_indicators: &[u8],
@@ -1558,9 +1565,9 @@ pub fn evaluate_riichi_decision(
                             let next_mask_key = if track_fur { next_mask } else { 0 };
                             // Option 1: Riichi after tegawari
                             let rk = (h13.to_u128_key(0), next_mask_key);
-                            let rv = riichi_cache
-                                .entry(rk)
-                                .or_insert_with(|| solver.eval_tenpai_riichi(&h13, false, next_mask));
+                            let rv = riichi_cache.entry(rk).or_insert_with(|| {
+                                solver.eval_tenpai_riichi(&h13, false, next_mask)
+                            });
                             let r_ev = rv[next_rem].expected_score as f64;
                             let r_wp = rv[next_rem].win_prob as f64;
                             if r_ev > best_ev {
@@ -1672,7 +1679,11 @@ mod tests {
 
         // At turn 17 (1 draw left): tenpai_prob = ukeire / 122, win_prob = 0
         let res = analyze_discards(&h14, &[26], &vis, 0, 0, 17, &rules, &opts, None);
-        let best = res.candidates.iter().find(|c| c.discard.kind == 33).unwrap();
+        let best = res
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 33)
+            .unwrap();
         assert_eq!(best.shanten, 1);
         let expected_tp = (best.ukeire_count as f64) / 122.0;
         assert!((best.tenpai_prob - expected_tp).abs() < 1e-6);
@@ -1694,7 +1705,11 @@ mod tests {
         // Pick a clear candidate discard (e.g., discard 4p or 5p? Wait 45p + 23s + 78s + 88m is 1-shanten!)
         // Wait: 123m (meld) + 456p (meld) + 45p (taatsu) + 23s (taatsu) + 78s (taatsu) + 88m (pair) = 14 tiles, 1-shanten!
         // Discard 2s -> 123m 456p 45p 78s 88m 3s (1-shanten, waits 3p/6p/6s/9s)
-        let cand = res.candidates.iter().find(|c| c.discard.kind == 19).unwrap(); // 2s
+        let cand = res
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 19)
+            .unwrap(); // 2s
         assert_eq!(cand.shanten, 1);
 
         let mut h13 = h14;
@@ -1860,16 +1875,41 @@ mod tests {
             ..EvOptions::default()
         };
         let res_dora = analyze_discards(&h14, &[2], &vis_dora, 0, 0, 6, &rules, &opts_pen, None);
-        let c_disc_2m = res_dora.candidates.iter().find(|c| c.discard.kind == 1).unwrap();
+        let c_disc_2m = res_dora
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 1)
+            .unwrap();
         assert_eq!(c_disc_2m.shanten, 0);
-        assert!(!c_disc_2m.is_furiten, "dora indicator must not trigger furiten");
+        assert!(
+            !c_disc_2m.is_furiten,
+            "dora indicator must not trigger furiten"
+        );
 
         // Now put 3m (kind 2) in player's river (discarded_mask = 1 << 2)
         // -> discarding 2m (waiting 3m/6m) IS furiten and loses badly to discarding 6m (waiting 2m/5m)!
         let river_3m = 1u64 << 2;
-        let res_fur = analyze_discards(&h14, &[33], &vis_dora, 0, river_3m, 6, &rules, &opts_pen, None);
-        let c_fur = res_fur.candidates.iter().find(|c| c.discard.kind == 1).unwrap(); // discard 2m -> wait 3m/6m
-        let c_clean = res_fur.candidates.iter().find(|c| c.discard.kind == 5).unwrap(); // discard 6m -> wait 2m/5m
+        let res_fur = analyze_discards(
+            &h14,
+            &[33],
+            &vis_dora,
+            0,
+            river_3m,
+            6,
+            &rules,
+            &opts_pen,
+            None,
+        );
+        let c_fur = res_fur
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 1)
+            .unwrap(); // discard 2m -> wait 3m/6m
+        let c_clean = res_fur
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 5)
+            .unwrap(); // discard 6m -> wait 2m/5m
         assert!(c_fur.is_furiten);
         assert!(!c_clean.is_furiten);
         assert!(
@@ -1901,18 +1941,69 @@ mod tests {
             furiten_k: 3.0,
             ..EvOptions::default()
         };
-        let res_ign = analyze_discards(&h14, &[33], &[0; NUM_TILES], 0, 0, 5, &rules, &opts_ign, None);
-        let res_pen = analyze_discards(&h14, &[33], &[0; NUM_TILES], 0, 0, 5, &rules, &opts_pen, None);
+        let res_ign = analyze_discards(
+            &h14,
+            &[33],
+            &[0; NUM_TILES],
+            0,
+            0,
+            5,
+            &rules,
+            &opts_ign,
+            None,
+        );
+        let res_pen = analyze_discards(
+            &h14,
+            &[33],
+            &[0; NUM_TILES],
+            0,
+            0,
+            5,
+            &rules,
+            &opts_pen,
+            None,
+        );
 
         // Discard 3m/6m vs 4m: actually with 4566m 23p 789s 234s 88p -> 456m+6m + 23p + 88p -> 1-shanten (wait 1p/4p for tenpai, or 6m).
         // Let's use 456m + 23p -> wait: if we discard 4p (kind 12) from `45m 234p 789s 234s 88p 1p`...
         // Better: with 1p (kind 9) ALREADY in river, 23p wait (1p/4p) is furiten!
+        // 14-tile hand: 23p 45m 789s 234s 88p 12z -> discard 1z leaves 13-tile 1-shanten.
         let river_1p = 1u64 << 9;
-        let h14_1sh = HandCounts::from_mpsz("23p45m789s234s88p1z").unwrap();
-        let r_ign = analyze_discards(&h14_1sh, &[33], &[0; NUM_TILES], 0, river_1p, 5, &rules, &opts_ign, None);
-        let r_pen = analyze_discards(&h14_1sh, &[33], &[0; NUM_TILES], 0, river_1p, 5, &rules, &opts_pen, None);
-        let ev_ign = r_ign.candidates.iter().find(|c| c.discard.kind == 27).unwrap().expected_score;
-        let ev_pen = r_pen.candidates.iter().find(|c| c.discard.kind == 27).unwrap().expected_score;
+        let h14_1sh = HandCounts::from_mpsz("23p45m789s234s88p12z").unwrap();
+        let r_ign = analyze_discards(
+            &h14_1sh,
+            &[33],
+            &[0; NUM_TILES],
+            0,
+            river_1p,
+            5,
+            &rules,
+            &opts_ign,
+            None,
+        );
+        let r_pen = analyze_discards(
+            &h14_1sh,
+            &[33],
+            &[0; NUM_TILES],
+            0,
+            river_1p,
+            5,
+            &rules,
+            &opts_pen,
+            None,
+        );
+        let ev_ign = r_ign
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 27)
+            .unwrap()
+            .expected_score;
+        let ev_pen = r_pen
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 27)
+            .unwrap()
+            .expected_score;
         assert!(
             ev_pen < ev_ign * 0.85,
             "1-shanten EV with furiten 23p branch should drop significantly: pen={:.1}, ign={:.1}",
@@ -2006,9 +2097,22 @@ mod tests {
             realistic_cutoff: false,
             ..EvOptions::default()
         };
-        let res_no_cut =
-            analyze_discards(&h14, &[33], &vis, 0, 1u64 << 2, 6, &rules, &opts_no_cut, None);
-        let c_clean_nc = res_no_cut.candidates.iter().find(|c| c.discard.kind == 5).unwrap();
+        let res_no_cut = analyze_discards(
+            &h14,
+            &[33],
+            &vis,
+            0,
+            1u64 << 2,
+            6,
+            &rules,
+            &opts_no_cut,
+            None,
+        );
+        let c_clean_nc = res_no_cut
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 5)
+            .unwrap();
         assert!(c_clean.win_prob < c_clean_nc.win_prob * 0.85);
 
         // 3. Yakuless Dama hand in Realistic4p cannot Ron -> Riichi strongly beats Dama
@@ -2024,6 +2128,29 @@ mod tests {
             &opts_r4p,
         );
         assert!(dec.recommend_riichi);
-        assert!(dec.riichi_ev > dec.dama_ev * 1.5);
+        assert!(
+            dec.riichi_ev > dec.dama_ev + 50.0,
+            "riichi={:.1}, dama={:.1}",
+            dec.riichi_ev,
+            dec.dama_ev
+        );
+        // On turn 17 (last draw, no delayed Riichi option), Riichi beats yakuless Dama by > 2x
+        let dec_last = evaluate_riichi_decision(
+            &h13_noyaku,
+            &[33],
+            &[0; NUM_TILES],
+            0,
+            0,
+            17,
+            &rules,
+            &opts_r4p,
+        );
+        assert!(dec_last.recommend_riichi);
+        assert!(
+            dec_last.riichi_ev > dec_last.dama_ev * 2.0,
+            "last turn riichi={:.1}, dama={:.1}",
+            dec_last.riichi_ev,
+            dec_last.dama_ev
+        );
     }
 }

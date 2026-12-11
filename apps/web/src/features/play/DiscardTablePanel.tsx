@@ -1,0 +1,314 @@
+import React from 'react';
+import { useTranslation } from 'react-i18next';
+import { Flame } from 'lucide-react';
+import {
+  classifyFuritenRisk,
+  GRADE_SYMBOLS,
+  kindToMpsz,
+  tileKey,
+  type Tile,
+} from '../../engine/types';
+import type { EnrichedHandAnalysis } from '../../engine/riichiAnalysis';
+import type { AppSettings } from '../../storage/db';
+import { TileView } from '../../components/TileView';
+import { UkeirePopover } from '../../components/UkeirePopover';
+import { Term } from '../../i18n/Term';
+
+interface DiscardTablePanelProps {
+  settings: AppSettings;
+  analyzing: boolean;
+  quizLocked: boolean;
+  showEvPanel: boolean;
+  currentEnriched: EnrichedHandAnalysis | null;
+  currentRemainingByKind?: number[];
+  onToggleShowEvPanel: () => void;
+  onSelectDiscard: (tile: Tile) => void;
+}
+
+export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
+  settings,
+  analyzing,
+  quizLocked,
+  showEvPanel,
+  currentEnriched,
+  currentRemainingByKind,
+  onToggleShowEvPanel,
+  onSelectDiscard,
+}) => {
+  const { t } = useTranslation(['mahjong', 'common']);
+  const currentAnalysis = currentEnriched?.analysis ?? null;
+  const isLight = settings.theme === 'light';
+
+  return (
+    <div className="futari-panel flex flex-col p-4 xl:col-span-5">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-bold tracking-wide">
+            {t('mahjong:btn_what_to_discard')} —{' '}
+            <Term id="ev" showTooltip={settings.glossaryTooltips} />
+          </h2>
+          <p className="text-[11px] opacity-70">
+            {analyzing
+              ? t('mahjong:engine_computing')
+              : currentEnriched && currentAnalysis
+                ? `${currentAnalysis.states_visited.toLocaleString()} DP states · ${
+                    currentEnriched.candidates.some((c) => c.cand.ev_computed)
+                      ? `Best EV: ${Math.round(currentEnriched.bestEv).toLocaleString()} pts${
+                          currentEnriched.bestCandidate?.recommendedAction === 'riichi'
+                            ? ` (${t('mahjong:ev_riichi_badge')})`
+                            : currentEnriched.bestCandidate?.recommendedAction === 'dama'
+                              ? ` (${t('mahjong:ev_dama_badge')})`
+                              : ''
+                        }`
+                      : !settings.assistEnabled
+                        ? t('mahjong:ev_panel_assist_off')
+                        : t('mahjong:ev_panel_above_shanten', {
+                            shanten: settings.assistShantenThreshold,
+                          })
+                  }${
+                    settings.evModel === 'realistic_4p'
+                      ? ` · ${t('mahjong:mode_realistic_4p')} (${[
+                          settings.realisticRon
+                            ? `Ron k=${settings.realisticKRiichi.toFixed(1)}`
+                            : 'Tsumo-only',
+                          settings.realisticFuriten ? t('mahjong:realistic_opt_furiten') : null,
+                          settings.realisticCutoff ? t('mahjong:realistic_opt_cutoff') : null,
+                        ]
+                          .filter(Boolean)
+                          .join(', ')})`
+                      : settings.furitenAware
+                        ? ` · Furiten k=${settings.furitenK.toFixed(1)}`
+                        : ''
+                  }${settings.deepTegawari ? ` · ${t('mahjong:tegawari_toggle')}` : ''}`
+                : t('mahjong:ev_panel_prompt')}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onToggleShowEvPanel}
+          className="futari-btn-secondary px-2 py-1 text-xs"
+        >
+          {showEvPanel ? t('mahjong:btn_hide_ev') : t('mahjong:btn_show_ev')}
+        </button>
+      </div>
+
+      {quizLocked ? (
+        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-sm opacity-75">
+          {t('mahjong:editor_quiz_banner')}
+        </div>
+      ) : !showEvPanel ? (
+        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-sm opacity-60">
+          {t('mahjong:ev_panel_hidden')}
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {/* Compact Riichi vs. Dama Recommendation Strip for Top Tenpai Candidate */}
+          {currentEnriched?.bestCandidate?.riichiDecision &&
+            (() => {
+              const bestItem = currentEnriched.bestCandidate;
+              const rd = bestItem.riichiDecision!;
+              const diffPts = Math.round(Math.abs(rd.ev_diff));
+              return (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs tabular-nums ${
+                    isLight
+                      ? 'border-slate-300 bg-slate-100/80 text-slate-900'
+                      : 'border-white/15 bg-black/25 text-slate-100'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Flame
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        isLight ? 'text-rose-600' : 'text-rose-400'
+                      }`}
+                    />
+                    <span className="font-bold">
+                      {t('mahjong:ev_best_strip', {
+                        tile: kindToMpsz(bestItem.cand.discard.kind, bestItem.cand.discard.is_red),
+                      })}
+                    </span>
+                    <span className="opacity-85">
+                      {t('mahjong:ev_riichi_badge')}{' '}
+                      <strong className={isLight ? 'text-rose-700' : 'text-rose-200'}>
+                        {Math.round(rd.riichi_ev).toLocaleString()}
+                      </strong>{' '}
+                      vs {t('mahjong:ev_dama_badge')}{' '}
+                      <strong className={isLight ? 'text-sky-700' : 'text-sky-200'}>
+                        {Math.round(rd.dama_ev).toLocaleString()}
+                      </strong>
+                    </span>
+                  </div>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
+                      rd.recommend_riichi
+                        ? isLight
+                          ? 'border-rose-600/35 bg-rose-100 text-rose-800'
+                          : 'border-rose-400/50 bg-rose-500/25 text-rose-200'
+                        : isLight
+                          ? 'border-sky-600/35 bg-sky-100 text-sky-800'
+                          : 'border-sky-400/50 bg-sky-500/25 text-sky-200'
+                    }`}
+                  >
+                    {rd.recommend_riichi
+                      ? `${t('mahjong:ev_riichi_badge')} (+${diffPts.toLocaleString()} EV)`
+                      : `${t('mahjong:ev_dama_badge')} (+${diffPts.toLocaleString()} EV)`}
+                  </span>
+                </div>
+              );
+            })()}
+
+          <div className="overflow-x-auto" dir="ltr">
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] text-[11px] opacity-70">
+                  <th className="py-1.5 pe-2">{t('mahjong:col_discard')}</th>
+                  <th className="py-1.5 pe-2">{t('mahjong:col_grade')}</th>
+                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_ev')}</th>
+                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
+                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_tenpai_prob')}</th>
+                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_avg_score')}</th>
+                  <th className="py-1.5">
+                    <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
+                  </th>
+                </tr>
+              </thead>
+              <tbody
+                className={`divide-y divide-[var(--border-subtle)] transition-opacity ${
+                  analyzing ? 'opacity-60' : 'opacity-100'
+                }`}
+              >
+                {currentEnriched?.candidates.map((item, idx) => {
+                  const { cand, riichiDecision: rd, recommendedAction } = item;
+                  return (
+                    <tr
+                      key={`${tileKey(cand.discard)}-${idx}`}
+                      onClick={() => onSelectDiscard(cand.discard)}
+                      className={`cursor-pointer transition ${
+                        isLight ? 'hover:bg-slate-200/60' : 'hover:bg-white/10'
+                      } ${
+                        idx === 0 && cand.ev_computed
+                          ? isLight
+                            ? 'bg-emerald-500/12'
+                            : 'bg-emerald-500/10'
+                          : ''
+                      }`}
+                    >
+                      <td className="py-1.5 pe-2">
+                        <div className="flex items-center gap-1">
+                          <TileView
+                            tile={cand.discard}
+                            size="xs"
+                            theme={settings.theme}
+                            tileSet={settings.tileSet}
+                            indicesMode={settings.tileIndices}
+                            colorblindMarkers={settings.colorblindMarkers}
+                          />
+                          {rd && recommendedAction !== 'discard' && (
+                            <span
+                              className={`rounded border px-1 py-0.5 text-[9px] font-extrabold leading-none ${
+                                recommendedAction === 'riichi'
+                                  ? isLight
+                                    ? 'border-rose-600/35 bg-rose-100 text-rose-800'
+                                    : 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                                  : isLight
+                                    ? 'border-sky-600/35 bg-sky-100 text-sky-800'
+                                    : 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                              }`}
+                              title={`Riichi: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs Dama: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
+                            >
+                              {recommendedAction === 'riichi'
+                                ? t('mahjong:ev_riichi_badge')
+                                : t('mahjong:ev_dama_badge')}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-1.5 pe-2 font-bold">
+                        <div className="flex flex-col items-start gap-0.5">
+                          <span>
+                            {cand.ev_computed
+                              ? GRADE_SYMBOLS[item.effectiveGrade]
+                              : `S${cand.shanten}`}
+                          </span>
+                          {(() => {
+                            const risk = classifyFuritenRisk(cand);
+                            if (risk === 'guaranteed') {
+                              return (
+                                <span
+                                  className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none tracking-wide text-slate-950"
+                                  title="Guaranteed furiten wait — Tsumo-only (cannot win by Ron)"
+                                >
+                                  F · {t('mahjong:furiten_badge')}
+                                </span>
+                              );
+                            }
+                            if (risk === 'likely') {
+                              const pct = Math.round((cand.furiten_prob ?? 0) * 100);
+                              return (
+                                <span
+                                  className="rounded border border-amber-500/80 bg-amber-200 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-amber-950 tabular-nums"
+                                  title={`Likely furiten: ~${pct}% of optimal tenpai paths from this discard end in a furiten wait`}
+                                >
+                                  F {pct}%
+                                </span>
+                              );
+                            }
+                            return null;
+                          })()}
+                        </div>
+                      </td>
+                      <td className="py-1.5 pe-2 text-right font-semibold">
+                        {cand.ev_computed ? (
+                          <div>
+                            <div>{Math.round(item.effectiveEv).toLocaleString()}</div>
+                            {item.effectiveEvLoss >= 1 && (
+                              <div
+                                className={`text-[10px] ${
+                                  isLight ? 'text-rose-600' : 'text-rose-300'
+                                }`}
+                              >
+                                -{Math.round(item.effectiveEvLoss)}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="opacity-45">—</span>
+                        )}
+                      </td>
+                      <td className="py-1.5 pe-2 text-right">
+                        {cand.ev_computed ? `${(item.effectiveWinProb * 100).toFixed(1)}%` : '—'}
+                      </td>
+                      <td className="py-1.5 pe-2 text-right">
+                        {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                      </td>
+                      <td className="py-1.5 pe-2 text-right">
+                        {cand.ev_computed && item.effectiveAvgWinScore > 0
+                          ? Math.round(item.effectiveAvgWinScore).toLocaleString()
+                          : '—'}
+                      </td>
+                      <td className="py-1.5">
+                        <UkeirePopover
+                          discard={cand.discard}
+                          shantenAfter={cand.shanten}
+                          ukeireCount={cand.ukeire_count}
+                          ukeireTiles={cand.ukeire_tiles}
+                          isFuriten={cand.is_furiten}
+                          remainingByKind={currentRemainingByKind}
+                          maxInline={6}
+                          theme={settings.theme}
+                          tileSet={settings.tileSet}
+                          indicesMode={settings.tileIndices}
+                          colorblindMarkers={settings.colorblindMarkers}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
