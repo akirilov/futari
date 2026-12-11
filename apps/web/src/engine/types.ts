@@ -662,8 +662,10 @@ export interface YakuOddsResult {
   target_avg_score: number;
   target_avg_han: number;
   strict_ev: number;
+  strict_ev_std_err?: number;
   total_win_prob: number;
   total_ev: number;
+  total_ev_std_err?: number;
   best_discard: Tile | null;
   best_discard_target_prob: number;
   candidate_discards: YakuDiscardCandidate[];

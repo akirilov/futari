@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.2';
+export const APP_VERSION = '0.6.3';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,19 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.3',
+    date: '2026-12-11',
+    title: 'Future-Tenpai Dama EV & Yaku Odds Parity Improvements',
+    major: [],
+    minor: [
+      'Upgraded the Realistic-mode analytical DP solver (4P & 3P) so future tenpai branches—as well as 3P Kita and Ankan tenpai continuations—automatically choose the higher EV of Riichi vs. static Dama (with exact per-branch Riichi stick tracking for accurate Avg Win scores), fixing late-turn EV undervaluation on turns 12–17 and on high-value hands such as Chinitsu, Honitsu, Yakuhai, and Tanyao.',
+      'Added Monte Carlo sampling uncertainty (±1σ standard error) and an explanatory tooltip to the "What are the odds...?" Chasing EV card, and tightened Phase 1 root-discard screening with true Common Random Numbers across wall shuffles and opponent rolls.',
+    ],
+    bugfixes: [
+      'Synced all active Kandora indicators and exact table max_turns from Play View into the "What are the odds...?" modal.',
+    ],
+  },
   {
     version: '0.6.2',
     date: '2026-12-11',

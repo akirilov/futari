@@ -2947,7 +2947,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           return (
             <YakuOddsModal
               hand14={[...game.hand13, game.drawn]}
-              doraIndicator={dealt.dora_indicator}
+              doraIndicators={activeDoraIndicators}
               visibleOutside={vis}
               visibleAkadora={visAka}
               discardedKinds={game.discards.map((d) => d.tile.kind)}

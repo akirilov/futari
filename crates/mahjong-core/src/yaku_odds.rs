@@ -66,10 +66,16 @@ pub struct YakuOddsResult {
     pub target_avg_han: f64,
     /// Expected score counting ONLY wins that achieve all selected target yaku.
     pub strict_ev: f64,
+    /// Monte Carlo standard error (±1σ) of `strict_ev`.
+    #[serde(default)]
+    pub strict_ev_std_err: f64,
     /// Total win probability including backup wins (equals target_win_prob when strict_target_only).
     pub total_win_prob: f64,
     /// Expected score including backup wins (equals strict_ev when strict_target_only).
     pub total_ev: f64,
+    /// Monte Carlo standard error (±1σ) of `total_ev`.
+    #[serde(default)]
+    pub total_ev_std_err: f64,
     pub best_discard: Option<Tile>,
     pub best_discard_target_prob: f64,
     pub candidate_discards: Vec<YakuDiscardCandidate>,
@@ -1337,9 +1343,45 @@ struct RolloutStats {
     target_score_sum: f64,
     target_han_sum: f64,
     total_score_sum: f64,
+    strict_ev_sq_sum: f64,
+    total_ev_sq_sum: f64,
 }
 
 impl RolloutStats {
+    fn record(&mut self, out: RolloutOutcome) {
+        self.runs += 1;
+        if out.reached_target_tenpai {
+            self.target_tenpai += 1;
+        }
+        let stick = if out.lost_riichi_stick {
+            self.riichi_stick_losses += 1;
+            RIICHI_STICK_COST
+        } else {
+            0.0
+        };
+        let target_pts = if out.target_won {
+            self.target_wins += 1;
+            let pts = out.score_points as f64;
+            self.target_score_sum += pts;
+            self.target_han_sum += out.score_han as f64;
+            pts
+        } else {
+            0.0
+        };
+        let total_pts = if out.any_won {
+            self.total_wins += 1;
+            let pts = out.score_points as f64;
+            self.total_score_sum += pts;
+            pts
+        } else {
+            0.0
+        };
+        let x_strict = target_pts - stick;
+        let x_total = total_pts - stick;
+        self.strict_ev_sq_sum += x_strict * x_strict;
+        self.total_ev_sq_sum += x_total * x_total;
+    }
+
     fn target_win_prob(&self) -> f64 {
         if self.runs == 0 {
             0.0
@@ -1357,6 +1399,16 @@ impl RolloutStats {
         }
     }
 
+    fn strict_ev_std_err(&self) -> f64 {
+        if self.runs <= 1 {
+            return 0.0;
+        }
+        let n = self.runs as f64;
+        let mean = self.strict_ev();
+        let var = ((self.strict_ev_sq_sum / n) - mean * mean).max(0.0);
+        (var / n).sqrt()
+    }
+
     fn total_ev(&self) -> f64 {
         if self.runs == 0 {
             0.0
@@ -1364,6 +1416,16 @@ impl RolloutStats {
             (self.total_score_sum - (self.riichi_stick_losses as f64) * RIICHI_STICK_COST)
                 / (self.runs as f64)
         }
+    }
+
+    fn total_ev_std_err(&self) -> f64 {
+        if self.runs <= 1 {
+            return 0.0;
+        }
+        let n = self.runs as f64;
+        let mean = self.total_ev();
+        let var = ((self.total_ev_sq_sum / n) - mean * mean).max(0.0);
+        (var / n).sqrt()
     }
 }
 
@@ -1836,8 +1898,10 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
             target_avg_score: 0.0,
             target_avg_han: 0.0,
             strict_ev: 0.0,
+            strict_ev_std_err: 0.0,
             total_win_prob: 0.0,
             total_ev: 0.0,
+            total_ev_std_err: 0.0,
             best_discard: None,
             best_discard_target_prob: 0.0,
             candidate_discards: Vec::new(),
@@ -1902,7 +1966,7 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
     let screen_sims = if top_m <= 1 {
         simulations
     } else {
-        (simulations / (top_m as u32 * 3)).clamp(60, 220)
+        (simulations / (top_m as u32 * 2)).clamp(150, 400)
     };
 
     // Deterministic seed derived from hand + turn + targets unless caller passes explicit seed
@@ -1925,14 +1989,13 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
     let mut scratch_wall = base_wall.clone();
     let mut stats = vec![RolloutStats::default(); top_m];
 
-    // Phase 1: Common-random-numbers screening across top_m root discards
+    // Phase 1: True Common-Random-Numbers screening across top_m root discards
+    // (shared wall shuffle AND shared opponent cutoff/Ron/uradora RNG stream per rollout)
     for sim_idx in 0..screen_sims {
         shuffle_wall(&mut scratch_wall, &mut wall_rng);
+        let sim_step_seed = seed.wrapping_add((sim_idx as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
         for (ci, &(_, ref h13, mask, _)) in candidates.iter().enumerate() {
-            let mut step_rng = SmallRng::seed_from_u64(
-                seed.wrapping_add((sim_idx as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
-                    .wrapping_add(ci as u64),
-            );
+            let mut step_rng = SmallRng::seed_from_u64(sim_step_seed);
             let out = run_single_rollout(
                 h13,
                 mask,
@@ -1948,23 +2011,7 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
                 req.strict_target_only,
                 &mut step_rng,
             );
-            let st = &mut stats[ci];
-            st.runs += 1;
-            if out.reached_target_tenpai {
-                st.target_tenpai += 1;
-            }
-            if out.lost_riichi_stick {
-                st.riichi_stick_losses += 1;
-            }
-            if out.target_won {
-                st.target_wins += 1;
-                st.target_score_sum += out.score_points as f64;
-                st.target_han_sum += out.score_han as f64;
-            }
-            if out.any_won {
-                st.total_wins += 1;
-                st.total_score_sum += out.score_points as f64;
-            }
+            stats[ci].record(out);
         }
     }
 
@@ -2016,23 +2063,7 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
                 req.strict_target_only,
                 &mut step_rng,
             );
-            let st = &mut stats[target_ci];
-            st.runs += 1;
-            if out.reached_target_tenpai {
-                st.target_tenpai += 1;
-            }
-            if out.lost_riichi_stick {
-                st.riichi_stick_losses += 1;
-            }
-            if out.target_won {
-                st.target_wins += 1;
-                st.target_score_sum += out.score_points as f64;
-                st.target_han_sum += out.score_han as f64;
-            }
-            if out.any_won {
-                st.total_wins += 1;
-                st.total_score_sum += out.score_points as f64;
-            }
+            stats[target_ci].record(out);
         }
     };
 
@@ -2068,8 +2099,10 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
         0.0
     };
     let strict_ev = best_st.strict_ev();
+    let strict_ev_std_err = best_st.strict_ev_std_err();
     let total_win_prob = (best_st.total_wins as f64) / runs_f;
     let total_ev = best_st.total_ev();
+    let total_ev_std_err = best_st.total_ev_std_err();
 
     let mut runner_ups: Vec<YakuDiscardCandidate> = candidates
         .iter()
@@ -2110,8 +2143,10 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
         target_avg_score,
         target_avg_han,
         strict_ev,
+        strict_ev_std_err,
         total_win_prob,
         total_ev,
+        total_ev_std_err,
         best_discard: Some(best_tile),
         best_discard_target_prob: target_win_prob,
         candidate_discards: cand_summary,
@@ -2419,6 +2454,23 @@ mod tests {
             "expected Riichi stick deduction on non-winning Riichis: strict_ev={} vs pure={}",
             res_w.strict_ev,
             pure_win_ev
+        );
+        assert!(
+            res_w.total_ev_std_err > 10.0 && res_w.strict_ev_std_err > 10.0,
+            "expected non-zero Monte Carlo SE: total_se={}, strict_se={}",
+            res_w.total_ev_std_err,
+            res_w.strict_ev_std_err
+        );
+
+        // Increasing simulations should shrink the Monte Carlo standard error
+        let mut req_10k = req_weighted.clone();
+        req_10k.simulations = 10_000;
+        let res_10k = estimate_yaku_odds(&req_10k).unwrap();
+        assert!(
+            res_10k.total_ev_std_err < res_w.total_ev_std_err,
+            "10k SE ({:.1}) should be smaller than 3k SE ({:.1})",
+            res_10k.total_ev_std_err,
+            res_w.total_ev_std_err
         );
     }
 }

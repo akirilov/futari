@@ -207,6 +207,8 @@
   "odds_avg_han_sub": "平均 {han}翻",
   "odds_no_hits_sub": "達成なし",
   "odds_vs_normal": "通常比",
+  "odds_se_tooltip": "モンテカルロ試算の標準誤差（±1σ）。「精密試算 (10k)」で誤差を縮小できます。",
+  "odds_positive_delta_hint": "通常比がプラスになる場合、モンテカルロ誤差（±SE）または通常DPの探索範囲を超える多段の手替わり（清一色・混一色など）が影響していることがあります。",
   "odds_strict_ev_sub": "目標役のみEV: {ev}",
   "odds_best_discard": "狙い打ち最善打",
   "odds_other_lines": "他候補",

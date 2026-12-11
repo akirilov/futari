@@ -18,7 +18,7 @@ import { TileView } from './TileView';
 
 interface YakuOddsModalProps {
   hand14: Tile[];
-  doraIndicator: Tile;
+  doraIndicators: Tile[];
   visibleOutside: number[];
   visibleAkadora: number;
   discardedKinds: number[];
@@ -46,7 +46,7 @@ const QUICK_PRESETS: { id: string; yaku: string[] }[] = [
 
 export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
   hand14,
-  doraIndicator,
+  doraIndicators,
   visibleOutside,
   visibleAkadora,
   discardedKinds,
@@ -100,17 +100,18 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
 
     const timer = window.setTimeout(() => {
       const evOptions = buildEvOptions(settings, 3);
+      const effectiveRules: Rules = { ...rules, max_turns: maxTurns };
       void engine
         .estimateYakuOdds({
           hand14,
           target_yaku: selectedYaku,
-          dora_indicators: [doraIndicator.kind],
+          dora_indicators: doraIndicators.map((d) => d.kind),
           visible_outside: visibleOutside,
           visible_akadora: visibleAkadora,
           discarded_kinds: discardedKinds,
           turn,
           kita_dora: kitaDora,
-          rules,
+          rules: effectiveRules,
           options: evOptions,
           simulations,
           strict_target_only: strictTargetOnly,
@@ -130,10 +131,11 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
     return () => window.clearTimeout(timer);
   }, [
     discardedKinds,
-    doraIndicator.kind,
+    doraIndicators,
     engine,
     hand14,
     kitaDora,
+    maxTurns,
     rules,
     selectedYaku,
     settings,
@@ -157,6 +159,9 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
   };
 
   const displayedEv = result ? (strictTargetOnly ? result.strict_ev : result.total_ev) : 0;
+  const displayedEvSe = result
+    ? ((strictTargetOnly ? result.strict_ev_std_err : result.total_ev_std_err) ?? 0)
+    : 0;
   const evDelta =
     optimalEv !== null && result && !result.incompatible ? displayedEv - optimalEv : null;
 
@@ -249,14 +254,19 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
             </div>
             <div className="flex items-center gap-1.5 text-[11px] opacity-80">
               <span>{t('mahjong:dora_indicator')}:</span>
-              <TileView
-                tile={doraIndicator}
-                size="xs"
-                theme={theme}
-                tileSet={tileSet}
-                indicesMode={indicesMode}
-                colorblindMarkers={colorblindMarkers}
-              />
+              <div className="flex items-center gap-1">
+                {doraIndicators.map((ind, idx) => (
+                  <TileView
+                    key={`${idx}-${ind.kind}-${ind.is_red}`}
+                    tile={ind}
+                    size="xs"
+                    theme={theme}
+                    tileSet={tileSet}
+                    indicesMode={indicesMode}
+                    colorblindMarkers={colorblindMarkers}
+                  />
+                ))}
+              </div>
             </div>
           </div>
 
@@ -446,8 +456,18 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                         ? t('mahjong:odds_kpi_strict_ev')
                         : t('mahjong:odds_kpi_chasing_ev')}
                     </div>
-                    <div className="mt-1 text-xl font-black">
-                      {result ? Math.round(displayedEv).toLocaleString() : '—'}
+                    <div className="mt-1 flex items-baseline gap-1.5">
+                      <span className="text-xl font-black">
+                        {result ? Math.round(displayedEv).toLocaleString() : '—'}
+                      </span>
+                      {result && displayedEvSe >= 5 && (
+                        <span
+                          className="text-[11px] font-semibold opacity-65 tabular-nums"
+                          title={t('mahjong:odds_se_tooltip')}
+                        >
+                          ±{Math.round(displayedEvSe).toLocaleString()}
+                        </span>
+                      )}
                     </div>
                     {evDelta !== null ? (
                       <div
@@ -460,6 +480,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                               ? 'text-rose-700'
                               : 'text-rose-300'
                         }`}
+                        title={evDelta > 0 ? t('mahjong:odds_positive_delta_hint') : undefined}
                       >
                         {evDelta >= 0 ? '+' : ''}
                         {Math.round(evDelta).toLocaleString()} {t('mahjong:odds_vs_normal')}

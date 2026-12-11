@@ -207,6 +207,8 @@
   "odds_avg_han_sub": "Avg {han} Han",
   "odds_no_hits_sub": "No target hits",
   "odds_vs_normal": "vs normal",
+  "odds_se_tooltip": "Monte Carlo sampling uncertainty (±1 standard error). Click Refine (10k) to narrow.",
+  "odds_positive_delta_hint": "Positive EV vs normal can reflect Monte Carlo sampling noise (±SE) or multi-step same-shanten flush tegawari beyond the normal DP's shanten/tegawari horizon.",
   "odds_strict_ev_sub": "Target-only EV: {ev}",
   "odds_best_discard": "Best Chasing Discard",
   "odds_other_lines": "Other lines",
