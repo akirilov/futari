@@ -2,12 +2,17 @@ export interface ChangelogRelease {
   version: string;
   date: string;
   title?: string;
+  /**
+   * Optional override for automatic "What's New" modal popups on boot.
+   * Defaults to `major.length > 0` when omitted.
+   */
+  notify?: boolean;
   major: string[];
   minor: string[];
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.1';
+export const APP_VERSION = '0.6.2';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -17,6 +22,18 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.2',
+    date: '2026-12-11',
+    title: 'Realistic Yaku Odds Calibration & Quiet Patch Updates',
+    major: [],
+    minor: [
+      'Limited automatic "What\'s New" update popups to major releases (or releases explicitly marked for notification). Bugfixes and minor updates stay silent on boot, remain viewable anytime in Settings / About → Changelog, and bundle automatically underneath the next major announcement.',
+    ],
+    bugfixes: [
+      'Fixed Realistic-mode EV inflation in "What are the odds...?": rollouts now deduct the 1,000-pt Riichi declaration stick on non-winning Riichi hands and apply Houou tile-class wait_ron_weight multipliers to opponent Ron hazards (matching the main analytical EV solver).',
+    ],
+  },
   {
     version: '0.6.1',
     date: '2026-12-11',
@@ -185,7 +202,52 @@ export function compareVersions(a: string, b: string): number {
 }
 
 /** Returns all releases strictly newer than `lastSeenVersion`, ordered newest-first. */
-export function getReleasesSince(lastSeenVersion: string | null | undefined): ChangelogRelease[] {
+export function getReleasesSince(
+  lastSeenVersion: string | null | undefined,
+  releases: readonly ChangelogRelease[] = CHANGELOG_RELEASES,
+): ChangelogRelease[] {
   if (!lastSeenVersion) return [];
-  return CHANGELOG_RELEASES.filter((r) => compareVersions(r.version, lastSeenVersion) > 0);
+  return releases.filter((r) => compareVersions(r.version, lastSeenVersion) > 0);
+}
+
+/**
+ * Returns whether a single release qualifies to auto-open the "What's New" modal.
+ * Explicit `notify` takes precedence; otherwise only releases with `major` items qualify.
+ */
+export function releaseQualifiesForAutoPopup(release: ChangelogRelease): boolean {
+  if (release.notify !== undefined) return release.notify;
+  return release.major.length > 0;
+}
+
+export interface AutoShowChangelogInput {
+  lastSeenVersion: string | null | undefined;
+  showChangelogOnUpdate: boolean;
+  releases?: readonly ChangelogRelease[];
+}
+
+export interface AutoShowChangelogResult {
+  shouldShow: boolean;
+  unseen: ChangelogRelease[];
+}
+
+/**
+ * Decides whether to auto-open the "What's New" modal on app boot.
+ * Bugfix-only and non-notifying minor releases stay silent (`shouldShow: false`) while
+ * returning `unseen` so callers leave `lastSeenVersion` unchanged and batch them into
+ * the next qualifying release.
+ */
+export function shouldAutoShowChangelog({
+  lastSeenVersion,
+  showChangelogOnUpdate,
+  releases = CHANGELOG_RELEASES,
+}: AutoShowChangelogInput): AutoShowChangelogResult {
+  if (!showChangelogOnUpdate) {
+    return { shouldShow: false, unseen: [] };
+  }
+  const unseen = getReleasesSince(lastSeenVersion, releases);
+  if (unseen.length === 0) {
+    return { shouldShow: false, unseen: [] };
+  }
+  const shouldShow = unseen.some(releaseQualifiesForAutoPopup);
+  return { shouldShow, unseen };
 }

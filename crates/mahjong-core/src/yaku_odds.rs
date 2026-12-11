@@ -1,5 +1,6 @@
 use crate::ev::{
-    effective_cutoff_hazard, effective_realistic_k_riichi, is_tenpai_furiten, EvModel, EvOptions,
+    effective_cutoff_hazard, effective_realistic_k_riichi, is_tenpai_furiten, wait_ron_weight,
+    EvModel, EvOptions, RIICHI_STICK_COST,
 };
 use crate::rules::{PracticeMode, Rules};
 use crate::scoring::{count_dora_for, score_hand, ScoreResult, WinContext, Yaku};
@@ -1332,6 +1333,7 @@ struct RolloutStats {
     target_wins: u32,
     target_tenpai: u32,
     total_wins: u32,
+    riichi_stick_losses: u32,
     target_score_sum: f64,
     target_han_sum: f64,
     total_score_sum: f64,
@@ -1350,7 +1352,8 @@ impl RolloutStats {
         if self.runs == 0 {
             0.0
         } else {
-            self.target_score_sum / (self.runs as f64)
+            (self.target_score_sum - (self.riichi_stick_losses as f64) * RIICHI_STICK_COST)
+                / (self.runs as f64)
         }
     }
 
@@ -1358,9 +1361,20 @@ impl RolloutStats {
         if self.runs == 0 {
             0.0
         } else {
-            self.total_score_sum / (self.runs as f64)
+            (self.total_score_sum - (self.riichi_stick_losses as f64) * RIICHI_STICK_COST)
+                / (self.runs as f64)
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RolloutOutcome {
+    target_won: bool,
+    reached_target_tenpai: bool,
+    any_won: bool,
+    lost_riichi_stick: bool,
+    score_points: u32,
+    score_han: u8,
 }
 
 /// Simulates a single guided rollout starting from a 13-tile hand after the root discard on `start_turn`.
@@ -1379,13 +1393,13 @@ fn run_single_rollout(
     options: &EvOptions,
     strict_target_only: bool,
     rng: &mut SmallRng,
-) -> (bool, bool, bool, u32, u8) {
-    // Returns: (target_won, reached_target_tenpai, any_won, score_points, score_han)
+) -> RolloutOutcome {
     let max_turns = rules.effective_max_turns().clamp(1, 24);
     let realistic = options.ev_model == EvModel::Realistic4p;
     let allow_ron = realistic && options.realistic_ron;
     let check_furiten = realistic && options.realistic_furiten;
     let use_cutoff = realistic && options.realistic_cutoff;
+    let use_wait_weights = realistic && options.realistic_wait_weights;
     let raw_kd = options.realistic_k_dama.clamp(1.0, 4.0);
     let k_riichi = effective_realistic_k_riichi(
         options.realistic_k_riichi,
@@ -1497,74 +1511,129 @@ fn run_single_rollout(
             break;
         }
 
-        // 2. Realistic 4P opponent Ron opportunities while we are tenpai & not furiten
+        // 2. Realistic opponent Ron opportunities while we are tenpai & not furiten,
+        //    using exact competing-risks hazard + Houou tile-class wait_ron_weight matching ev.rs.
         if allow_ron && cur_sh == 0 {
             let is_fur = riichi_furiten
                 || (check_furiten && is_tenpai_furiten(&hand13.counts, discarded_mask));
             if !is_fur && wall_pos < wall_len {
                 let k_eff = if is_riichi { k_riichi } else { k_dama };
                 let opp_extra = (k_eff - 1.0).max(0.0);
-                let mut opp_draws = opp_extra.floor() as u32;
-                if rng.gen::<f64>() < (opp_extra - opp_draws as f64) {
-                    opp_draws += 1;
-                }
-                let rem_slice_len = wall_len - wall_pos;
-                for opp_idx in 0..opp_draws {
-                    if rem_slice_len == 0 {
-                        break;
+                let rem_slice = &shuffled_wall[wall_pos..wall_len];
+                let rem_len = rem_slice.len() as f64;
+                if opp_extra > 0.0 && rem_len > 0.0 {
+                    let mut wait_entries: [(usize, f64); 13] = [(0, 0.0); 13];
+                    let mut wait_count = 0usize;
+                    let mut u_ron_weighted = 0.0f64;
+                    for (k, &rem_k) in wall_counts.iter().enumerate() {
+                        if rem_k == 0 || hand13.counts[k] >= 4 {
+                            continue;
+                        }
+                        let mut test = hand13.counts;
+                        test[k] += 1;
+                        if shanten(&test) == -1 {
+                            let ron_w = if use_wait_weights {
+                                wait_ron_weight(k, rules)
+                            } else {
+                                1.0
+                            };
+                            let m_k = (rem_k as f64) * ron_w;
+                            if m_k > 0.0 && wait_count < wait_entries.len() {
+                                wait_entries[wait_count] = (k, m_k);
+                                wait_count += 1;
+                                u_ron_weighted += m_k;
+                            }
+                        }
                     }
-                    let opp_tile = shuffled_wall[wall_pos + rng.gen_range(0..rem_slice_len)];
-                    let k = opp_tile.kind as usize;
-                    if hand13.counts[k] >= 4 {
-                        continue;
-                    }
-                    let h14_ron = apply_draw(&hand13, opp_tile, rules);
-                    if shanten(&h14_ron.counts) == -1 {
-                        let is_ippatsu = is_riichi
-                            && !ippatsu_canceled
-                            && turn == riichi_turn + 1
-                            && rules.ippatsu
-                            && rng.gen::<f64>() < ippatsu_keep;
-                        let ura = sample_uradora(
-                            &h14_ron.counts,
-                            shuffled_wall,
-                            wall_pos,
-                            is_riichi,
-                            kita_dora,
-                            rng,
-                        );
-                        let is_houtei =
-                            turn == max_turns && rules.haitei && opp_idx + 1 == opp_draws;
-                        let ctx = WinContext {
-                            win_tile: opp_tile.kind,
-                            is_tsumo: false,
-                            is_riichi,
-                            is_double_riichi,
-                            is_ippatsu,
-                            is_haitei: is_houtei,
-                            is_rinshan: false,
-                            is_tenhou: false,
-                            dora: count_dora_for(
+
+                    if u_ron_weighted > 1e-9 {
+                        let p_r_unit = (u_ron_weighted / rem_len).min(0.999999);
+                        let p_ron = 1.0 - (1.0 - p_r_unit).powf(opp_extra);
+                        if rng.gen::<f64>() < p_ron {
+                            // Sample winning tile kind proportional to rem_k * wait_ron_weight(k)
+                            let mut pick = rng.gen::<f64>() * u_ron_weighted;
+                            let mut chosen_k = wait_entries[wait_count - 1].0;
+                            for &(k, m_k) in &wait_entries[..wait_count] {
+                                if pick <= m_k {
+                                    chosen_k = k;
+                                    break;
+                                }
+                                pick -= m_k;
+                            }
+                            let is_red = if rules.akadora && kind_akadora_bit(chosen_k) != 0 {
+                                let rem_k = wall_counts[chosen_k].max(1) as f64;
+                                let red_in_wall = rem_slice
+                                    .iter()
+                                    .any(|t| t.kind as usize == chosen_k && t.is_red);
+                                red_in_wall && rng.gen::<f64>() < (1.0 / rem_k)
+                            } else {
+                                false
+                            };
+                            let opp_tile = Tile {
+                                kind: chosen_k as u8,
+                                is_red,
+                            };
+                            let h14_ron = apply_draw(&hand13, opp_tile, rules);
+                            let is_ippatsu = is_riichi
+                                && !ippatsu_canceled
+                                && turn == riichi_turn + 1
+                                && rules.ippatsu
+                                && rng.gen::<f64>() < ippatsu_keep;
+                            let ura = sample_uradora(
                                 &h14_ron.counts,
-                                dora_indicators,
-                                rules.sanma,
+                                shuffled_wall,
+                                wall_pos,
+                                is_riichi,
                                 kita_dora,
-                            ),
-                            akadora: h14_ron.akadora_count(),
-                            uradora: ura,
-                            kita_dora,
-                            ankans: [0; 4],
-                            ankan_count: 0,
-                        };
-                        if let Some(sc) = score_hand(&h14_ron.counts, &ctx, rules) {
-                            if score_matches_targets(&sc, targets) {
-                                return (true, true, true, sc.points, sc.han);
-                            } else if !strict_target_only {
-                                return (false, reached_target_tenpai, true, sc.points, sc.han);
-                            } else if is_riichi {
-                                // Passing Ron after Riichi makes player permanently furiten
-                                riichi_furiten = true;
-                                break;
+                                rng,
+                            );
+                            let is_houtei = turn == max_turns
+                                && rules.haitei
+                                && rng.gen::<f64>() < (1.0 / opp_extra.max(1.0));
+                            let ctx = WinContext {
+                                win_tile: opp_tile.kind,
+                                is_tsumo: false,
+                                is_riichi,
+                                is_double_riichi,
+                                is_ippatsu,
+                                is_haitei: is_houtei,
+                                is_rinshan: false,
+                                is_tenhou: false,
+                                dora: count_dora_for(
+                                    &h14_ron.counts,
+                                    dora_indicators,
+                                    rules.sanma,
+                                    kita_dora,
+                                ),
+                                akadora: h14_ron.akadora_count(),
+                                uradora: ura,
+                                kita_dora,
+                                ankans: [0; 4],
+                                ankan_count: 0,
+                            };
+                            if let Some(sc) = score_hand(&h14_ron.counts, &ctx, rules) {
+                                if score_matches_targets(&sc, targets) {
+                                    return RolloutOutcome {
+                                        target_won: true,
+                                        reached_target_tenpai: true,
+                                        any_won: true,
+                                        lost_riichi_stick: false,
+                                        score_points: sc.points,
+                                        score_han: sc.han,
+                                    };
+                                } else if !strict_target_only {
+                                    return RolloutOutcome {
+                                        target_won: false,
+                                        reached_target_tenpai,
+                                        any_won: true,
+                                        lost_riichi_stick: false,
+                                        score_points: sc.points,
+                                        score_han: sc.han,
+                                    };
+                                } else if is_riichi {
+                                    // Passing Ron after Riichi makes player permanently furiten
+                                    riichi_furiten = true;
+                                }
                             }
                         }
                     }
@@ -1631,9 +1700,23 @@ fn run_single_rollout(
             };
             if let Some(sc) = score_hand(&h14.counts, &ctx, rules) {
                 if score_matches_targets(&sc, targets) {
-                    return (true, true, true, sc.points, sc.han);
+                    return RolloutOutcome {
+                        target_won: true,
+                        reached_target_tenpai: true,
+                        any_won: true,
+                        lost_riichi_stick: false,
+                        score_points: sc.points,
+                        score_han: sc.han,
+                    };
                 } else if !strict_target_only {
-                    return (false, reached_target_tenpai, true, sc.points, sc.han);
+                    return RolloutOutcome {
+                        target_won: false,
+                        reached_target_tenpai,
+                        any_won: true,
+                        lost_riichi_stick: false,
+                        score_points: sc.points,
+                        score_han: sc.han,
+                    };
                 }
             }
         }
@@ -1705,7 +1788,14 @@ fn run_single_rollout(
         turn += 1;
     }
 
-    (false, reached_target_tenpai, false, 0, 0)
+    RolloutOutcome {
+        target_won: false,
+        reached_target_tenpai,
+        any_won: false,
+        lost_riichi_stick: realistic && is_riichi,
+        score_points: 0,
+        score_han: 0,
+    }
 }
 
 /// Fisher-Yates partial shuffle for just the turns we might draw (plus buffer for opponent Ron + uradora).
@@ -1843,7 +1933,7 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
                 seed.wrapping_add((sim_idx as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
                     .wrapping_add(ci as u64),
             );
-            let (t_won, t_tenpai, any_won, pts, han) = run_single_rollout(
+            let out = run_single_rollout(
                 h13,
                 mask,
                 &scratch_wall,
@@ -1860,17 +1950,20 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
             );
             let st = &mut stats[ci];
             st.runs += 1;
-            if t_tenpai {
+            if out.reached_target_tenpai {
                 st.target_tenpai += 1;
             }
-            if t_won {
-                st.target_wins += 1;
-                st.target_score_sum += pts as f64;
-                st.target_han_sum += han as f64;
+            if out.lost_riichi_stick {
+                st.riichi_stick_losses += 1;
             }
-            if any_won {
+            if out.target_won {
+                st.target_wins += 1;
+                st.target_score_sum += out.score_points as f64;
+                st.target_han_sum += out.score_han as f64;
+            }
+            if out.any_won {
                 st.total_wins += 1;
-                st.total_score_sum += pts as f64;
+                st.total_score_sum += out.score_points as f64;
             }
         }
     }
@@ -1908,7 +2001,7 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
                 )
                 .wrapping_add((target_ci as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)),
             );
-            let (t_won, t_tenpai, any_won, pts, han) = run_single_rollout(
+            let out = run_single_rollout(
                 h13,
                 mask,
                 scratch_wall,
@@ -1925,17 +2018,20 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
             );
             let st = &mut stats[target_ci];
             st.runs += 1;
-            if t_tenpai {
+            if out.reached_target_tenpai {
                 st.target_tenpai += 1;
             }
-            if t_won {
-                st.target_wins += 1;
-                st.target_score_sum += pts as f64;
-                st.target_han_sum += han as f64;
+            if out.lost_riichi_stick {
+                st.riichi_stick_losses += 1;
             }
-            if any_won {
+            if out.target_won {
+                st.target_wins += 1;
+                st.target_score_sum += out.score_points as f64;
+                st.target_han_sum += out.score_han as f64;
+            }
+            if out.any_won {
                 st.total_wins += 1;
-                st.total_score_sum += pts as f64;
+                st.total_score_sum += out.score_points as f64;
             }
         }
     };
@@ -1971,9 +2067,9 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
     } else {
         0.0
     };
-    let strict_ev = best_st.target_score_sum / runs_f;
+    let strict_ev = best_st.strict_ev();
     let total_win_prob = (best_st.total_wins as f64) / runs_f;
-    let total_ev = best_st.total_score_sum / runs_f;
+    let total_ev = best_st.total_ev();
 
     let mut runner_ups: Vec<YakuDiscardCandidate> = candidates
         .iter()
@@ -2289,6 +2385,40 @@ mod tests {
             res_c.target_win_prob > 0.75,
             "expected high 3P Chinitsu win prob, got {}",
             res_c.target_win_prob
+        );
+    }
+
+    #[test]
+    fn test_realistic_yaku_odds_riichi_stick_and_wait_weights() {
+        init_tables();
+        // Tenpai for Pinfu on 5m-8m (inner simple 5m has 0.80x Ron weight) on late Turn 15:
+        // Realistic mode must deduct -1,000 Riichi stick on losing Riichis, and enabling
+        // wait_ron_weight should reduce win probability on an inner-simple wait (4m/7m or 5m/6m).
+        let mut req_weighted = make_req("234m234p456s45m99s1z", vec![Yaku::Pinfu], 15, 3000);
+        req_weighted.options.ev_model = EvModel::Realistic4p;
+        req_weighted.options.realistic_wait_weights = true;
+        req_weighted.seed = Some(42);
+        let res_w = estimate_yaku_odds(&req_weighted).unwrap();
+
+        let mut req_unweighted = req_weighted.clone();
+        req_unweighted.options.realistic_wait_weights = false;
+        let res_u = estimate_yaku_odds(&req_unweighted).unwrap();
+
+        // With 3m (0.95x) and 6m (0.80x) waits, wait_ron_weight lowers opponent Ron win rate
+        assert!(
+            res_w.target_win_prob < res_u.target_win_prob,
+            "expected wait_ron_weight to lower inner-simple Pinfu win prob: weighted={} vs unweighted={}",
+            res_w.target_win_prob,
+            res_u.target_win_prob
+        );
+        // On a late Turn 15 Riichi with low win probability, Riichi stick deduction makes
+        // total_ev noticeably lower than pure win_prob * avg_score
+        let pure_win_ev = res_w.target_win_prob * res_w.target_avg_score;
+        assert!(
+            res_w.strict_ev < pure_win_ev - 400.0,
+            "expected Riichi stick deduction on non-winning Riichis: strict_ev={} vs pure={}",
+            res_w.strict_ev,
+            pure_win_ev
         );
     }
 }

@@ -35,7 +35,7 @@ import {
   APP_VERSION,
   CHANGELOG_RELEASES,
   compareVersions,
-  getReleasesSince,
+  shouldAutoShowChangelog,
   type ChangelogRelease,
 } from './data/changelog';
 
@@ -243,9 +243,12 @@ export const App: React.FC = () => {
         if (!loadedQuiz && mounted) {
           const hasUpdate = compareVersions(APP_VERSION, loaded.lastSeenVersion) > 0;
           if (hasUpdate && loaded.showChangelogOnUpdate) {
-            const unseen = getReleasesSince(loaded.lastSeenVersion);
+            const { shouldShow, unseen } = shouldAutoShowChangelog({
+              lastSeenVersion: loaded.lastSeenVersion,
+              showChangelogOnUpdate: loaded.showChangelogOnUpdate,
+            });
             setSettings(loaded);
-            if (unseen.length > 0) {
+            if (shouldShow) {
               setChangelogModal({
                 mode: 'update',
                 previousVersion: loaded.lastSeenVersion,
