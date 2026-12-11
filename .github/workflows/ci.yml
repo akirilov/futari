@@ -72,8 +72,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-ruff@v3
       - name: Ruff lint
-        run: ruff check scripts
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: check
+          src: scripts
       - name: Ruff format check
-        run: ruff format --check scripts
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: format --check
+          src: scripts
