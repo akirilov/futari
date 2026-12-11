@@ -139,7 +139,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         settings.realisticKRiichi,
         settings.realisticKDama,
         settings.realisticIppatsuKeep,
+        settings.realisticWaitWeights,
         settings.rules.preset,
+        settings.rules.sanma_kita,
         settings.rules.round_wind,
         settings.rules.seat_wind,
         settings.rules.akadora,
@@ -175,10 +177,17 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     () => ({
       ...settings.rules,
       mode: localRecord.mode,
+      sanma: Boolean(localRecord.sanma),
       round_wind: localRecord.round_wind ?? settings.rules.round_wind,
       seat_wind: localRecord.seat_wind ?? settings.rules.seat_wind,
     }),
-    [localRecord.mode, localRecord.round_wind, localRecord.seat_wind, settings.rules],
+    [
+      localRecord.mode,
+      localRecord.round_wind,
+      localRecord.sanma,
+      localRecord.seat_wind,
+      settings.rules,
+    ],
   );
 
   const computeTurnAnalysis = useCallback(

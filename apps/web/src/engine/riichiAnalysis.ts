@@ -7,6 +7,7 @@ import {
   type DiscardAnalysis,
   type EvOptions,
   type HandAnalysisResult,
+  type KitaAnalysis,
   type RiichiDecisionResult,
   type Rules,
   type Tile,
@@ -30,8 +31,10 @@ export interface EnrichedHandAnalysis {
   analysis: HandAnalysisResult;
   canRiichi: boolean;
   candidates: EnrichedDiscardCandidate[];
+  kitaCandidate: KitaAnalysis | null;
   bestEv: number;
   bestCandidate: EnrichedDiscardCandidate | null;
+  bestIsKita: boolean;
 }
 
 export function removeOneTile(hand14: Tile[], target: Tile): Tile[] {
@@ -74,6 +77,7 @@ export async function enrichAnalysisWithRiichi(params: {
   visibleAkadora: number;
   discardsBeforeKinds: number[];
   turn: number;
+  kitaDora?: number;
   canRiichi: boolean;
   rules: Rules;
   options: EvOptions;
@@ -88,6 +92,7 @@ export async function enrichAnalysisWithRiichi(params: {
     visibleAkadora,
     discardsBeforeKinds,
     turn,
+    kitaDora = 0,
     canRiichi,
     rules,
     options,
@@ -133,6 +138,7 @@ export async function enrichAnalysisWithRiichi(params: {
             visible_akadora: visibleAkadora,
             discarded_kinds: [...discardsBeforeKinds, c.discard.kind],
             turn,
+            kita_dora: kitaDora,
             rules,
             options,
           });
@@ -183,6 +189,10 @@ export async function enrichAnalysisWithRiichi(params: {
       bestEv = item.effectiveEv;
     }
   }
+  const rawKita = analysis.kita_candidate ?? null;
+  if (rawKita && rawKita.ev_computed && rawKita.expected_score > bestEv) {
+    bestEv = rawKita.expected_score;
+  }
 
   rawCandidates.sort((a, b) => {
     if (a.cand.ev_computed !== b.cand.ev_computed) {
@@ -207,11 +217,30 @@ export async function enrichAnalysisWithRiichi(params: {
       : item.cand.grade,
   }));
 
+  const kitaCandidate: KitaAnalysis | null = rawKita
+    ? {
+        ...rawKita,
+        ev_loss: rawKita.ev_computed ? Math.max(0, bestEv - rawKita.expected_score) : 0,
+        grade: rawKita.ev_computed
+          ? gradeFromEvRatio(rawKita.expected_score, bestEv)
+          : rawKita.grade,
+      }
+    : null;
+
+  const bestIsKita = Boolean(
+    kitaCandidate &&
+    kitaCandidate.ev_computed &&
+    (!candidates[0]?.cand.ev_computed ||
+      kitaCandidate.expected_score >= candidates[0].effectiveEv - 1e-4),
+  );
+
   return {
     analysis,
     canRiichi: canRiichi && turn < analysis.max_turns,
     candidates,
+    kitaCandidate,
     bestEv,
     bestCandidate: candidates[0] ?? null,
+    bestIsKita,
   };
 }

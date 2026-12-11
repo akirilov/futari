@@ -1,10 +1,11 @@
 use mahjong_core::{
-    analyze_discards, compute_detailed_analysis, count_dora, deal_hand, estimate_yaku_odds,
-    evaluate_riichi_decision, find_isolated_non_dora_honor, init_tables, parse_mpsz_tiles,
-    parse_scenario_text, run_batch_simulation, score_hand, shanten, simulate_single_hand,
-    ukeire_from_hand, AnalysisFilter, EvOptions, HandCounts, HandRecord, Rules, SimulationConfig,
-    Tile, WinContext, YakuOddsRequest, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP,
-    DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI, NUM_TILES,
+    analyze_discards_with_kita, compute_detailed_analysis, count_dora_for, deal_hand,
+    estimate_yaku_odds, evaluate_riichi_decision_with_kita, find_isolated_non_dora_honor_for,
+    init_tables, parse_mpsz_tiles, parse_scenario_text, run_batch_simulation, score_hand, shanten,
+    simulate_single_hand, ukeire_from_hand, AnalysisFilter, EvOptions, HandCounts, HandRecord,
+    Rules, SimulationConfig, Tile, WinContext, YakuOddsRequest, DEFAULT_FURITEN_K,
+    DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI,
+    NUM_TILES,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -119,6 +120,8 @@ pub struct AnalyzeRequest {
     #[serde(default)]
     pub discarded_kinds: Vec<u8>,
     pub turn: u8,
+    #[serde(default)]
+    pub kita_dora: u8,
     pub rules: Rules,
     pub options: EvOptions,
 }
@@ -141,13 +144,14 @@ pub fn analyze_discards_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         vis[i] = v.min(4);
     }
     let discarded_mask = kinds_to_discarded_mask(&req.discarded_kinds);
-    let res = analyze_discards(
+    let res = analyze_discards_with_kita(
         &hand,
         &req.dora_indicators,
         &vis,
         req.visible_akadora & 0x07,
         discarded_mask,
         req.turn.clamp(1, 24),
+        req.kita_dora.min(4),
         &req.rules,
         &req.options,
         None,
@@ -164,6 +168,8 @@ pub struct RiichiDecisionRequest {
     #[serde(default)]
     pub discarded_kinds: Vec<u8>,
     pub turn: u8,
+    #[serde(default)]
+    pub kita_dora: u8,
     pub rules: Rules,
     #[serde(default)]
     pub options: EvOptions,
@@ -187,13 +193,14 @@ pub fn evaluate_riichi_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         vis[i] = v.min(4);
     }
     let discarded_mask = kinds_to_discarded_mask(&req.discarded_kinds);
-    let res = evaluate_riichi_decision(
+    let res = evaluate_riichi_decision_with_kita(
         &hand,
         &req.dora_indicators,
         &vis,
         req.visible_akadora & 0x07,
         discarded_mask,
         req.turn.clamp(1, 24),
+        req.kita_dora.min(4),
         &req.rules,
         &req.options,
     );
@@ -210,7 +217,11 @@ pub struct ScoreRequest {
     pub is_double_riichi: bool,
     pub is_ippatsu: bool,
     pub is_haitei: bool,
+    #[serde(default)]
+    pub is_rinshan: bool,
     pub is_tenhou: bool,
+    #[serde(default)]
+    pub kita_dora: u8,
     pub rules: Rules,
 }
 
@@ -227,9 +238,14 @@ pub fn score_hand_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     validate_indicators(&req.uradora_indicators)?;
 
     let hand = HandCounts::from_tiles(&req.hand14).map_err(|e| JsValue::from_str(&e))?;
-    let dora = count_dora(&hand.counts, &req.dora_indicators);
+    let kita = if req.rules.kita_enabled() {
+        req.kita_dora.min(4)
+    } else {
+        0
+    };
+    let dora = count_dora_for(&hand.counts, &req.dora_indicators, req.rules.sanma, kita);
     let uradora = if req.is_riichi && req.rules.uradora {
-        count_dora(&hand.counts, &req.uradora_indicators)
+        count_dora_for(&hand.counts, &req.uradora_indicators, req.rules.sanma, kita)
     } else {
         0
     };
@@ -240,10 +256,12 @@ pub fn score_hand_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         is_double_riichi: req.is_double_riichi,
         is_ippatsu: req.is_ippatsu,
         is_haitei: req.is_haitei,
+        is_rinshan: req.is_rinshan,
         is_tenhou: req.is_tenhou,
         dora,
         akadora: hand.akadora_count(),
         uradora,
+        kita_dora: kita,
     };
     let res = score_hand(&hand.counts, &ctx, &req.rules);
     to_js(&res)
@@ -253,6 +271,8 @@ pub fn score_hand_js(req_js: JsValue) -> Result<JsValue, JsValue> {
 pub fn find_isolated_honor_js(
     hand14_js: JsValue,
     dora_indicators_js: JsValue,
+    sanma: Option<bool>,
+    kita_enabled: Option<bool>,
 ) -> Result<JsValue, JsValue> {
     let tiles: Vec<Tile> = from_js(hand14_js)?;
     if tiles.is_empty() || tiles.len() > 14 {
@@ -261,7 +281,12 @@ pub fn find_isolated_honor_js(
     let dora_inds: Vec<u8> = from_js(dora_indicators_js)?;
     validate_indicators(&dora_inds)?;
     let hand = HandCounts::from_tiles(&tiles).map_err(|e| JsValue::from_str(&e))?;
-    let res = find_isolated_non_dora_honor(&hand, &dora_inds);
+    let res = find_isolated_non_dora_honor_for(
+        &hand,
+        &dora_inds,
+        sanma.unwrap_or(false),
+        kita_enabled.unwrap_or(false),
+    );
     to_js(&res)
 }
 

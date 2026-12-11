@@ -88,10 +88,20 @@ impl Wind {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rules {
     pub preset: RulePreset,
     pub mode: PracticeMode,
+    /// 3-player Mahjong (Sanma / 三人麻雀): 108-tile wall (drops 2m-8m), 1m->9m dora wrap, Tsumo-loss payouts, 3 seats.
+    #[serde(default)]
+    pub sanma: bool,
+    /// Enable Kita (北抜き — North wind dora extraction + dead-wall replacement draw) in 3-player mode.
+    #[serde(default = "default_true")]
+    pub sanma_kita: bool,
     /// Maximum draws per hand (standard solo mahjong = 18)
     pub max_turns: u8,
     pub round_wind: Wind,
@@ -130,6 +140,8 @@ impl Rules {
         Self {
             preset: RulePreset::MahjongSoul,
             mode: PracticeMode::Normal,
+            sanma: false,
+            sanma_kita: true,
             max_turns: 18,
             round_wind: Wind::East,
             seat_wind: Wind::East,
@@ -151,6 +163,8 @@ impl Rules {
         Self {
             preset: RulePreset::Tenhou,
             mode: PracticeMode::Normal,
+            sanma: false,
+            sanma_kita: true,
             max_turns: 18,
             round_wind: Wind::East,
             seat_wind: Wind::East,
@@ -172,6 +186,8 @@ impl Rules {
         Self {
             preset: RulePreset::ClassicHmr,
             mode: PracticeMode::Normal,
+            sanma: false,
+            sanma_kita: true,
             max_turns: 18,
             round_wind: Wind::East,
             seat_wind: Wind::East,
@@ -203,8 +219,68 @@ impl Rules {
     }
 
     #[inline]
+    pub const fn kita_enabled(&self) -> bool {
+        self.sanma && self.sanma_kita && self.allows_kind(TILE_NORTH)
+    }
+
+    /// Returns whether a tile kind (0..33) belongs to the active wall (honoring 3P Sanma).
+    #[inline]
+    pub const fn allows_kind(&self, kind: usize) -> bool {
+        if !self.sanma {
+            return self.mode.allows_kind(kind);
+        }
+        match self.mode {
+            // 3P Sanma drops 2m..8m (kinds 1..=7), keeping 1m, 9m, 1p..9p, 1s..9s, 1z..7z (27 kinds = 108 tiles)
+            PracticeMode::Normal => kind == 0 || (kind >= 8 && kind < 34),
+            // In 3P, Chinitsu / Honitsu use Pinzu (1p..9p) since Manzu only has 1m and 9m
+            PracticeMode::Chinitsu => kind >= 9 && kind < 18,
+            PracticeMode::Honitsu => (kind >= 9 && kind < 18) || (kind >= 27 && kind < 34),
+            PracticeMode::Kokushi => is_terminal_or_honor(kind),
+        }
+    }
+
+    /// Total tiles in the active wall pool.
+    #[inline]
+    pub const fn wall_tile_count(&self) -> usize {
+        if !self.sanma {
+            return self.mode.wall_tile_count();
+        }
+        match self.mode {
+            PracticeMode::Normal => 108,
+            PracticeMode::Chinitsu => 36,
+            PracticeMode::Honitsu => 64,
+            PracticeMode::Kokushi => 52,
+        }
+    }
+
+    /// Returns whether a red-five akadora tile exists for `kind` in the active wall.
+    #[inline]
+    pub const fn allows_akadora(&self, kind: usize) -> bool {
+        if !self.sanma {
+            return self.mode.allows_akadora(kind);
+        }
+        match self.mode {
+            // 3P has 0p (13) and 0s (22) only (5m does not exist)
+            PracticeMode::Normal => kind == 13 || kind == 22,
+            PracticeMode::Chinitsu | PracticeMode::Honitsu => kind == 13,
+            PracticeMode::Kokushi => false,
+        }
+    }
+
+    #[inline]
     pub const fn effective_max_turns(&self) -> u8 {
-        self.mode.max_draws(self.max_turns)
+        // Reserve 13 dealt tiles + 2 dora/uradora indicators (+ 4 rinshan draws when Kita is enabled)
+        let reserved = if self.kita_enabled() && self.allows_kind(TILE_NORTH) {
+            19
+        } else {
+            15
+        };
+        let max_possible = (self.wall_tile_count().saturating_sub(reserved)) as u8;
+        if self.max_turns < max_possible {
+            self.max_turns
+        } else {
+            max_possible
+        }
     }
 
     /// Returns whether a tile kind is considered an isolated honor for the classic `Z` auto-discard key.

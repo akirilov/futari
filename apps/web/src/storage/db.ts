@@ -72,6 +72,7 @@ export interface AppSettings {
   realisticKRiichi: number;
   realisticKDama: number;
   realisticIppatsuKeep: number;
+  realisticWaitWeights: boolean;
   realisticBannerDismissed: boolean;
   windMode: WindProgressionMode;
   windKyokuIndex: number;
@@ -106,6 +107,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   realisticKRiichi: 2.2,
   realisticKDama: 3.0,
   realisticIppatsuKeep: 0.85,
+  realisticWaitWeights: true,
   realisticBannerDismissed: false,
   windMode: 'random',
   windKyokuIndex: 0,
@@ -134,6 +136,7 @@ export function buildEvOptions(
     realistic_k_riichi: settings.realisticKRiichi,
     realistic_k_dama: settings.realisticKDama,
     realistic_ippatsu_keep: settings.realisticIppatsuKeep,
+    realistic_wait_weights: settings.realisticWaitWeights,
   };
 }
 
@@ -248,8 +251,9 @@ export async function saveComBenchmark(
   preset: string,
   mode: string,
   records: HandRecord[],
+  sanma = false,
 ): Promise<void> {
-  const key = `${preset}:${mode}`;
+  const key = `${preset}:${mode}:${sanma ? '3p' : '4p'}`;
   await db.comBenchmarks.put({
     key,
     preset,
@@ -262,7 +266,11 @@ export async function saveComBenchmark(
 export async function loadComBenchmark(
   preset: string,
   mode: string,
+  sanma = false,
 ): Promise<StoredComBenchmark | undefined> {
+  const typed = await db.comBenchmarks.get(`${preset}:${mode}:${sanma ? '3p' : '4p'}`);
+  if (typed || sanma) return typed;
+  // Backwards-compatible fallback for 4P benchmarks saved before 3P support existed
   return db.comBenchmarks.get(`${preset}:${mode}`);
 }
 

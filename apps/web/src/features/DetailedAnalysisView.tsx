@@ -37,6 +37,7 @@ type AnalysisTab =
 const DEFAULT_FILTER: AnalysisFilter = {
   recent_n: null,
   mode: null,
+  sanma: null,
   min_start_shanten: null,
   max_start_shanten: null,
   min_end_shanten: null,
@@ -49,6 +50,8 @@ const DEFAULT_FILTER: AnalysisFilter = {
 function matchesAnalysisFilter(records: HandRecord[], filter: AnalysisFilter): HandRecord[] {
   let filtered = records.filter((r) => {
     if (filter.mode !== null && r.mode !== filter.mode) return false;
+    if (filter.sanma !== null && filter.sanma !== undefined && Boolean(r.sanma) !== filter.sanma)
+      return false;
     if (filter.min_start_shanten !== null && r.starting_shanten < filter.min_start_shanten)
       return false;
     if (filter.max_start_shanten !== null && r.starting_shanten > filter.max_start_shanten)
@@ -97,12 +100,17 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
     setSource(initialSource);
   }, [initialSource]);
 
+  const benchmarkSanma =
+    filter.sanma !== null && filter.sanma !== undefined
+      ? filter.sanma
+      : Boolean(settings.rules.sanma);
+
   useEffect(() => {
     let active = true;
     void (async () => {
       const [pHands, bench] = await Promise.all([
         loadProfileHands(settings.activeProfileId),
-        loadComBenchmark(settings.rules.preset, settings.rules.mode),
+        loadComBenchmark(settings.rules.preset, settings.rules.mode, benchmarkSanma),
       ]);
       if (!active) return;
       setPlayerHands(pHands);
@@ -111,7 +119,13 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
     return () => {
       active = false;
     };
-  }, [settings.activeProfileId, settings.rules.preset, settings.rules.mode, refreshToken]);
+  }, [
+    settings.activeProfileId,
+    settings.rules.preset,
+    settings.rules.mode,
+    benchmarkSanma,
+    refreshToken,
+  ]);
 
   const activeRecords = source === 'player' ? playerHands : comHands;
 
@@ -168,14 +182,18 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
   };
 
   const savedRunList = useMemo(() => {
+    const base =
+      filter.sanma !== null && filter.sanma !== undefined
+        ? playerHands.filter((h) => Boolean(h.sanma) === filter.sanma)
+        : playerHands;
     if (historyFilter === 'mistakes') {
-      return [...playerHands]
+      return [...base]
         .filter((h) => h.total_ev_loss >= 15)
         .sort((a, b) => b.total_ev_loss - a.total_ev_loss)
         .slice(0, 60);
     }
-    return [...playerHands].reverse().slice(0, 60);
-  }, [historyFilter, playerHands]);
+    return [...base].reverse().slice(0, 60);
+  }, [filter.sanma, historyFilter, playerHands]);
 
   const playerEvStats = useMemo(() => {
     const filtered = matchesAnalysisFilter(playerHands, filter);
@@ -284,6 +302,34 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               className="futari-input w-full py-1 tabular-nums"
             />
           </label>
+
+          <div>
+            <span className="mb-1 block opacity-75">{t('mahjong:filter_players')}</span>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: 'all', val: null, label: t('mahjong:filter_players_all') },
+                  { id: '4p', val: false, label: '4P' },
+                  { id: '3p', val: true, label: '3P' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFilter((f) => ({ ...f, sanma: opt.val }))}
+                  className={`rounded-lg py-1 text-xs font-semibold transition cursor-pointer ${
+                    (filter.sanma ?? null) === opt.val
+                      ? opt.id === '3p'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-emerald-500 text-slate-950'
+                      : 'bg-white/10 hover:bg-white/20'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <label className="block">
             <span className="mb-1 block opacity-75">{t('mahjong:filter_mode')}</span>
@@ -876,6 +922,11 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                             <span className="font-mono font-bold text-emerald-200">
                               {rec.initial_mpsz}
                             </span>
+                            {rec.sanma && (
+                              <span className="rounded bg-amber-400/20 border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                                3P{(rec.kita_count ?? 0) > 0 ? ` · Kita ×${rec.kita_count}` : ''}
+                              </span>
+                            )}
                             <span className="text-[10px] opacity-55">
                               {new Date(rec.timestamp_ms).toLocaleString()}
                             </span>

@@ -58,12 +58,13 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
       ? 'No ≤3-shanten turns to analyze'
       : 'Not EV-analyzed (above Assist shanten threshold)';
 
-  const activeSeq = getWindSequence(settings.windMode);
+  const isSanma = Boolean(settings.rules.sanma);
+  const activeSeq = getWindSequence(settings.windMode, isSanma);
   const isMatchMode = activeSeq !== null;
   const isFinalKyoku = Boolean(activeSeq && settings.windKyokuIndex >= activeSeq.length - 1);
   const nextKyokuSlot =
     activeSeq && !isFinalKyoku
-      ? getKyokuSlot(settings.windMode, settings.windKyokuIndex + 1)
+      ? getKyokuSlot(settings.windMode, settings.windKyokuIndex + 1, isSanma)
       : null;
 
   const matchSummaryEntries = Object.values(matchResults);
@@ -85,7 +86,15 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
               {settings.windMode === 'tonpuu'
                 ? t('mahjong:wind_tonpuu_complete')
                 : t('mahjong:wind_hanchan_complete')}{' '}
-              ({settings.windMode === 'tonpuu' ? 'E1–E4' : 'E1–S4'})
+              (
+              {settings.windMode === 'tonpuu'
+                ? isSanma
+                  ? 'E1–E3'
+                  : 'E1–E4'
+                : isSanma
+                  ? 'E1–S3'
+                  : 'E1–S4'}
+              )
             </span>
             <span className="font-semibold text-emerald-100 tabular-nums">
               {matchWins}/{matchSummaryEntries.length || activeSeq.length} wins · {matchTenpai}{' '}
@@ -140,6 +149,11 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
             {scoreResult.uradora > 0 && (
               <span className="rounded-md bg-purple-500/20 border border-purple-400/30 px-2 py-0.5 text-xs font-medium text-purple-200">
                 {t('yaku:uradora')} ({scoreResult.uradora})
+              </span>
+            )}
+            {(scoreResult.kita_dora ?? 0) > 0 && (
+              <span className="rounded-md bg-sky-500/20 border border-sky-400/35 px-2 py-0.5 text-xs font-medium text-sky-200">
+                {t('mahjong:kita_dora_pill', { count: scoreResult.kita_dora })}
               </span>
             )}
           </div>

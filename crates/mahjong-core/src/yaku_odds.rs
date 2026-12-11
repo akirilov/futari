@@ -1,11 +1,14 @@
-use crate::ev::{houou_opponent_cutoff_hazard, is_tenpai_furiten, EvModel, EvOptions};
+use crate::ev::{
+    houou_opponent_cutoff_hazard, houou_sanma_opponent_cutoff_hazard, is_tenpai_furiten, EvModel,
+    EvOptions,
+};
 use crate::rules::{PracticeMode, Rules};
-use crate::scoring::{count_dora, score_hand, ScoreResult, WinContext, Yaku};
+use crate::scoring::{count_dora_for, score_hand, ScoreResult, WinContext, Yaku};
 use crate::shanten::{chiitoitsu_shanten, kokushi_shanten, shanten};
 use crate::tile::{
     is_dragon, is_honor, is_simple, is_terminal_or_honor, kind_akadora_bit, HandCounts, Tile,
     NUM_TILES, TIE_BREAK_ORDER, TILE_1M, TILE_1P, TILE_1S, TILE_9M, TILE_9P, TILE_9S, TILE_GREEN,
-    TILE_RED, TILE_WHITE,
+    TILE_NORTH, TILE_RED, TILE_WHITE,
 };
 use rand::rngs::SmallRng;
 use rand::{Rng, SeedableRng};
@@ -29,6 +32,8 @@ pub struct YakuOddsRequest {
     #[serde(default)]
     pub discarded_kinds: Vec<u8>,
     pub turn: u8,
+    #[serde(default)]
+    pub kita_dora: u8,
     pub rules: Rules,
     #[serde(default)]
     pub options: EvOptions,
@@ -443,7 +448,10 @@ pub fn check_yaku_compatibility(
         }
     }
 
-    // 18. Practice mode wall restrictions (impossible to draw missing suits/honors)
+    // 18. 3P Sanma & Practice mode wall restrictions (impossible to draw missing suits/honors)
+    if rules.sanma && has_yaku(&uniq, Yaku::SanshokuDoujun) {
+        return Err("sanma_no_sanshoku_doujun".to_string());
+    }
     match rules.mode {
         PracticeMode::Chinitsu => {
             // Only Manzu (1m-9m) exists in the deck
@@ -594,7 +602,7 @@ fn inspect_tenpai_waits(
         let wins = shanten(&test) == -1;
         if wins {
             let rem = wall_counts[k];
-            let dora = count_dora(&test, dora_indicators);
+            let dora = count_dora_for(&test, dora_indicators, rules.sanma, 0);
             // Check Tsumo first
             let ctx_tsumo = WinContext {
                 win_tile: k as u8,
@@ -603,10 +611,12 @@ fn inspect_tenpai_waits(
                 is_double_riichi: sim_daburi,
                 is_ippatsu: sim_ippatsu,
                 is_haitei: sim_haitei,
+                is_rinshan: false,
                 is_tenhou: false,
                 dora,
                 akadora: hand13.akadora_count(),
                 uradora: 0,
+                kita_dora: 0,
             };
             let mut matches_target = false;
             let mut valid_win = false;
@@ -1195,7 +1205,7 @@ fn chasing_heuristic(
         }
     }
     // Slight preference to keep live pairs/dora when tied
-    let dora_cnt = count_dora(c, dora_indicators) + hand13.akadora_count();
+    let dora_cnt = count_dora_for(c, dora_indicators, rules.sanma, 0) + hand13.akadora_count();
     live_bonus += (dora_cnt as f32) * 0.08;
 
     // Combine: shanten weight + target deficit weight + tenpai bonus
@@ -1248,7 +1258,7 @@ fn build_remaining_wall(
     let aka_used = hand14.akadora | (visible_akadora & 0x07);
 
     for k in 0..NUM_TILES {
-        if !rules.mode.allows_kind(k) {
+        if !rules.allows_kind(k) {
             continue;
         }
         let used = hand14.counts[k].saturating_add(visible_outside[k]);
@@ -1258,10 +1268,8 @@ fn build_remaining_wall(
             continue;
         }
         let aka_bit = kind_akadora_bit(k);
-        let has_red_in_wall = rules.akadora
-            && rules.mode.allows_akadora(k)
-            && aka_bit != 0
-            && (aka_used & aka_bit) == 0;
+        let has_red_in_wall =
+            rules.akadora && rules.allows_akadora(k) && aka_bit != 0 && (aka_used & aka_bit) == 0;
         for idx in 0..rem {
             let is_red = has_red_in_wall && idx == 0;
             tiles.push(Tile::new(k as u8, is_red));
@@ -1365,6 +1373,7 @@ fn run_single_rollout(
     targets: &[Yaku],
     plan: &ChasePlan,
     start_turn: u8,
+    base_kita_dora: u8,
     rules: &Rules,
     options: &EvOptions,
     strict_target_only: bool,
@@ -1376,8 +1385,18 @@ fn run_single_rollout(
     let allow_ron = realistic && options.realistic_ron;
     let check_furiten = realistic && options.realistic_furiten;
     let use_cutoff = realistic && options.realistic_cutoff;
-    let k_riichi = options.realistic_k_riichi.clamp(1.0, 4.0);
-    let k_dama = options.realistic_k_dama.clamp(1.0, 4.0);
+    let raw_kr = options.realistic_k_riichi.clamp(1.0, 4.0);
+    let raw_kd = options.realistic_k_dama.clamp(1.0, 4.0);
+    let k_riichi = if rules.sanma {
+        (1.0 + (raw_kr - 1.0) * (2.0 / 3.0)).clamp(1.0, 3.0)
+    } else {
+        raw_kr
+    };
+    let k_dama = if rules.sanma {
+        (1.0 + (raw_kd - 1.0) * (2.0 / 3.0)).clamp(1.0, 3.0)
+    } else {
+        raw_kd
+    };
     let ippatsu_keep = options.realistic_ippatsu_keep.clamp(0.0, 1.0);
 
     let mut hand13 = *initial_hand13;
@@ -1385,11 +1404,28 @@ fn run_single_rollout(
     let mut wall_counts = *initial_wall_counts;
     let mut wall_pos = 0usize;
     let wall_len = shuffled_wall.len();
+    let mut kita_dora = if rules.kita_enabled() {
+        base_kita_dora.min(4)
+    } else {
+        0
+    };
+    let should_auto_kita = rules.kita_enabled()
+        && !plan.has_kokushi
+        && !has_any(
+            targets,
+            &[
+                Yaku::Tsuuiisou,
+                Yaku::Shousuushii,
+                Yaku::Daisuushii,
+                Yaku::Chiitoitsu,
+            ],
+        );
 
     let mut is_riichi = false;
     let mut is_double_riichi = false;
     let mut riichi_turn: u8 = 0;
     let mut riichi_furiten = false;
+    let mut ippatsu_canceled = false;
     let mut reached_target_tenpai = false;
 
     // Helper: pick uradora indicator from remaining wall if Riichi + rules.uradora
@@ -1397,6 +1433,7 @@ fn run_single_rollout(
                           wall: &[Tile],
                           pos: usize,
                           riichi: bool,
+                          k_dora: u8,
                           rng: &mut SmallRng|
      -> u8 {
         if !riichi || !rules.uradora || pos >= wall.len() {
@@ -1404,7 +1441,7 @@ fn run_single_rollout(
         }
         let idx = pos + rng.gen_range(0..(wall.len() - pos));
         let ura_ind = [wall[idx].kind];
-        count_dora(counts, &ura_ind)
+        count_dora_for(counts, &ura_ind, rules.sanma, k_dora)
     };
 
     let should_declare_riichi = |t_outs: u8, tot_outs: u8, cur_turn: u8| -> bool {
@@ -1453,8 +1490,13 @@ fn run_single_rollout(
 
     let mut turn = start_turn + 1;
     while turn <= max_turns && wall_pos < wall_len {
-        // 1. Realistic 4P opponent cutoff hazard before our turn
-        if use_cutoff && rng.gen::<f64>() < houou_opponent_cutoff_hazard(turn as usize) {
+        // 1. Realistic opponent cutoff hazard before our turn
+        let cutoff_p = if rules.sanma {
+            houou_sanma_opponent_cutoff_hazard(turn as usize)
+        } else {
+            houou_opponent_cutoff_hazard(turn as usize)
+        };
+        if use_cutoff && rng.gen::<f64>() < cutoff_p {
             break;
         }
 
@@ -1482,6 +1524,7 @@ fn run_single_rollout(
                     let h14_ron = apply_draw(&hand13, opp_tile, rules);
                     if shanten(&h14_ron.counts) == -1 {
                         let is_ippatsu = is_riichi
+                            && !ippatsu_canceled
                             && turn == riichi_turn + 1
                             && rules.ippatsu
                             && rng.gen::<f64>() < ippatsu_keep;
@@ -1490,6 +1533,7 @@ fn run_single_rollout(
                             shuffled_wall,
                             wall_pos,
                             is_riichi,
+                            kita_dora,
                             rng,
                         );
                         let is_houtei =
@@ -1501,10 +1545,17 @@ fn run_single_rollout(
                             is_double_riichi,
                             is_ippatsu,
                             is_haitei: is_houtei,
+                            is_rinshan: false,
                             is_tenhou: false,
-                            dora: count_dora(&h14_ron.counts, dora_indicators),
+                            dora: count_dora_for(
+                                &h14_ron.counts,
+                                dora_indicators,
+                                rules.sanma,
+                                kita_dora,
+                            ),
                             akadora: h14_ron.akadora_count(),
                             uradora: ura,
+                            kita_dora,
                         };
                         if let Some(sc) = score_hand(&h14_ron.counts, &ctx, rules) {
                             if score_matches_targets(&sc, targets) {
@@ -1522,32 +1573,60 @@ fn run_single_rollout(
             }
         }
 
-        // 3. Draw our tile from the wall
-        let drawn = shuffled_wall[wall_pos];
+        // 3. Draw our tile from the wall (auto-extracting Kita on North 4z in 3P when helpful)
+        let mut drawn = shuffled_wall[wall_pos];
         wall_pos += 1;
-        let dk = drawn.kind as usize;
+        let mut dk = drawn.kind as usize;
         wall_counts[dk] = wall_counts[dk].saturating_sub(1);
+        let mut is_rinshan_draw = false;
+        while should_auto_kita
+            && dk == TILE_NORTH
+            && kita_dora < 4
+            && wall_pos < wall_len
+            && shanten(&apply_draw(&hand13, drawn, rules).counts) != -1
+        {
+            kita_dora += 1;
+            if is_riichi {
+                ippatsu_canceled = true;
+            }
+            drawn = shuffled_wall[wall_pos];
+            wall_pos += 1;
+            dk = drawn.kind as usize;
+            wall_counts[dk] = wall_counts[dk].saturating_sub(1);
+            is_rinshan_draw = true;
+        }
 
         let h14 = apply_draw(&hand13, drawn, rules);
 
         // 4. Check Tsumo win
         if shanten(&h14.counts) == -1 {
             let is_ippatsu = is_riichi
+                && !ippatsu_canceled
+                && !is_rinshan_draw
                 && turn == riichi_turn + 1
                 && rules.ippatsu
                 && (!realistic || rng.gen::<f64>() < ippatsu_keep);
-            let ura = sample_uradora(&h14.counts, shuffled_wall, wall_pos, is_riichi, rng);
+            let ura = sample_uradora(
+                &h14.counts,
+                shuffled_wall,
+                wall_pos,
+                is_riichi,
+                kita_dora,
+                rng,
+            );
             let ctx = WinContext {
                 win_tile: drawn.kind,
                 is_tsumo: true,
                 is_riichi,
                 is_double_riichi,
                 is_ippatsu,
-                is_haitei: turn == max_turns && rules.haitei,
+                is_haitei: turn == max_turns && rules.haitei && !is_rinshan_draw,
+                is_rinshan: is_rinshan_draw,
                 is_tenhou: false,
-                dora: count_dora(&h14.counts, dora_indicators),
+                dora: count_dora_for(&h14.counts, dora_indicators, rules.sanma, kita_dora),
                 akadora: h14.akadora_count(),
                 uradora: ura,
+                kita_dora,
             };
             if let Some(sc) = score_hand(&h14.counts, &ctx, rules) {
                 if score_matches_targets(&sc, targets) {
@@ -1772,6 +1851,7 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
                 &targets,
                 &plan,
                 turn,
+                req.kita_dora,
                 &rules,
                 &req.options,
                 req.strict_target_only,
@@ -1836,6 +1916,7 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
                 &targets,
                 &plan,
                 turn,
+                req.kita_dora,
                 &rules,
                 &req.options,
                 req.strict_target_only,
@@ -1955,6 +2036,7 @@ mod tests {
             visible_akadora: 0,
             discarded_kinds: vec![],
             turn,
+            kita_dora: 0,
             rules: Rules::default(),
             options: EvOptions::default(),
             simulations: sims,
@@ -2179,6 +2261,33 @@ mod tests {
             res.target_win_prob > 0.05,
             "expected Ron Toitoi wins, got {}",
             res.target_win_prob
+        );
+    }
+
+    #[test]
+    fn test_sanma_yaku_odds_sanshoku_conflict_and_pinzu_chinitsu() {
+        init_tables();
+        // Sanshoku Doujun is impossible in 3-player mahjong (2m-8m removed)
+        let mut req_sanshoku = make_req("111p234p567s899s1z1z", vec![Yaku::SanshokuDoujun], 3, 200);
+        req_sanshoku.rules.sanma = true;
+        let res_s = estimate_yaku_odds(&req_sanshoku).unwrap();
+        assert!(res_s.incompatible);
+        assert_eq!(
+            res_s.incompatible_reason.as_deref(),
+            Some("sanma_no_sanshoku_doujun")
+        );
+
+        // Pinzu Chinitsu near-tenpai works cleanly in 3P
+        let mut req_chin = make_req("1112345678999p1z", vec![Yaku::Chinitsu], 5, 500);
+        req_chin.rules.sanma = true;
+        req_chin.rules.sanma_kita = true;
+        let res_c = estimate_yaku_odds(&req_chin).unwrap();
+        assert!(!res_c.incompatible);
+        assert_eq!(res_c.best_discard.unwrap().kind, 27);
+        assert!(
+            res_c.target_win_prob > 0.75,
+            "expected high 3P Chinitsu win prob, got {}",
+            res_c.target_win_prob
         );
     }
 }

@@ -3,12 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { Flame } from 'lucide-react';
 import {
   classifyFuritenRisk,
+  effectiveRealisticK,
   GRADE_SYMBOLS,
   kindToMpsz,
   tileKey,
+  type KitaAnalysis,
   type Tile,
 } from '../../engine/types';
-import type { EnrichedHandAnalysis } from '../../engine/riichiAnalysis';
+import type { EnrichedDiscardCandidate, EnrichedHandAnalysis } from '../../engine/riichiAnalysis';
 import type { AppSettings } from '../../storage/db';
 import { TileView } from '../../components/TileView';
 import { UkeirePopover } from '../../components/UkeirePopover';
@@ -23,6 +25,7 @@ interface DiscardTablePanelProps {
   currentRemainingByKind?: number[];
   onToggleShowEvPanel: () => void;
   onSelectDiscard: (tile: Tile) => void;
+  onCallKita?: () => void;
 }
 
 export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
@@ -34,10 +37,39 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   currentRemainingByKind,
   onToggleShowEvPanel,
   onSelectDiscard,
+  onCallKita,
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
   const currentAnalysis = currentEnriched?.analysis ?? null;
   const isLight = settings.theme === 'light';
+  const isSanma = Boolean(settings.rules.sanma);
+  const effKRiichi = effectiveRealisticK(settings.realisticKRiichi, isSanma);
+
+  type TableRow =
+    | { kind: 'discard'; item: EnrichedDiscardCandidate; key: string }
+    | { kind: 'kita'; kita: KitaAnalysis; key: string };
+
+  const tableRows: TableRow[] = [];
+  if (currentEnriched) {
+    const kita = currentEnriched.kitaCandidate;
+    let kitaInserted = !kita;
+    currentEnriched.candidates.forEach((item, idx) => {
+      if (
+        !kitaInserted &&
+        kita &&
+        ((kita.ev_computed &&
+          (!item.cand.ev_computed || kita.expected_score >= item.effectiveEv - 1e-4)) ||
+          (!kita.ev_computed && idx === 0 && !item.cand.ev_computed))
+      ) {
+        tableRows.push({ kind: 'kita', kita, key: 'kita-north' });
+        kitaInserted = true;
+      }
+      tableRows.push({ kind: 'discard', item, key: `${tileKey(item.cand.discard)}-${idx}` });
+    });
+    if (!kitaInserted && kita) {
+      tableRows.push({ kind: 'kita', kita, key: 'kita-north' });
+    }
+  }
 
   return (
     <div className="futari-panel flex flex-col p-4 xl:col-span-5">
@@ -52,13 +84,16 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
               ? t('mahjong:engine_computing')
               : currentEnriched && currentAnalysis
                 ? `${currentAnalysis.states_visited.toLocaleString()} DP states · ${
-                    currentEnriched.candidates.some((c) => c.cand.ev_computed)
+                    currentEnriched.candidates.some((c) => c.cand.ev_computed) ||
+                    currentEnriched.kitaCandidate?.ev_computed
                       ? `Best EV: ${Math.round(currentEnriched.bestEv).toLocaleString()} pts${
-                          currentEnriched.bestCandidate?.recommendedAction === 'riichi'
-                            ? ` (${t('mahjong:ev_riichi_badge')})`
-                            : currentEnriched.bestCandidate?.recommendedAction === 'dama'
-                              ? ` (${t('mahjong:ev_dama_badge')})`
-                              : ''
+                          currentEnriched.bestIsKita
+                            ? ` (${t('mahjong:kita_short')})`
+                            : currentEnriched.bestCandidate?.recommendedAction === 'riichi'
+                              ? ` (${t('mahjong:ev_riichi_badge')})`
+                              : currentEnriched.bestCandidate?.recommendedAction === 'dama'
+                                ? ` (${t('mahjong:ev_dama_badge')})`
+                                : ''
                         }`
                       : !settings.assistEnabled
                         ? t('mahjong:ev_panel_assist_off')
@@ -67,10 +102,10 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           })
                   }${
                     settings.evModel === 'realistic_4p'
-                      ? ` · ${t('mahjong:mode_realistic_4p')} (${[
-                          settings.realisticRon
-                            ? `Ron k=${settings.realisticKRiichi.toFixed(1)}`
-                            : 'Tsumo-only',
+                      ? ` · ${
+                          isSanma ? t('mahjong:mode_realistic_3p') : t('mahjong:mode_realistic_4p')
+                        } (${[
+                          settings.realisticRon ? `Ron k=${effKRiichi.toFixed(1)}` : 'Tsumo-only',
                           settings.realisticFuriten ? t('mahjong:realistic_opt_furiten') : null,
                           settings.realisticCutoff ? t('mahjong:realistic_opt_cutoff') : null,
                         ]
@@ -177,11 +212,85 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                   analyzing ? 'opacity-60' : 'opacity-100'
                 }`}
               >
-                {currentEnriched?.candidates.map((item, idx) => {
-                  const { cand, riichiDecision: rd, recommendedAction } = item;
+                {tableRows.map((row, idx) => {
+                  if (row.kind === 'kita') {
+                    const { kita } = row;
+                    return (
+                      <tr
+                        key={row.key}
+                        onClick={() => onCallKita?.()}
+                        className={`cursor-pointer transition ${
+                          isLight
+                            ? 'bg-amber-500/12 hover:bg-amber-500/20'
+                            : 'bg-amber-400/12 hover:bg-amber-400/20'
+                        }`}
+                        title={t('mahjong:kita_row_tooltip')}
+                      >
+                        <td className="py-1.5 pe-2">
+                          <div className="flex items-center gap-1">
+                            <TileView
+                              tile={{ kind: 30, is_red: false }}
+                              size="xs"
+                              theme={settings.theme}
+                              tileSet={settings.tileSet}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                            />
+                            <span
+                              className={`rounded border px-1 py-0.5 text-[9px] font-extrabold leading-none ${
+                                isLight
+                                  ? 'border-amber-600/40 bg-amber-100 text-amber-900'
+                                  : 'border-amber-400/50 bg-amber-400/20 text-amber-200'
+                              }`}
+                            >
+                              {t('mahjong:kita_short')}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-1.5 pe-2 font-bold">
+                          {kita.ev_computed ? GRADE_SYMBOLS[kita.grade] : '—'}
+                        </td>
+                        <td className="py-1.5 pe-2 text-right font-semibold">
+                          {kita.ev_computed ? (
+                            <div>
+                              <div>{Math.round(kita.expected_score).toLocaleString()}</div>
+                              {kita.ev_loss >= 1 && (
+                                <div
+                                  className={`text-[10px] ${
+                                    isLight ? 'text-rose-600' : 'text-rose-300'
+                                  }`}
+                                >
+                                  -{Math.round(kita.ev_loss)}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="opacity-45">—</span>
+                          )}
+                        </td>
+                        <td className="py-1.5 pe-2 text-right">
+                          {kita.ev_computed ? `${(kita.win_prob * 100).toFixed(1)}%` : '—'}
+                        </td>
+                        <td className="py-1.5 pe-2 text-right">
+                          {kita.ev_computed ? `${(kita.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                        </td>
+                        <td className="py-1.5 pe-2 text-right">
+                          {kita.ev_computed && kita.avg_win_score > 0
+                            ? Math.round(kita.avg_win_score).toLocaleString()
+                            : '—'}
+                        </td>
+                        <td className="py-1.5 text-[11px] opacity-80">
+                          {t('mahjong:kita_ukeire_note')}
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  const { cand, riichiDecision: rd, recommendedAction } = row.item;
+                  const item = row.item;
                   return (
                     <tr
-                      key={`${tileKey(cand.discard)}-${idx}`}
+                      key={row.key}
                       onClick={() => onSelectDiscard(cand.discard)}
                       className={`cursor-pointer transition ${
                         isLight ? 'hover:bg-slate-200/60' : 'hover:bg-white/10'

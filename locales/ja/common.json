@@ -142,6 +142,7 @@
   "shortcut_arrows": "カーソル移動",
   "shortcut_discard": "選択中の牌を切る",
   "shortcut_riichi": "選択中の牌で立直宣言",
+  "shortcut_kita": "北抜き（三麻・ドラ追加＋嶺上ツモ）",
   "shortcut_tsumogiri": "ツモ切り",
   "shortcut_honor": "孤立した非ドラ字牌を自動切り",
   "shortcut_next": "次の局を開始",

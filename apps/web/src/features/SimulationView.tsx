@@ -92,10 +92,11 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
 
   const handleSaveBenchmark = async () => {
     if (records.length === 0) return;
-    await saveComBenchmark(settings.rules.preset, settings.rules.mode, records);
+    const isSanma = Boolean(settings.rules.sanma);
+    await saveComBenchmark(settings.rules.preset, settings.rules.mode, records, isSanma);
     onBenchmarkSaved();
     onNotify(
-      `Saved ${records.length.toLocaleString()} COM hands as benchmark for ${settings.rules.preset} (${settings.rules.mode})!`,
+      `Saved ${records.length.toLocaleString()} COM hands as benchmark for ${settings.rules.preset} (${settings.rules.mode}, ${isSanma ? '3P' : '4P'})!`,
     );
   };
 
@@ -105,7 +106,18 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
         <div className="flex items-center gap-2.5">
           <Cpu className="h-5 w-5 text-emerald-400" />
           <div>
-            <h2 className="text-lg font-bold">{t('mahjong:sim_title')}</h2>
+            <h2 className="flex items-center gap-2 text-lg font-bold">
+              <span>{t('mahjong:sim_title')}</span>
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
+                  settings.rules.sanma
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-emerald-500/25 text-emerald-200'
+                }`}
+              >
+                {settings.rules.sanma ? '3P SANMA' : '4P'}
+              </span>
+            </h2>
             <p className="text-xs opacity-75">{t('mahjong:sim_description')}</p>
           </div>
         </div>

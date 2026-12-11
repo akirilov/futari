@@ -1,8 +1,9 @@
 use crate::rules::Rules;
 use crate::tile::{
-    indicator_to_dora, is_dragon, is_honor, is_simple, is_terminal, is_terminal_or_honor, is_wind,
-    tile_rank, tile_suit, HandCounts, NUM_TILES, TILE_1M, TILE_1P, TILE_1S, TILE_9M, TILE_9P,
-    TILE_9S, TILE_EAST, TILE_GREEN, TILE_NORTH, TILE_RED, TILE_SOUTH, TILE_WEST, TILE_WHITE,
+    indicator_to_dora_for, is_dragon, is_honor, is_simple, is_terminal, is_terminal_or_honor,
+    is_wind, tile_rank, tile_suit, HandCounts, NUM_TILES, TILE_1M, TILE_1P, TILE_1S, TILE_9M,
+    TILE_9P, TILE_9S, TILE_EAST, TILE_GREEN, TILE_NORTH, TILE_RED, TILE_SOUTH, TILE_WEST,
+    TILE_WHITE,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,7 @@ pub enum Yaku {
     Ippatsu,
     Haitei,
     Houtei,
+    RinshanKaihou,
     Pinfu,
     Tanyao,
     Iipeikou,
@@ -82,18 +84,21 @@ pub struct WinContext {
     pub is_double_riichi: bool,
     pub is_ippatsu: bool,
     pub is_haitei: bool,
+    pub is_rinshan: bool,
     pub is_tenhou: bool,
-    /// Number of visible dora hits in hand (excluding akadora and uradora)
+    /// Number of visible dora hits in hand (excluding akadora, uradora, and kita_dora)
     pub dora: u8,
-    /// Number of red fives in hand (0..=3)
+    /// Number of red fives in hand (0..=3 in 4P, 0..=2 in 3P)
     pub akadora: u8,
     /// Number of uradora hits (0 if non-riichi or when computing pre-uradora base score)
     pub uradora: u8,
+    /// Number of extracted North (Kita / 北抜き) dora tiles in 3P (0..=4; counts as dora only, not a yaku)
+    pub kita_dora: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScoreResult {
-    /// Total points received by winner on Tsumo (dealer = 3 * child_pay; non-dealer = dealer_pay + 2 * child_pay)
+    /// Total points received by winner (Tsumo or Ron)
     pub points: u32,
     pub han: u8,
     pub fu: u8,
@@ -104,6 +109,8 @@ pub struct ScoreResult {
     pub dora: u8,
     pub akadora: u8,
     pub uradora: u8,
+    #[serde(default)]
+    pub kita_dora: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,13 +141,27 @@ const fn ceil_10(fu: u8) -> u8 {
 }
 
 /// Computes total Tsumo payout from base points `a` (before dealer/child split).
+/// In 3-player Mahjong (Sanma) with standard Tsumo-loss (ツモ損, Mahjong Soul & Tenhou),
+/// only 2 opponents pay: dealer receives `2 * ceil100(2a)`, non-dealer receives `ceil100(2a) + ceil100(a)`.
 #[inline]
-pub const fn tsumo_total_from_base(base: u32, is_dealer: bool) -> u32 {
-    if is_dealer {
+pub const fn tsumo_total_from_base_for(base: u32, is_dealer: bool, sanma: bool) -> u32 {
+    if sanma {
+        if is_dealer {
+            2 * ceil_100(base * 2)
+        } else {
+            ceil_100(base * 2) + ceil_100(base)
+        }
+    } else if is_dealer {
         3 * ceil_100(base * 2)
     } else {
         ceil_100(base * 2) + 2 * ceil_100(base)
     }
+}
+
+/// Computes total 4-player Tsumo payout from base points `a`.
+#[inline]
+pub const fn tsumo_total_from_base(base: u32, is_dealer: bool) -> u32 {
+    tsumo_total_from_base_for(base, is_dealer, false)
 }
 
 /// Computes total Ron payout from base points `a`.
@@ -154,9 +175,9 @@ pub const fn ron_total_from_base(base: u32, is_dealer: bool) -> u32 {
 }
 
 #[inline]
-const fn payout_from_base(base: u32, is_dealer: bool, is_tsumo: bool) -> u32 {
+const fn payout_from_base(base: u32, is_dealer: bool, is_tsumo: bool, sanma: bool) -> u32 {
     if is_tsumo {
-        tsumo_total_from_base(base, is_dealer)
+        tsumo_total_from_base_for(base, is_dealer, sanma)
     } else {
         ron_total_from_base(base, is_dealer)
     }
@@ -172,6 +193,7 @@ pub const fn points_from_han_fu_with_win_type(
     is_tsumo: bool,
 ) -> (u32, LimitTier) {
     let is_dealer = rules.is_dealer();
+    let sanma = rules.sanma;
     if yakuman_mult > 0 {
         let base = 8000u32 * (yakuman_mult as u32);
         let tier = match yakuman_mult {
@@ -179,7 +201,7 @@ pub const fn points_from_han_fu_with_win_type(
             2 => LimitTier::DoubleYakuman,
             _ => LimitTier::MultiYakuman,
         };
-        return (payout_from_base(base, is_dealer, is_tsumo), tier);
+        return (payout_from_base(base, is_dealer, is_tsumo, sanma), tier);
     }
 
     if han == 0 {
@@ -189,37 +211,37 @@ pub const fn points_from_han_fu_with_win_type(
     if han >= 13 {
         if rules.kazoe_yakuman {
             return (
-                payout_from_base(8000, is_dealer, is_tsumo),
+                payout_from_base(8000, is_dealer, is_tsumo, sanma),
                 LimitTier::KazoeYakuman,
             );
         } else {
             return (
-                payout_from_base(6000, is_dealer, is_tsumo),
+                payout_from_base(6000, is_dealer, is_tsumo, sanma),
                 LimitTier::Sanbaiman,
             );
         }
     }
     if han >= 11 {
         return (
-            payout_from_base(6000, is_dealer, is_tsumo),
+            payout_from_base(6000, is_dealer, is_tsumo, sanma),
             LimitTier::Sanbaiman,
         );
     }
     if han >= 8 {
         return (
-            payout_from_base(4000, is_dealer, is_tsumo),
+            payout_from_base(4000, is_dealer, is_tsumo, sanma),
             LimitTier::Baiman,
         );
     }
     if han >= 6 {
         return (
-            payout_from_base(3000, is_dealer, is_tsumo),
+            payout_from_base(3000, is_dealer, is_tsumo, sanma),
             LimitTier::Haneman,
         );
     }
     if han == 5 {
         return (
-            payout_from_base(2000, is_dealer, is_tsumo),
+            payout_from_base(2000, is_dealer, is_tsumo, sanma),
             LimitTier::Mangan,
         );
     }
@@ -227,7 +249,7 @@ pub const fn points_from_han_fu_with_win_type(
     // Kiriage mangan: 4 han 30 fu or 3 han 60 fu
     if rules.kiriage_mangan && ((han == 4 && fu == 30) || (han == 3 && fu == 60)) {
         return (
-            payout_from_base(2000, is_dealer, is_tsumo),
+            payout_from_base(2000, is_dealer, is_tsumo, sanma),
             LimitTier::Mangan,
         );
     }
@@ -235,12 +257,12 @@ pub const fn points_from_han_fu_with_win_type(
     let base = (fu as u32) << (han as u32 + 2);
     if base >= 2000 {
         (
-            payout_from_base(2000, is_dealer, is_tsumo),
+            payout_from_base(2000, is_dealer, is_tsumo, sanma),
             LimitTier::Mangan,
         )
     } else {
         (
-            payout_from_base(base, is_dealer, is_tsumo),
+            payout_from_base(base, is_dealer, is_tsumo, sanma),
             LimitTier::Normal,
         )
     }
@@ -257,18 +279,33 @@ pub const fn points_from_han_fu(
     points_from_han_fu_with_win_type(han, fu, yakuman_mult, rules, true)
 }
 
-/// Counts visible dora hits in a hand given indicator tile kinds (0..33).
+/// Counts visible dora hits in a hand given indicator tile kinds (0..33), honoring 3P `1m -> 9m`
+/// wrapping and extracted Kita (North) tiles when `3z` (West) is an indicator.
 #[inline]
-pub fn count_dora(counts: &[u8; NUM_TILES], dora_indicators: &[u8]) -> u8 {
+pub fn count_dora_for(
+    counts: &[u8; NUM_TILES],
+    dora_indicators: &[u8],
+    sanma: bool,
+    kita_dora: u8,
+) -> u8 {
     let mut total = 0u8;
     for &ind in dora_indicators {
         if (ind as usize) >= NUM_TILES {
             continue;
         }
-        let dora_kind = indicator_to_dora(ind as usize);
+        let dora_kind = indicator_to_dora_for(ind as usize, sanma);
         total = total.saturating_add(counts[dora_kind]);
+        if sanma && dora_kind == TILE_NORTH {
+            total = total.saturating_add(kita_dora);
+        }
     }
     total
+}
+
+/// Counts visible dora hits in a 4-player hand given indicator tile kinds (0..33).
+#[inline]
+pub fn count_dora(counts: &[u8; NUM_TILES], dora_indicators: &[u8]) -> u8 {
+    count_dora_for(counts, dora_indicators, false, 0)
 }
 
 /// Checks if a 14-tile hand is a valid Kokushi Musou win; returns `Some(is_13_wait)`.
@@ -443,6 +480,7 @@ fn score_chiitoitsu(
             dora: 0,
             akadora: 0,
             uradora: 0,
+            kita_dora: 0,
         });
     }
 
@@ -487,6 +525,13 @@ fn score_chiitoitsu(
             } else {
                 Yaku::Houtei
             },
+            han: 1,
+        });
+        han += 1;
+    }
+    if ctx.is_rinshan && ctx.is_tsumo {
+        yaku.push(YakuEntry {
+            yaku: Yaku::RinshanKaihou,
             han: 1,
         });
         han += 1;
@@ -543,10 +588,16 @@ fn score_chiitoitsu(
     } else {
         0
     };
+    let kita = if rules.kita_enabled() {
+        ctx.kita_dora
+    } else {
+        0
+    };
     let total_han = han
         .saturating_add(ctx.dora)
         .saturating_add(aka)
-        .saturating_add(ura);
+        .saturating_add(ura)
+        .saturating_add(kita);
     let (points, tier) = points_from_han_fu_with_win_type(total_han, 25, 0, rules, ctx.is_tsumo);
 
     Some(ScoreResult {
@@ -559,6 +610,7 @@ fn score_chiitoitsu(
         dora: ctx.dora,
         akadora: aka,
         uradora: ura,
+        kita_dora: kita,
     })
 }
 
@@ -697,6 +749,7 @@ fn score_standard_decomp(
             dora: 0,
             akadora: 0,
             uradora: 0,
+            kita_dora: 0,
         });
     }
 
@@ -747,6 +800,14 @@ fn score_standard_decomp(
             } else {
                 Yaku::Houtei
             },
+            han: 1,
+        });
+        han += 1;
+    }
+
+    if ctx.is_rinshan && ctx.is_tsumo {
+        yaku.push(YakuEntry {
+            yaku: Yaku::RinshanKaihou,
             han: 1,
         });
         han += 1;
@@ -1026,10 +1087,16 @@ fn score_standard_decomp(
     } else {
         0
     };
+    let kita = if rules.kita_enabled() {
+        ctx.kita_dora
+    } else {
+        0
+    };
     let total_han = han
         .saturating_add(ctx.dora)
         .saturating_add(aka)
-        .saturating_add(ura);
+        .saturating_add(ura)
+        .saturating_add(kita);
     let (points, tier) = points_from_han_fu_with_win_type(total_han, fu, 0, rules, ctx.is_tsumo);
 
     Some(ScoreResult {
@@ -1042,6 +1109,7 @@ fn score_standard_decomp(
         dora: ctx.dora,
         akadora: aka,
         uradora: ura,
+        kita_dora: kita,
     })
 }
 
@@ -1090,6 +1158,7 @@ pub fn score_hand(
             dora: 0,
             akadora: 0,
             uradora: 0,
+            kita_dora: 0,
         });
     }
 
@@ -1186,8 +1255,13 @@ pub fn expected_score_with_uradora(
         if w == 0 {
             continue;
         }
-        let dora_kind = indicator_to_dora(ind);
-        let mult = winning_counts[dora_kind].min(4) as usize;
+        let dora_kind = indicator_to_dora_for(ind, rules.sanma);
+        let extra_kita = if rules.kita_enabled() && dora_kind == TILE_NORTH {
+            ctx.kita_dora
+        } else {
+            0
+        };
+        let mult = winning_counts[dora_kind].saturating_add(extra_kita).min(4) as usize;
         buckets[mult] += w;
         total_unseen += w;
     }
@@ -1281,10 +1355,12 @@ mod tests {
             is_double_riichi: false,
             is_ippatsu: false,
             is_haitei: false,
+            is_rinshan: false,
             is_tenhou: false,
             dora: 0,
             akadora: 0,
             uradora: 0,
+            kita_dora: 0,
         }
     }
 
@@ -1423,7 +1499,7 @@ mod tests {
             if count == 0 {
                 continue;
             }
-            let dora_kind = indicator_to_dora(ind);
+            let dora_kind = indicator_to_dora_for(ind, rules.sanma);
             let mut c2 = ctx;
             c2.uradora = h.counts[dora_kind];
             let s = score_hand(&h.counts, &c2, &rules).unwrap();
@@ -1435,5 +1511,51 @@ mod tests {
             (fast_ev - brute_ev).abs() < 1e-12,
             "fast={fast_ev}, brute={brute_ev}"
         );
+    }
+
+    #[test]
+    fn test_sanma_tsumo_loss_dora_wrap_kita_and_rinshan() {
+        let mut rules = Rules::mahjong_soul();
+        rules.sanma = true;
+        rules.sanma_kita = true;
+
+        // 1m (0) indicator wraps to 9m (8) in 3P; 3z (29) wraps to 4z (30) and stacks with kita_dora
+        assert_eq!(indicator_to_dora_for(TILE_1M, true), TILE_9M);
+        assert_eq!(indicator_to_dora_for(TILE_1M, false), 1);
+
+        let h = HandCounts::from_mpsz("111999m456p234s55p").unwrap();
+        assert_eq!(count_dora_for(&h.counts, &[TILE_1M as u8], true, 2), 3); // 3x 9m
+        assert_eq!(count_dora_for(&h.counts, &[TILE_WEST as u8], true, 2), 2); // 2x extracted Kita
+
+        // Dealer Mangan (5 han): 3P Tsumo-loss = 8,000 (4000x2) vs 3P Ron = 12,000
+        let mut ctx_t = base_ctx(13); // 5p tanki
+        ctx_t.is_tsumo = true;
+        ctx_t.is_rinshan = true; // MenzenTsumo(1) + RinshanKaihou(1) + 3 kita = 5 han Mangan
+        ctx_t.kita_dora = 3;
+        let res_dealer_t = score_hand(&h.counts, &ctx_t, &rules).unwrap();
+        assert_eq!(res_dealer_t.han, 5);
+        assert_eq!(res_dealer_t.points, 8000);
+        assert_eq!(res_dealer_t.kita_dora, 3);
+        assert!(res_dealer_t
+            .yaku
+            .iter()
+            .any(|y| y.yaku == Yaku::RinshanKaihou));
+
+        // Non-dealer Mangan Tsumo-loss = 6,000 (4000+2000) vs Ron = 8,000
+        let mut child_rules = rules;
+        child_rules.seat_wind = Wind::South;
+        let res_child_t = score_hand(&h.counts, &ctx_t, &child_rules).unwrap();
+        assert_eq!(res_child_t.points, 6000);
+
+        // Yakuless closed Ron with Kita dora only -> still None (Kita is dora, not yaku!)
+        let mut ctx_ron_noyaku = base_ctx(13);
+        ctx_ron_noyaku.is_tsumo = false;
+        ctx_ron_noyaku.kita_dora = 4;
+        assert!(score_hand(&h.counts, &ctx_ron_noyaku, &child_rules).is_none());
+
+        // With Riichi (1) + 4 kita = 5 han Mangan Ron -> full 8,000 (no Tsumo-loss on Ron)
+        ctx_ron_noyaku.is_riichi = true;
+        let res_child_r = score_hand(&h.counts, &ctx_ron_noyaku, &child_rules).unwrap();
+        assert_eq!(res_child_r.points, 8000);
     }
 }

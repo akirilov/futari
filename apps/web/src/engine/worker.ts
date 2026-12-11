@@ -83,6 +83,7 @@ const workerApi = {
     visible_akadora: number;
     discarded_kinds?: number[];
     turn: number;
+    kita_dora?: number;
     rules: Rules;
     options: EvOptions;
   }): Promise<HandAnalysisResult> {
@@ -97,6 +98,7 @@ const workerApi = {
     visible_akadora: number;
     discarded_kinds?: number[];
     turn: number;
+    kita_dora?: number;
     rules: Rules;
     options?: EvOptions;
   }): Promise<RiichiDecisionResult> {
@@ -113,7 +115,9 @@ const workerApi = {
     is_double_riichi: boolean;
     is_ippatsu: boolean;
     is_haitei: boolean;
+    is_rinshan?: boolean;
     is_tenhou: boolean;
+    kita_dora?: number;
     rules: Rules;
   }): Promise<ScoreResult | null> {
     await ensureReady();
@@ -121,9 +125,14 @@ const workerApi = {
     return (res ?? null) as ScoreResult | null;
   },
 
-  async findIsolatedHonor(hand14: Tile[], doraIndicators: number[]): Promise<Tile | null> {
+  async findIsolatedHonor(
+    hand14: Tile[],
+    doraIndicators: number[],
+    sanma = false,
+    kitaEnabled = false,
+  ): Promise<Tile | null> {
     await ensureReady();
-    const res = find_isolated_honor_js(hand14, doraIndicators);
+    const res = find_isolated_honor_js(hand14, doraIndicators, sanma, kitaEnabled);
     return (res ?? null) as Tile | null;
   },
 
@@ -175,6 +184,7 @@ const workerApi = {
     visible_akadora: number;
     discarded_kinds?: number[];
     turn: number;
+    kita_dora?: number;
     rules: Rules;
     options?: EvOptions;
     simulations?: number;

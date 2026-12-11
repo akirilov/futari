@@ -1,7 +1,10 @@
 use crate::rules::Rules;
-use crate::scoring::{count_dora, expected_score_with_uradora, score_hand, WinContext};
+use crate::scoring::{count_dora_for, expected_score_with_uradora, score_hand, WinContext};
 use crate::shanten::{kokushi_shanten, shanten, ukeire};
-use crate::tile::{kind_akadora_bit, HandCounts, Tile, NUM_TILES, TIE_BREAK_ORDER};
+use crate::tile::{
+    is_dragon, is_honor, kind_akadora_bit, tile_rank, HandCounts, Tile, NUM_TILES, TIE_BREAK_ORDER,
+    TILE_NORTH,
+};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,13 +95,43 @@ pub enum FuritenMode {
     Penalize,
 }
 
-/// Default effective draw multiplier `k` for Solo saturation-aware furiten penalty.
-/// `4.0` = naive 4-player (no folding), `3.0` = typical defense, `2.0` = heavy Riichi folding.
+/// Official Riichi declaration deposit stick cost (1,000 pts).
+///
+/// Methodology: In Realistic mode, declaring Riichi forfeits 1,000 pts whenever the hand fails
+/// to win (`-1000 * (1 - P(win))`); winning recovers your own stick (net 0 stick change).
+pub const RIICHI_STICK_COST: f64 = 1000.0;
+
+/// Default effective draw multiplier `k` for Classic Solo saturation-aware furiten penalty.
+///
+/// Methodology: Heuristic parameter approximating opponent discard defense when only solo Tsumo
+/// probabilities are computed (`4.0` = 3 opponents with zero folding, `3.0` = typical defense,
+/// `2.0` = heavy Riichi folding). User-tunable in Settings.
 pub const DEFAULT_FURITEN_K: f64 = 3.0;
 
-/// Tenhou Houou (7-dan+) defaults for Realistic 4P mode.
+/// Default Realistic 4P effective draw factor `k` under Riichi (`2.2`).
+///
+/// Source & Methodology: Calibrated to published Tenhou Houou (鳳凰卓, 7-dan+) 4-player Riichi
+/// win splits (~45% Tsumo / ~55% Ron). Under our competing-risks hazard split `Tsumo = 1/k`,
+/// `Ron = (k - 1)/k`, `k = 2.2` yields `45.5%` Tsumo / `54.5%` Ron (vs. `k = 4.0` with zero
+/// opponent folding). In 3P (Sanma, 2 opponents), the opponent-draw portion `(k - 1)` is scaled
+/// by `2/3` (`1 + 1.2 * 2/3 = 1.8`, yielding `55.6%` Tsumo / `44.4%` Ron), aligning with
+/// published Tenhou Houou Sanma (~50–55% Tsumo-leaning Riichi split).
 pub const DEFAULT_REALISTIC_K_RIICHI: f64 = 2.2;
+
+/// Default Realistic 4P effective draw factor `k` under Dama (`3.0`).
+///
+/// Source & Methodology: Calibrated to published Tenhou Houou 4-player Dama win splits
+/// (~33% Tsumo / ~67% Ron, since opponents do not fold against an undeclared tenpai as heavily
+/// as against Riichi). With `k = 3.0`, `1/k = 33.3%` Tsumo / `66.7%` Ron. In 3P (Sanma, 2
+/// opponents), scaling `(k - 1)` by `2/3` yields `k = 2.33` (`42.9%` Tsumo / `57.1%` Ron).
 pub const DEFAULT_REALISTIC_K_DAMA: f64 = 3.0;
+
+/// Default fraction of turn-1 Riichi wins that retain Ippatsu unbroken by opponent calls (`0.85`).
+///
+/// Source & Methodology: Calibrated to published Tenhou Houou 4P statistics (~15–20% Ippatsu
+/// occurrence on Riichi wins, corresponding to ~15% single-orbit call disruption probability).
+/// Shared as the default in 3P (Sanma) because Houou Sanma-specific Ippatsu-break survival data
+/// is scarce; self-Kita canceling Ippatsu is modeled explicitly by exact rules. User-tunable.
 pub const DEFAULT_REALISTIC_IPPATSU_KEEP: f64 = 0.85;
 
 const ALL_TILES_MASK: u64 = (1u64 << NUM_TILES) - 1;
@@ -123,8 +156,14 @@ const fn default_realistic_ippatsu_keep() -> f64 {
     DEFAULT_REALISTIC_IPPATSU_KEEP
 }
 
-/// Tenhou Houou (7-dan+) per-turn probability that an opponent wins and ends the round at
-/// `table_turn` (1..=18). Calibrated to Houou's ~16% exhaustive draw rate and ~turn 11-12 avg win turn.
+/// Tenhou Houou (7-dan+) 4-player per-turn probability that an opponent wins and ends the round
+/// at `table_turn` (`1..=18`).
+///
+/// Source & Methodology: Piecewise-constant hazard schedule calibrated to published Tenhou Houou
+/// 4P aggregate metrics (~22% win rate per player => ~66% combined 3-opponent win share, ~16%
+/// exhaustive draw rate, ~turn 11–12 average winning turn). Cumulative 18-turn survival if the
+/// player never wins is `(1-0.01)^4 * (1-0.045)^4 * (1-0.085)^4 * (1-0.105)^6 ≈ 0.288`
+/// (~71.2% cutoff when player doesn't win; ~66% when player wins ~22% of hands).
 #[inline]
 pub fn houou_opponent_cutoff_hazard(table_turn: usize) -> f64 {
     match table_turn {
@@ -132,6 +171,59 @@ pub fn houou_opponent_cutoff_hazard(table_turn: usize) -> f64 {
         5..=8 => 0.045,
         9..=12 => 0.085,
         _ => 0.105,
+    }
+}
+
+/// Tenhou Houou Sanma (3-player, 7-dan+) per-turn probability that one of the 2 opponents wins
+/// and ends the round at `table_turn` (`1..=18`).
+///
+/// Source & Methodology: Piecewise-constant hazard schedule calibrated to published Tenhou Houou
+/// Sanma aggregate metrics (~28–29% win rate per player => ~57% combined 2-opponent win share,
+/// ~10–15% exhaustive draw rate, ~turn 10.5–11.5 average winning turn). Compared to 4P, early
+/// hazard (turns 1–4) is higher due to faster 108-tile tenpai, while late hazard is lower because
+/// only 2 opponents compete. Cumulative 18-turn survival if the player never wins is
+/// `(1-0.015)^4 * (1-0.045)^4 * (1-0.075)^4 * (1-0.085)^6 ≈ 0.336` (~66.4% cutoff when player
+/// doesn't win; ~57% when player wins ~28% of hands).
+#[inline]
+pub fn houou_sanma_opponent_cutoff_hazard(table_turn: usize) -> f64 {
+    match table_turn {
+        0..=4 => 0.015,
+        5..=8 => 0.045,
+        9..=12 => 0.075,
+        _ => 0.085,
+    }
+}
+
+/// Tile-class relative Ron probability multiplier for Realistic mode (`1.0` = average wait tile).
+///
+/// Source & Methodology: Derived from published Tenhou Houou wait-tile analyses across millions
+/// of Riichi hands (e.g., *Modern Mahjong Theory* / Houou wait-tile breakdown):
+/// - Tsumo rate per unseen copy is flat across tile classes (`1.00x`, purely proportional to wall count).
+/// - Ron rate varies sharply by tile utility & opponent folding: middle tiles (`4/5/6`, ~4.6% Ron)
+///   are held longest and folded hardest, terminals (`1/9`, ~9.5% Ron) are discarded ~2x as often,
+///   and honors (`1z–7z`, ~12.5–14.2%+ Ron, highest for guest winds) are discarded ~2.5–3x as often.
+/// - Weights are normalized so a typical Houou wait mix (heavily weighted toward `3–7` ryanmen)
+///   averages `~1.00x`, preserving overall `k_riichi` / `k_dama` calibration while differentiating
+///   wait quality (e.g., `1/9` or honor shanpon vs. `5` kanchan).
+#[inline]
+pub fn wait_ron_weight(kind: usize, rules: &Rules) -> f64 {
+    if is_honor(kind) {
+        let is_value_honor = is_dragon(kind)
+            || kind == rules.round_wind.tile_kind()
+            || kind == rules.seat_wind.tile_kind();
+        if is_value_honor {
+            1.45
+        } else {
+            1.75
+        }
+    } else {
+        match tile_rank(kind) {
+            0 | 8 => 1.35, // Terminals 1, 9
+            1 | 7 => 1.08, // Outer simples 2, 8
+            2 | 6 => 0.95, // 3, 7
+            3..=5 => 0.80, // Inner simples 4, 5, 6
+            _ => 1.0,
+        }
     }
 }
 
@@ -329,9 +421,12 @@ pub struct EvOptions {
     /// Realistic 4P: effective draw factor on Dama (default `3.0` ≈ 33% Tsumo / 67% Ron).
     #[serde(default = "default_realistic_k_dama")]
     pub realistic_k_dama: f64,
-    /// Realistic 4P: fraction of turn-1 Riichi wins that keep Ippatsu unbroken by calls (default `0.85`).
+    /// Realistic mode: fraction of turn-1 Riichi wins that keep Ippatsu unbroken by calls (default `0.85`).
     #[serde(default = "default_realistic_ippatsu_keep")]
     pub realistic_ippatsu_keep: f64,
+    /// Realistic mode: weight per-tile Ron rate by Houou wait-tile class (`4–6` lower, `1/9` & honors higher).
+    #[serde(default = "default_true")]
+    pub realistic_wait_weights: bool,
 }
 
 impl Default for EvOptions {
@@ -351,8 +446,22 @@ impl Default for EvOptions {
             realistic_k_riichi: DEFAULT_REALISTIC_K_RIICHI,
             realistic_k_dama: DEFAULT_REALISTIC_K_DAMA,
             realistic_ippatsu_keep: DEFAULT_REALISTIC_IPPATSU_KEEP,
+            realistic_wait_weights: true,
         }
     }
+}
+
+/// Analysis of calling Kita (北抜き — North wind extraction) from a 14-tile 3P hand.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KitaAnalysis {
+    pub shanten: i8,
+    pub ev_computed: bool,
+    pub expected_score: f64,
+    pub win_prob: f64,
+    pub tenpai_prob: f64,
+    pub avg_win_score: f64,
+    pub ev_loss: f64,
+    pub grade: AssistGrade,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,6 +489,9 @@ pub struct HandAnalysisResult {
     pub max_turns: u8,
     pub best_ev: f64,
     pub candidates: Vec<DiscardAnalysis>,
+    /// Optional 3P Kita (北抜き) action evaluation when holding North (`4z`) with Kita enabled.
+    #[serde(default)]
+    pub kita_candidate: Option<KitaAnalysis>,
     pub states_visited: usize,
     pub truncated: bool,
 }
@@ -406,7 +518,7 @@ pub fn build_wall_remaining(
 ) -> [u8; NUM_TILES] {
     let mut wall = [0u8; NUM_TILES];
     for k in 0..NUM_TILES {
-        if !rules.mode.allows_kind(k) {
+        if !rules.allows_kind(k) {
             continue;
         }
         wall[k] = 4u8
@@ -420,7 +532,7 @@ pub fn build_wall_remaining(
 fn build_base_pool(visible_outside: &[u8; NUM_TILES], rules: &Rules) -> [u8; NUM_TILES] {
     let mut base = [0u8; NUM_TILES];
     for k in 0..NUM_TILES {
-        if rules.mode.allows_kind(k) {
+        if rules.allows_kind(k) {
             base[k] = 4u8.saturating_sub(visible_outside[k]);
         }
     }
@@ -434,6 +546,8 @@ struct EvSolver<'a> {
     base_pool: [u8; NUM_TILES],
     /// Bitmask of red fives already visible outside the hand (e.g. dora indicator or discards)
     visible_akadora: u8,
+    /// Number of Kita (North) tiles already extracted on the table before this search
+    base_kita_dora: u8,
     max_turns: usize,
     cache: FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]>,
     cancel: Option<&'a AtomicBool>,
@@ -447,6 +561,7 @@ impl<'a> EvSolver<'a> {
         dora_indicators: &'a [u8],
         visible_outside: &[u8; NUM_TILES],
         visible_akadora: u8,
+        base_kita_dora: u8,
         cancel: Option<&'a AtomicBool>,
     ) -> Self {
         let max_turns = (rules.effective_max_turns() as usize).min(MAX_TURNS_CAP);
@@ -456,6 +571,7 @@ impl<'a> EvSolver<'a> {
             dora_indicators,
             base_pool: build_base_pool(visible_outside, rules),
             visible_akadora,
+            base_kita_dora: base_kita_dora.min(4),
             max_turns,
             cache: FxHashMap::default(),
             cancel,
@@ -488,24 +604,78 @@ impl<'a> EvSolver<'a> {
     }
 
     #[inline]
-    fn wall_for_hand(&self, hand: &HandCounts) -> ([u8; NUM_TILES], u32) {
+    fn use_wait_weights(&self) -> bool {
+        self.is_realistic() && self.options.realistic_wait_weights
+    }
+
+    #[inline]
+    fn cutoff_hazard(&self, table_turn: usize) -> f64 {
+        if self.rules.sanma {
+            houou_sanma_opponent_cutoff_hazard(table_turn)
+        } else {
+            houou_opponent_cutoff_hazard(table_turn)
+        }
+    }
+
+    #[inline]
+    fn effective_k_riichi(&self) -> f64 {
+        let raw = if self.options.realistic_k_riichi.is_finite() {
+            self.options.realistic_k_riichi.clamp(1.0, 4.0)
+        } else {
+            DEFAULT_REALISTIC_K_RIICHI
+        };
+        if self.rules.sanma {
+            // Scale 3-opponent draw multiplier (raw - 1) by 2/3 for 2 opponents, capped at 3.0
+            (1.0 + (raw - 1.0) * (2.0 / 3.0)).clamp(1.0, 3.0)
+        } else {
+            raw
+        }
+    }
+
+    #[inline]
+    fn effective_k_dama(&self) -> f64 {
+        let raw = if self.options.realistic_k_dama.is_finite() {
+            self.options.realistic_k_dama.clamp(1.0, 4.0)
+        } else {
+            DEFAULT_REALISTIC_K_DAMA
+        };
+        if self.rules.sanma {
+            (1.0 + (raw - 1.0) * (2.0 / 3.0)).clamp(1.0, 3.0)
+        } else {
+            raw
+        }
+    }
+
+    #[inline]
+    fn wall_for_hand_with_kita(&self, hand: &HandCounts, kita_dora: u8) -> ([u8; NUM_TILES], u32) {
         let mut wall = [0u8; NUM_TILES];
         let mut total = 0u32;
+        let extra_kita = kita_dora.saturating_sub(self.base_kita_dora);
         for k in 0..NUM_TILES {
-            let r = self.base_pool[k].saturating_sub(hand.counts[k]);
+            let mut r = self.base_pool[k].saturating_sub(hand.counts[k]);
+            if k == TILE_NORTH && extra_kita > 0 {
+                r = r.saturating_sub(extra_kita);
+            }
             wall[k] = r;
             total += r as u32;
         }
         (wall, total)
     }
 
+    #[inline]
+    fn wall_for_hand(&self, hand: &HandCounts) -> ([u8; NUM_TILES], u32) {
+        self.wall_for_hand_with_kita(hand, self.base_kita_dora)
+    }
+
     /// Evaluates a 13-tile Tenpai hand (`shanten == 0`) under immediate Riichi lock-in
-    /// for all `rem_draws` in `0..=max_turns` (plus optional `is_daburi_on_rem` when turn 1).
-    fn eval_tenpai_riichi(
+    /// returning **gross** expected winning score (before deducting the 1,000-pt Riichi stick).
+    /// Recursively folds in 3P Kita (`4z`) extraction draws with Rinshan Kaihou (at most 4 deep).
+    fn eval_tenpai_riichi_gross(
         &self,
         hand: &HandCounts,
         is_turn1_daburi: bool,
         discarded_mask: u64,
+        kita_dora: u8,
     ) -> [TurnEval; MAX_TURNS_CAP + 1] {
         let mut out = [TurnEval::default(); MAX_TURNS_CAP + 1];
         let is_furiten_now =
@@ -519,7 +689,7 @@ impl<'a> EvSolver<'a> {
             furiten_tenpai_prob: fur_tp,
         };
 
-        let (wall, total_unseen) = self.wall_for_hand(hand);
+        let (wall, total_unseen) = self.wall_for_hand_with_kita(hand, kita_dora);
         if total_unseen == 0 {
             for r in 1..=self.max_turns {
                 out[r] = out[0];
@@ -537,6 +707,7 @@ impl<'a> EvSolver<'a> {
 
         let u_total = uk.total_count as f64;
         let inv_u = 1.0 / u_total;
+        let use_wait_weights = self.use_wait_weights();
 
         // Weighted average uradora-expected score over winning tiles for 4 situational combinations:
         // [0] normal, [1] ippatsu, [2] haitei/houtei, [3] ippatsu + haitei/houtei
@@ -544,8 +715,13 @@ impl<'a> EvSolver<'a> {
         let mut avg_tsumo_daburi = [0.0f64; 4];
         let mut avg_ron = [0.0f64; 4];
         let mut avg_ron_daburi = [0.0f64; 4];
+        let mut u_ron_weighted = 0.0f64;
 
         let realistic_ron = self.is_realistic() && self.options.realistic_ron;
+        let north_is_wait = uk.tiles.iter().any(|ut| ut.kind as usize == TILE_NORTH);
+        let can_kita_in_tenpai =
+            self.rules.kita_enabled() && !north_is_wait && wall[TILE_NORTH] > 0 && kita_dora < 4;
+        let mut avg_rinshan = 0.0f64;
 
         let mut win_counts = hand.counts;
         let mut win_wall = wall;
@@ -553,13 +729,25 @@ impl<'a> EvSolver<'a> {
         for ut in &uk.tiles {
             let c = ut.kind as usize;
             let rem_c = ut.remaining;
+            let ron_w = if use_wait_weights {
+                wait_ron_weight(c, self.rules)
+            } else {
+                1.0
+            };
+            u_ron_weighted += (rem_c as f64) * ron_w;
+
             win_counts[c] += 1;
             win_wall[c] -= 1;
 
-            let dora = count_dora(&win_counts, self.dora_indicators);
+            let dora = count_dora_for(
+                &win_counts,
+                self.dora_indicators,
+                self.rules.sanma,
+                kita_dora,
+            );
             let aka_bit = kind_akadora_bit(c);
             let can_draw_red = self.rules.akadora
-                && self.rules.mode.allows_akadora(c)
+                && self.rules.allows_akadora(c)
                 && aka_bit != 0
                 && (hand.akadora & aka_bit) == 0
                 && (self.visible_akadora & aka_bit) == 0;
@@ -578,6 +766,7 @@ impl<'a> EvSolver<'a> {
                     continue;
                 }
                 let p_tile = (weight as f64) * inv_u;
+                let w_ron_tile = (weight as f64) * ron_w;
                 for mask in 0..4usize {
                     let is_ippatsu = (mask & 1) != 0;
                     let is_haitei = (mask & 2) != 0;
@@ -588,10 +777,12 @@ impl<'a> EvSolver<'a> {
                         is_double_riichi: false,
                         is_ippatsu,
                         is_haitei,
+                        is_rinshan: false,
                         is_tenhou: false,
                         dora,
                         akadora: aka_cnt,
                         uradora: 0,
+                        kita_dora,
                     };
                     if let Some(ev) =
                         expected_score_with_uradora(&win_counts, &win_wall, &ctx, self.rules, 1)
@@ -608,7 +799,7 @@ impl<'a> EvSolver<'a> {
                             self.rules,
                             1,
                         ) {
-                            avg_ron[mask] += p_tile * ev_r;
+                            avg_ron[mask] += w_ron_tile * ev_r;
                         }
                     }
                     if is_turn1_daburi && self.rules.double_riichi {
@@ -633,9 +824,43 @@ impl<'a> EvSolver<'a> {
                                 self.rules,
                                 1,
                             ) {
-                                avg_ron_daburi[mask] += p_tile * ev_dr;
+                                avg_ron_daburi[mask] += w_ron_tile * ev_dr;
                             }
                         }
+                    }
+                }
+                if can_kita_in_tenpai {
+                    // Immediate Rinshan Kaihou Tsumo after extracting North (+1 kita_dora, no Ippatsu)
+                    let mut rinshan_wall = win_wall;
+                    rinshan_wall[TILE_NORTH] = rinshan_wall[TILE_NORTH].saturating_sub(1);
+                    let dora_plus = count_dora_for(
+                        &win_counts,
+                        self.dora_indicators,
+                        self.rules.sanma,
+                        kita_dora + 1,
+                    );
+                    let ctx_rin = WinContext {
+                        win_tile: c as u8,
+                        is_tsumo: true,
+                        is_riichi: true,
+                        is_double_riichi: false,
+                        is_ippatsu: false,
+                        is_haitei: false,
+                        is_rinshan: true,
+                        is_tenhou: false,
+                        dora: dora_plus,
+                        akadora: aka_cnt,
+                        uradora: 0,
+                        kita_dora: kita_dora + 1,
+                    };
+                    if let Some(ev_rin) = expected_score_with_uradora(
+                        &win_counts,
+                        &rinshan_wall,
+                        &ctx_rin,
+                        self.rules,
+                        1,
+                    ) {
+                        avg_rinshan += p_tile * ev_rin;
                     }
                 }
             }
@@ -643,6 +868,25 @@ impl<'a> EvSolver<'a> {
             win_counts[c] -= 1;
             win_wall[c] += 1;
         }
+
+        if u_ron_weighted > 1e-9 {
+            let inv_ron = 1.0 / u_ron_weighted;
+            for mask in 0..4usize {
+                avg_ron[mask] *= inv_ron;
+                avg_ron_daburi[mask] *= inv_ron;
+            }
+        }
+
+        let kita_next = if can_kita_in_tenpai {
+            Some(self.eval_tenpai_riichi_gross(hand, false, discarded_mask, kita_dora + 1))
+        } else {
+            None
+        };
+        let rem_north_f = if can_kita_in_tenpai {
+            wall[TILE_NORTH] as f64
+        } else {
+            0.0
+        };
 
         let is_furiten = self.tracks_furiten()
             && (uk
@@ -653,11 +897,7 @@ impl<'a> EvSolver<'a> {
 
         let r_f = total_unseen as f64;
         if self.is_realistic() {
-            let k_riichi = if self.options.realistic_k_riichi.is_finite() {
-                self.options.realistic_k_riichi.clamp(1.0, 4.0)
-            } else {
-                DEFAULT_REALISTIC_K_RIICHI
-            };
+            let k_riichi = self.effective_k_riichi();
             let ron_mult = if !realistic_ron || is_furiten {
                 0.0
             } else {
@@ -689,24 +929,39 @@ impl<'a> EvSolver<'a> {
                 let mut surv = 1.0f64;
 
                 for j in 1..=rem {
-                    let p_t = if self.rules.tenpai_exact_without_replacement {
-                        let denom = (total_unseen as isize) - ((j - 1) as isize);
-                        if denom <= 0 {
+                    let denom_f = if self.rules.tenpai_exact_without_replacement {
+                        let d = (total_unseen as isize) - ((j - 1) as isize);
+                        if d <= 0 {
                             break;
                         }
-                        (u_total / (denom as f64)).min(1.0)
+                        d as f64
                     } else {
-                        (u_total / r_f).min(1.0)
+                        r_f
                     };
+                    let p_t = (u_total / denom_f).min(1.0);
+                    let p_r_unit = (u_ron_weighted / denom_f).min(0.999999);
 
-                    let (p_hit, w_tsumo, w_ron) = if ron_mult > 1e-9 && p_t > 0.0 {
-                        let p_h = 1.0 - (1.0 - p_t).powf(1.0 + ron_mult);
-                        // Since u_ron == u_tsumo for Riichi, exact hazard split is simply 1 / (1 + ron_mult)
-                        let wt = 1.0 / (1.0 + ron_mult);
-                        (p_h, wt, 1.0 - wt)
-                    } else {
-                        (p_t, 1.0, 0.0)
-                    };
+                    let (p_hit, w_tsumo, w_ron) =
+                        if ron_mult > 1e-9 && (p_t > 0.0 || p_r_unit > 0.0) {
+                            let p_r = 1.0 - (1.0 - p_r_unit).powf(ron_mult);
+                            let p_h = 1.0 - (1.0 - p_t) * (1.0 - p_r);
+                            // Exact competing-risks hazard split between Tsumo and wait-weighted Ron
+                            let wt = if p_t >= 0.999999 {
+                                1.0
+                            } else {
+                                let h_t = -(1.0 - p_t).ln();
+                                let h_r = -ron_mult * (1.0 - p_r_unit).ln();
+                                let h_sum = h_t + h_r;
+                                if h_sum > 1e-12 {
+                                    h_t / h_sum
+                                } else {
+                                    1.0 / (1.0 + ron_mult)
+                                }
+                            };
+                            (p_h, wt, 1.0 - wt)
+                        } else {
+                            (p_t, 1.0, 0.0)
+                        };
 
                     let haitei_bit = if j == rem { 2 } else { 0 };
                     let (score_t, score_r) = if j == 1 {
@@ -723,10 +978,34 @@ impl<'a> EvSolver<'a> {
                     let p_j = surv * p_hit;
                     win_prob += p_j;
                     ev_score += p_j * (w_tsumo * score_t + w_ron * score_r);
-                    surv *= 1.0 - p_hit;
+
+                    // If we didn't win on this turn and draw North (4z), call Kita -> Rinshan draw + kita_next
+                    if let Some(ref k_next) = kita_next {
+                        let p_not_hit = 1.0 - p_hit;
+                        let p_kita_cond = if denom_f > u_total + 1.0 {
+                            (rem_north_f / (denom_f - u_total)).min(1.0)
+                        } else {
+                            0.0
+                        };
+                        let p_kita_j = surv * p_not_hit * p_kita_cond;
+                        if p_kita_j > 1e-12 {
+                            let p_rinshan = (u_total / (denom_f - 1.0).max(1.0)).min(1.0);
+                            let rem_after = rem - j;
+                            let next_e = k_next[rem_after];
+                            win_prob += p_kita_j
+                                * (p_rinshan + (1.0 - p_rinshan) * (next_e.win_prob as f64));
+                            ev_score += p_kita_j
+                                * (p_rinshan * avg_rinshan
+                                    + (1.0 - p_rinshan) * (next_e.expected_score as f64));
+                        }
+                        surv *= p_not_hit * (1.0 - p_kita_cond);
+                    } else {
+                        surv *= 1.0 - p_hit;
+                    }
+
                     if use_cutoff {
                         let table_turn = self.max_turns.saturating_sub(rem) + j;
-                        surv *= 1.0 - houou_opponent_cutoff_hazard(table_turn);
+                        surv *= 1.0 - self.cutoff_hazard(table_turn);
                     }
                     if surv <= 1e-12 {
                         break;
@@ -765,20 +1044,44 @@ impl<'a> EvSolver<'a> {
             let mut surv = 1.0f64;
 
             for j in 1..=rem {
-                let p_hit = if self.rules.tenpai_exact_without_replacement {
-                    let denom = (total_unseen as isize) - ((j - 1) as isize);
-                    if denom <= 0 {
+                let denom_f = if self.rules.tenpai_exact_without_replacement {
+                    let d = (total_unseen as isize) - ((j - 1) as isize);
+                    if d <= 0 {
                         break;
                     }
-                    (u_total / (denom as f64)).min(1.0)
+                    d as f64
                 } else {
-                    (u_total / r_f).min(1.0)
+                    r_f
                 };
+                let p_hit = (u_total / denom_f).min(1.0);
                 let p_j = surv * p_hit;
                 let mask = (if j == 1 { 1 } else { 0 }) | (if j == rem { 2 } else { 0 });
                 win_prob += p_j;
                 ev_score += p_j * scores[mask];
-                surv *= 1.0 - p_hit;
+
+                if let Some(ref k_next) = kita_next {
+                    let p_not_hit = 1.0 - p_hit;
+                    let p_kita_cond = if denom_f > u_total + 1.0 {
+                        (rem_north_f / (denom_f - u_total)).min(1.0)
+                    } else {
+                        0.0
+                    };
+                    let p_kita_j = surv * p_not_hit * p_kita_cond;
+                    if p_kita_j > 1e-12 {
+                        let p_rinshan = (u_total / (denom_f - 1.0).max(1.0)).min(1.0);
+                        let rem_after = rem - j;
+                        let next_e = k_next[rem_after];
+                        win_prob +=
+                            p_kita_j * (p_rinshan + (1.0 - p_rinshan) * (next_e.win_prob as f64));
+                        ev_score += p_kita_j
+                            * (p_rinshan * avg_rinshan
+                                + (1.0 - p_rinshan) * (next_e.expected_score as f64));
+                    }
+                    surv *= p_not_hit * (1.0 - p_kita_cond);
+                } else {
+                    surv *= 1.0 - p_hit;
+                }
+
                 if surv <= 1e-12 {
                     break;
                 }
@@ -801,6 +1104,27 @@ impl<'a> EvSolver<'a> {
         out
     }
 
+    /// Evaluates a 13-tile Tenpai hand (`shanten == 0`) under immediate Riichi lock-in.
+    /// In Realistic mode, deducts the 1,000-pt Riichi deposit stick on non-wins (`-1000 * (1 - P(win))`).
+    fn eval_tenpai_riichi(
+        &self,
+        hand: &HandCounts,
+        is_turn1_daburi: bool,
+        discarded_mask: u64,
+        kita_dora: u8,
+    ) -> [TurnEval; MAX_TURNS_CAP + 1] {
+        let mut out =
+            self.eval_tenpai_riichi_gross(hand, is_turn1_daburi, discarded_mask, kita_dora);
+        if self.is_realistic() {
+            for slot in out.iter_mut().take(self.max_turns + 1).skip(1) {
+                let net = (slot.expected_score as f64)
+                    - RIICHI_STICK_COST * (1.0 - (slot.win_prob as f64));
+                slot.expected_score = net as f32;
+            }
+        }
+        out
+    }
+
     /// Recursive vectorized DP for a 13-tile hand `hand` with known `cur_shanten >= 0`.
     fn eval_hand_13(
         &mut self,
@@ -808,9 +1132,20 @@ impl<'a> EvSolver<'a> {
         cur_shanten: i8,
         tegawari_budget: u8,
         discarded_mask: u64,
+        kita_dora: u8,
     ) -> [TurnEval; MAX_TURNS_CAP + 1] {
         if cur_shanten <= 0 {
-            return self.eval_tenpai_riichi(&hand, false, discarded_mask);
+            let mut v = self.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora);
+            // Inside future-turn DP, if net Riichi EV is negative (e.g. turn-17 dead wait where the
+            // 1,000-pt stick outweighs expected win), a rational player stays Dama (>= 0 EV).
+            if self.is_realistic() {
+                for slot in v.iter_mut().take(self.max_turns + 1).skip(1) {
+                    if slot.expected_score < 0.0 {
+                        slot.expected_score = 0.0;
+                    }
+                }
+            }
+            return v;
         }
 
         let track_fur = self.tracks_furiten();
@@ -819,7 +1154,8 @@ impl<'a> EvSolver<'a> {
         } else {
             0
         };
-        let key = (hand.to_u128_key(tegawari_budget), mask_key);
+        let extra_tag = (tegawari_budget & 0x0F) | ((kita_dora & 0x07) << 4);
+        let key = (hand.to_u128_key(extra_tag), mask_key);
         if let Some(cached) = self.cache.get(&key) {
             return *cached;
         }
@@ -829,7 +1165,7 @@ impl<'a> EvSolver<'a> {
             return [TurnEval::default(); MAX_TURNS_CAP + 1];
         }
 
-        let (wall, total_unseen) = self.wall_for_hand(&hand);
+        let (wall, total_unseen) = self.wall_for_hand_with_kita(&hand, kita_dora);
         if total_unseen == 0 {
             return [TurnEval::default(); MAX_TURNS_CAP + 1];
         }
@@ -839,10 +1175,29 @@ impl<'a> EvSolver<'a> {
             return [TurnEval::default(); MAX_TURNS_CAP + 1];
         }
 
+        // Pre-compute future Kita free-reroll branch if 3P Kita is enabled and North remains in wall
+        let kita_rem = if self.rules.kita_enabled() && kita_dora < 4 {
+            wall[TILE_NORTH]
+        } else {
+            0
+        };
+        let kita_vec = if kita_rem > 0 {
+            Some(self.eval_hand_13(
+                hand,
+                cur_shanten,
+                tegawari_budget,
+                discarded_mask,
+                kita_dora + 1,
+            ))
+        } else {
+            None
+        };
+
         // Collect all (weight, best_child_vec_per_rem) for effective draws
         // Note: For each effective draw c (split by red 5), we examine all candidate discards d
         // that keep shanten == cur_shanten - 1.
         struct DrawBranches {
+            kind: u8,
             weight: f32,
             candidates: Vec<(u8, [TurnEval; MAX_TURNS_CAP + 1])>,
         }
@@ -859,7 +1214,7 @@ impl<'a> EvSolver<'a> {
 
             let aka_bit = kind_akadora_bit(c);
             let can_draw_red = self.rules.akadora
-                && self.rules.mode.allows_akadora(c)
+                && self.rules.allows_akadora(c)
                 && aka_bit != 0
                 && (hand.akadora & aka_bit) == 0
                 && (self.visible_akadora & aka_bit) == 0;
@@ -913,13 +1268,15 @@ impl<'a> EvSolver<'a> {
                         } else {
                             0
                         };
-                        let v = self.eval_hand_13(h13, target_sh, next_budget, next_mask);
+                        let v =
+                            self.eval_hand_13(h13, target_sh, next_budget, next_mask, kita_dora);
                         cand_vecs.push((d as u8, v));
                     }
                 }
 
                 if !cand_vecs.is_empty() {
                     draw_list.push(DrawBranches {
+                        kind: c as u8,
                         weight: w as f32,
                         candidates: cand_vecs,
                     });
@@ -938,7 +1295,12 @@ impl<'a> EvSolver<'a> {
         if run_tegawari_here {
             let base_uk_total = if cur_shanten == 2 { uk.total_count } else { 0 };
             let base_dora_total = if cur_shanten == 2 {
-                count_dora(&hand.counts, self.dora_indicators) + hand.akadora_count()
+                count_dora_for(
+                    &hand.counts,
+                    self.dora_indicators,
+                    self.rules.sanma,
+                    kita_dora,
+                ) + hand.akadora_count()
             } else {
                 0
             };
@@ -953,7 +1315,7 @@ impl<'a> EvSolver<'a> {
 
                 let aka_bit = kind_akadora_bit(c);
                 let can_draw_red = self.rules.akadora
-                    && self.rules.mode.allows_akadora(c)
+                    && self.rules.allows_akadora(c)
                     && aka_bit != 0
                     && (hand.akadora & aka_bit) == 0
                     && (self.visible_akadora & aka_bit) == 0;
@@ -988,10 +1350,14 @@ impl<'a> EvSolver<'a> {
                         }
                         if shanten(&h13.counts) == cur_shanten {
                             if cur_shanten == 2 {
-                                let (w13, _) = self.wall_for_hand(&h13);
+                                let (w13, _) = self.wall_for_hand_with_kita(&h13, kita_dora);
                                 let uk13 = ukeire(&h13.counts, &w13);
-                                let dora13 = count_dora(&h13.counts, self.dora_indicators)
-                                    + h13.akadora_count();
+                                let dora13 = count_dora_for(
+                                    &h13.counts,
+                                    self.dora_indicators,
+                                    self.rules.sanma,
+                                    kita_dora,
+                                ) + h13.akadora_count();
                                 if uk13.total_count <= base_uk_total && dora13 <= base_dora_total {
                                     continue;
                                 }
@@ -1001,8 +1367,13 @@ impl<'a> EvSolver<'a> {
                             } else {
                                 0
                             };
-                            let v =
-                                self.eval_hand_13(h13, cur_shanten, tegawari_budget - 1, next_mask);
+                            let v = self.eval_hand_13(
+                                h13,
+                                cur_shanten,
+                                tegawari_budget - 1,
+                                next_mask,
+                                kita_dora,
+                            );
                             cand_vecs.push((d as u8, v));
                         }
                     }
@@ -1010,6 +1381,7 @@ impl<'a> EvSolver<'a> {
                     if !cand_vecs.is_empty() {
                         added_w += w as u32;
                         tegawari_list.push(DrawBranches {
+                            kind: c as u8,
                             weight: w as f32,
                             candidates: cand_vecs,
                         });
@@ -1018,6 +1390,17 @@ impl<'a> EvSolver<'a> {
                 accounted_weight_sum += added_w;
             }
         }
+
+        // Track whether North (4z) was already handled inside `draw_list` or `tegawari_list`
+        let north_in_lists = kita_rem > 0
+            && (draw_list.iter().any(|b| b.kind as usize == TILE_NORTH)
+                || tegawari_list.iter().any(|b| b.kind as usize == TILE_NORTH));
+        let extra_kita_w = if kita_rem > 0 && !north_in_lists {
+            kita_rem as u32
+        } else {
+            0
+        };
+        accounted_weight_sum += extra_kita_w;
 
         let mut out = [TurnEval::default(); MAX_TURNS_CAP + 1];
         let inv_r = 1.0f32 / (total_unseen as f32);
@@ -1058,6 +1441,16 @@ impl<'a> EvSolver<'a> {
                     }
                 }
 
+                // If drawing North (4z) in 3P, compare keeping it vs. extracting Kita (free reroll at `rem`)
+                if br.kind as usize == TILE_NORTH {
+                    if let Some(ref kv) = kita_vec {
+                        let ke = kv[rem];
+                        if !initialized || ke.expected_score > best_eval.expected_score {
+                            best_eval = ke;
+                        }
+                    }
+                }
+
                 sum_tp += br.weight * best_eval.tenpai_prob;
                 sum_wp += br.weight * best_eval.win_prob;
                 sum_ev += br.weight * best_eval.expected_score;
@@ -1083,15 +1476,40 @@ impl<'a> EvSolver<'a> {
                         best_eval = e;
                     }
                 }
+                if br.kind as usize == TILE_NORTH {
+                    if let Some(ref kv) = kita_vec {
+                        let ke = kv[rem];
+                        if ke.expected_score > best_eval.expected_score {
+                            best_eval = ke;
+                        }
+                    }
+                }
                 sum_tp += br.weight * best_eval.tenpai_prob;
                 sum_wp += br.weight * best_eval.win_prob;
                 sum_ev += br.weight * best_eval.expected_score;
                 sum_ftp += br.weight * best_eval.furiten_tenpai_prob;
             }
 
+            // If North (4z) is non-effective for hand shape, calling Kita grants +1 dora + free reroll at `rem`
+            if extra_kita_w > 0 {
+                if let Some(ref kv) = kita_vec {
+                    let ke = kv[rem];
+                    let best_eval = if ke.expected_score >= stay_eval.expected_score {
+                        ke
+                    } else {
+                        stay_eval
+                    };
+                    let kw = extra_kita_w as f32;
+                    sum_tp += kw * best_eval.tenpai_prob;
+                    sum_wp += kw * best_eval.win_prob;
+                    sum_ev += kw * best_eval.expected_score;
+                    sum_ftp += kw * best_eval.furiten_tenpai_prob;
+                }
+            }
+
             let opp_surv = if use_cutoff {
                 let table_turn = self.max_turns.saturating_sub(rem) + 1;
-                (1.0 - houou_opponent_cutoff_hazard(table_turn)) as f32
+                (1.0 - self.cutoff_hazard(table_turn)) as f32
             } else {
                 1.0f32
             };
@@ -1111,17 +1529,17 @@ impl<'a> EvSolver<'a> {
     }
 }
 
-/// Evaluates all distinct candidate discards for a 14-tile hand at `turn` (1..=max_turns).
-/// `discarded_mask` is a 34-bit bitmask of tile kinds previously discarded by the player
-/// (excluding dora indicators), used for furiten detection and optional EV penalty.
+/// Evaluates all distinct candidate discards (and optional 3P Kita action) for a 14-tile hand
+/// at `turn` (`1..=max_turns`) with `kita_dora` already extracted on the table (`0..=4`).
 #[allow(clippy::too_many_arguments)]
-pub fn analyze_discards(
+pub fn analyze_discards_with_kita(
     hand14: &HandCounts,
     dora_indicators: &[u8],
     visible_outside: &[u8; NUM_TILES],
     visible_akadora: u8,
     discarded_mask: u64,
     turn: u8,
+    kita_dora: u8,
     rules: &Rules,
     options: &EvOptions,
     cancel: Option<&AtomicBool>,
@@ -1130,6 +1548,11 @@ pub fn analyze_discards(
     let cur_sh = shanten(&hand14.counts);
     let rem_draws = (max_turns.saturating_sub(turn) as usize).min(MAX_TURNS_CAP);
     let river_mask = discarded_mask & ALL_TILES_MASK;
+    let clamped_kita = if rules.kita_enabled() {
+        kita_dora.min(4)
+    } else {
+        0
+    };
 
     let mut solver = EvSolver::new(
         rules,
@@ -1137,6 +1560,7 @@ pub fn analyze_discards(
         dora_indicators,
         visible_outside,
         visible_akadora,
+        clamped_kita,
         cancel,
     );
 
@@ -1161,7 +1585,9 @@ pub fn analyze_discards(
     }
 
     let mut candidates = Vec::with_capacity(discard_tiles.len());
-    let mut best_ev = 0.0f64;
+    let mut best_ev = f64::NEG_INFINITY;
+    let mut any_ev_computed = false;
+    let is_realistic = solver.is_realistic();
 
     for disc in discard_tiles {
         let mut h13 = *hand14;
@@ -1178,7 +1604,7 @@ pub fn analyze_discards(
         let (ev_computed, ev_val, wp_val, tp_val, dp_fur_tp) = if allow_ev && !solver.is_cancelled()
         {
             let vec = if sh13 == 0 {
-                solver.eval_tenpai_riichi(&h13, turn == 1, cand_discarded_mask)
+                solver.eval_tenpai_riichi(&h13, turn == 1, cand_discarded_mask, clamped_kita)
             } else {
                 let budget = if options.allow_tegawari {
                     if sh13 == 1 {
@@ -1191,7 +1617,7 @@ pub fn analyze_discards(
                 } else {
                     0
                 };
-                solver.eval_hand_13(h13, sh13, budget, cand_discarded_mask)
+                solver.eval_hand_13(h13, sh13, budget, cand_discarded_mask, clamped_kita)
             };
             let te = vec[rem_draws];
             (
@@ -1219,11 +1645,24 @@ pub fn analyze_discards(
             0.0
         };
 
-        if ev_computed && ev_val > best_ev {
-            best_ev = ev_val;
+        if ev_computed {
+            any_ev_computed = true;
+            if ev_val > best_ev {
+                best_ev = ev_val;
+            }
         }
 
-        let avg_win_score = if wp_val > 1e-9 { ev_val / wp_val } else { 0.0 };
+        // Recover exact gross average win score when Realistic mode deducts the 1,000-pt Riichi stick
+        let gross_ev = if is_realistic && rem_draws > 0 {
+            ev_val + RIICHI_STICK_COST * (tp_val - wp_val).max(0.0)
+        } else {
+            ev_val
+        };
+        let avg_win_score = if wp_val > 1e-9 {
+            (gross_ev / wp_val).max(0.0)
+        } else {
+            0.0
+        };
 
         candidates.push(DiscardAnalysis {
             discard: disc,
@@ -1242,14 +1681,180 @@ pub fn analyze_discards(
         });
     }
 
+    // Evaluate 3P Kita (北抜き) action if holding North (4z) and Kita is enabled
+    let mut kita_candidate: Option<KitaAnalysis> = None;
+    if rules.kita_enabled() && hand14.counts[TILE_NORTH] > 0 && clamped_kita < 4 {
+        let mut h13_kita = *hand14;
+        let _ = h13_kita.remove_tile(Tile::normal(TILE_NORTH as u8));
+        let sh_kita = shanten(&h13_kita.counts);
+        let allow_kita_ev = sh_kita <= options.max_ev_shanten;
+
+        let mut vis_after_kita = *visible_outside;
+        vis_after_kita[TILE_NORTH] = vis_after_kita[TILE_NORTH].saturating_add(1).min(4);
+        let next_kita = clamped_kita + 1;
+
+        if allow_kita_ev && !solver.is_cancelled() {
+            let mut k_solver = EvSolver::new(
+                rules,
+                options,
+                dora_indicators,
+                &vis_after_kita,
+                visible_akadora,
+                next_kita,
+                cancel,
+            );
+            // Calling Kita draws a replacement tile IMMEDIATELY on the current turn (does not burn a turn).
+            let (k_wall, k_total_unseen) = k_solver.wall_for_hand(&h13_kita);
+            let (k_ev, k_wp, k_tp, k_gross_ev) = if k_total_unseen == 0 {
+                (0.0, 0.0, if sh_kita == 0 { 1.0 } else { 0.0 }, 0.0)
+            } else if sh_kita == 0 {
+                // Replacement draw can immediately Tsumo with Rinshan Kaihou (+1 han, no Ippatsu)
+                // or continue from tenpai on the same turn (`rem_draws` draws remaining after discarding).
+                let uk_k = ukeire(&h13_kita.counts, &k_wall);
+                let inv_r = 1.0 / (k_total_unseen as f64);
+                let mut rin_wp = 0.0f64;
+                let mut rin_ev = 0.0f64;
+                let mut win_c = h13_kita.counts;
+                for ut in &uk_k.tiles {
+                    let c = ut.kind as usize;
+                    let rem_c = ut.remaining;
+                    win_c[c] += 1;
+                    let dora_k = count_dora_for(&win_c, dora_indicators, rules.sanma, next_kita);
+                    let aka_bit = kind_akadora_bit(c);
+                    let can_red = rules.akadora
+                        && rules.allows_akadora(c)
+                        && aka_bit != 0
+                        && (h13_kita.akadora & aka_bit) == 0
+                        && (visible_akadora & aka_bit) == 0;
+                    let splits: [(u8, u8); 2] = if can_red {
+                        [
+                            (1, h13_kita.akadora_count() + 1),
+                            (rem_c - 1, h13_kita.akadora_count()),
+                        ]
+                    } else {
+                        [(rem_c, h13_kita.akadora_count()), (0, 0)]
+                    };
+                    for &(w, aka_cnt) in &splits {
+                        if w == 0 {
+                            continue;
+                        }
+                        let ctx = WinContext {
+                            win_tile: c as u8,
+                            is_tsumo: true,
+                            is_riichi: false,
+                            is_double_riichi: false,
+                            is_ippatsu: false,
+                            is_haitei: false,
+                            is_rinshan: true,
+                            is_tenhou: false,
+                            dora: dora_k,
+                            akadora: aka_cnt,
+                            uradora: 0,
+                            kita_dora: next_kita,
+                        };
+                        if let Some(sc) = score_hand(&win_c, &ctx, rules) {
+                            let p = (w as f64) * inv_r;
+                            rin_wp += p;
+                            rin_ev += p * (sc.points as f64);
+                        }
+                    }
+                    win_c[c] -= 1;
+                }
+                // Non-winning replacement draw -> tsumogiri/discard and continue from tenpai with `rem_draws`
+                let cont_gross_vec =
+                    k_solver.eval_tenpai_riichi_gross(&h13_kita, false, river_mask, next_kita);
+                let cont_net_vec =
+                    k_solver.eval_tenpai_riichi(&h13_kita, false, river_mask, next_kita);
+                let p_miss = (1.0 - rin_wp).max(0.0);
+                let cont_net = if is_realistic {
+                    (cont_net_vec[rem_draws].expected_score as f64).max(0.0)
+                } else {
+                    cont_net_vec[rem_draws].expected_score as f64
+                };
+                let cont_gross = cont_gross_vec[rem_draws].expected_score as f64;
+                let cont_wp = cont_net_vec[rem_draws].win_prob as f64;
+                let tot_wp = rin_wp + p_miss * cont_wp;
+                let tot_ev = rin_ev + p_miss * cont_net;
+                let tot_gross = rin_ev + p_miss * cont_gross;
+                (tot_ev, tot_wp, 1.0, tot_gross)
+            } else {
+                // Non-tenpai: immediate replacement draw + discard on the SAME turn = `rem_draws + 1` draws!
+                let budget = if options.allow_tegawari {
+                    if sh_kita == 1 {
+                        2
+                    } else {
+                        1
+                    }
+                } else if sh_kita <= 2 && options.improve_1shanten {
+                    1
+                } else {
+                    0
+                };
+                let rem_idx = (rem_draws + 1).min(k_solver.max_turns);
+                let vec = k_solver.eval_hand_13(h13_kita, sh_kita, budget, river_mask, next_kita);
+                let te = vec[rem_idx];
+                let ev_k = te.expected_score as f64;
+                let wp_k = te.win_prob as f64;
+                let tp_k = te.tenpai_prob as f64;
+                let gross_k = if is_realistic && rem_idx > 0 {
+                    ev_k + RIICHI_STICK_COST * (tp_k - wp_k).max(0.0)
+                } else {
+                    ev_k
+                };
+                (ev_k, wp_k, tp_k, gross_k)
+            };
+
+            any_ev_computed = true;
+            if k_ev > best_ev {
+                best_ev = k_ev;
+            }
+            let k_avg_win = if k_wp > 1e-9 {
+                (k_gross_ev / k_wp).max(0.0)
+            } else {
+                0.0
+            };
+            kita_candidate = Some(KitaAnalysis {
+                shanten: sh_kita,
+                ev_computed: true,
+                expected_score: k_ev,
+                win_prob: k_wp,
+                tenpai_prob: k_tp,
+                avg_win_score: k_avg_win,
+                ev_loss: 0.0,
+                grade: AssistGrade::Optimal,
+            });
+        } else {
+            kita_candidate = Some(KitaAnalysis {
+                shanten: sh_kita,
+                ev_computed: false,
+                expected_score: 0.0,
+                win_prob: 0.0,
+                tenpai_prob: if sh_kita == 0 { 1.0 } else { 0.0 },
+                avg_win_score: 0.0,
+                ev_loss: 0.0,
+                grade: AssistGrade::Fair,
+            });
+        }
+    }
+
+    if !any_ev_computed {
+        best_ev = 0.0;
+    }
+
     // Assign EV loss and HMR assist grades
     for cand in &mut candidates {
         if cand.ev_computed {
             cand.ev_loss = (best_ev - cand.expected_score).max(0.0);
-            cand.grade = AssistGrade::from_ratio(cand.expected_score, best_ev);
+            cand.grade = AssistGrade::from_ratio(cand.expected_score.max(0.0), best_ev.max(0.0));
         } else {
             cand.ev_loss = 0.0;
             cand.grade = AssistGrade::Fair;
+        }
+    }
+    if let Some(ref mut kc) = kita_candidate {
+        if kc.ev_computed {
+            kc.ev_loss = (best_ev - kc.expected_score).max(0.0);
+            kc.grade = AssistGrade::from_ratio(kc.expected_score.max(0.0), best_ev.max(0.0));
         }
     }
 
@@ -1281,21 +1886,50 @@ pub fn analyze_discards(
         max_turns,
         best_ev,
         candidates,
+        kita_candidate,
         states_visited: solver.cache.len(),
         truncated: solver.truncated,
     }
 }
 
-/// Evaluates **Riichi Judgment (リーチ？)** on a 13-tile Tenpai hand at `turn`:
+/// Evaluates all distinct candidate discards for a 14-tile hand at `turn` (1..=max_turns) with `kita_dora = 0`.
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_discards(
+    hand14: &HandCounts,
+    dora_indicators: &[u8],
+    visible_outside: &[u8; NUM_TILES],
+    visible_akadora: u8,
+    discarded_mask: u64,
+    turn: u8,
+    rules: &Rules,
+    options: &EvOptions,
+    cancel: Option<&AtomicBool>,
+) -> HandAnalysisResult {
+    analyze_discards_with_kita(
+        hand14,
+        dora_indicators,
+        visible_outside,
+        visible_akadora,
+        discarded_mask,
+        turn,
+        0,
+        rules,
+        options,
+        cancel,
+    )
+}
+
+/// Evaluates **Riichi Judgment (リーチ？)** on a 13-tile Tenpai hand at `turn` with `kita_dora` extracted:
 /// compares immediate Riichi EV against staying Dama (open to tegawari & optional later Riichi).
 #[allow(clippy::too_many_arguments)]
-pub fn evaluate_riichi_decision(
+pub fn evaluate_riichi_decision_with_kita(
     hand13: &HandCounts,
     dora_indicators: &[u8],
     visible_outside: &[u8; NUM_TILES],
     visible_akadora: u8,
     discarded_mask: u64,
     turn: u8,
+    kita_dora: u8,
     rules: &Rules,
     options: &EvOptions,
 ) -> RiichiDecisionResult {
@@ -1316,6 +1950,11 @@ pub fn evaluate_riichi_decision(
 
     let river_mask = discarded_mask & ALL_TILES_MASK;
     let hand_is_furiten = is_tenpai_furiten(&hand13.counts, river_mask);
+    let clamped_kita = if rules.kita_enabled() {
+        kita_dora.min(4)
+    } else {
+        0
+    };
 
     let solver = EvSolver::new(
         rules,
@@ -1323,13 +1962,17 @@ pub fn evaluate_riichi_decision(
         dora_indicators,
         visible_outside,
         visible_akadora,
+        clamped_kita,
         None,
     );
     let max_turns = solver.max_turns;
     let rem_draws = (max_turns.saturating_sub(turn as usize)).min(MAX_TURNS_CAP);
 
-    let riichi_vec = solver.eval_tenpai_riichi(hand13, turn == 1, river_mask);
+    let riichi_gross_vec =
+        solver.eval_tenpai_riichi_gross(hand13, turn == 1, river_mask, clamped_kita);
+    let riichi_vec = solver.eval_tenpai_riichi(hand13, turn == 1, river_mask, clamped_kita);
     let r_eval = riichi_vec[rem_draws];
+    let r_gross_eval = riichi_gross_vec[rem_draws];
 
     // Turn-layered DP for Dama (may win Dama Tsumo/Ron, or improve tenpai / escape furiten & choose Riichi vs Dama)
     let mut dama_cache: FxHashMap<(u128, u64), (f64, f64)> = FxHashMap::default();
@@ -1342,6 +1985,7 @@ pub fn evaluate_riichi_decision(
         hand: HandCounts,
         rem: usize,
         discarded_mask: u64,
+        kita_dora: u8,
         dama_cache: &mut FxHashMap<(u128, u64), (f64, f64)>,
         riichi_cache: &mut FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]>,
     ) -> (f64, f64) {
@@ -1357,13 +2001,16 @@ pub fn evaluate_riichi_decision(
         if dama_cache.len() >= 60_000 {
             // Bound memory on extreme chinitsu tegawari trees
             let r_key = (hand.to_u128_key(0), mask_key);
-            let rvec = riichi_cache
-                .entry(r_key)
-                .or_insert_with(|| solver.eval_tenpai_riichi(&hand, false, discarded_mask));
-            return (rvec[rem].expected_score as f64, rvec[rem].win_prob as f64);
+            let rvec = riichi_cache.entry(r_key).or_insert_with(|| {
+                solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
+            });
+            return (
+                (rvec[rem].expected_score as f64).max(0.0),
+                rvec[rem].win_prob as f64,
+            );
         }
 
-        let (wall, total_unseen) = solver.wall_for_hand(&hand);
+        let (wall, total_unseen) = solver.wall_for_hand_with_kita(&hand, kita_dora);
         if total_unseen == 0 {
             return (0.0, 0.0);
         }
@@ -1373,24 +2020,21 @@ pub fn evaluate_riichi_decision(
         let inv_r = 1.0 / (total_unseen as f64);
         let is_realistic = solver.is_realistic();
         let realistic_ron = is_realistic && solver.options.realistic_ron;
+        let use_wait_weights = solver.use_wait_weights();
         let is_furiten = track_fur && is_tenpai_furiten(&hand.counts, discarded_mask);
         let opp_surv = if solver.use_cutoff() {
             let table_turn = solver.max_turns.saturating_sub(rem) + 1;
-            1.0 - houou_opponent_cutoff_hazard(table_turn)
+            1.0 - solver.cutoff_hazard(table_turn)
         } else {
             1.0
         };
 
-        // In Realistic 4P with Ron enabled, compute opponent Ron win chance on Dama this turn.
+        // In Realistic mode with Ron enabled, compute opponent Ron win chance on Dama this turn.
         // Only tiles that yield a valid yaku on closed Ron (`score_hand(..., is_tsumo: false)`) count!
         let mut ron_turn_prob = 0.0f64;
         let mut ron_turn_ev = 0.0f64;
         if realistic_ron && !is_furiten {
-            let k_dama = if solver.options.realistic_k_dama.is_finite() {
-                solver.options.realistic_k_dama.clamp(1.0, 4.0)
-            } else {
-                DEFAULT_REALISTIC_K_DAMA
-            };
+            let k_dama = solver.effective_k_dama();
             let ron_mult = (k_dama - 1.0).max(0.0);
             if ron_mult > 1e-9 {
                 let uk = ukeire(&hand.counts, &wall);
@@ -1399,9 +2043,14 @@ pub fn evaluate_riichi_decision(
                 for ut in &uk.tiles {
                     let c = ut.kind as usize;
                     let rem_c = ut.remaining;
+                    let ron_w = if use_wait_weights {
+                        wait_ron_weight(c, solver.rules)
+                    } else {
+                        1.0
+                    };
                     let aka_bit = kind_akadora_bit(c);
                     let can_draw_red = solver.rules.akadora
-                        && solver.rules.mode.allows_akadora(c)
+                        && solver.rules.allows_akadora(c)
                         && aka_bit != 0
                         && (hand.akadora & aka_bit) == 0
                         && (solver.visible_akadora & aka_bit) == 0;
@@ -1419,7 +2068,12 @@ pub fn evaluate_riichi_decision(
                         if is_red {
                             h14.akadora |= aka_bit;
                         }
-                        let dora = count_dora(&h14.counts, solver.dora_indicators);
+                        let dora = count_dora_for(
+                            &h14.counts,
+                            solver.dora_indicators,
+                            solver.rules.sanma,
+                            kita_dora,
+                        );
                         let ctx_r = WinContext {
                             win_tile: c as u8,
                             is_tsumo: false,
@@ -1427,14 +2081,17 @@ pub fn evaluate_riichi_decision(
                             is_double_riichi: false,
                             is_ippatsu: false,
                             is_haitei,
+                            is_rinshan: false,
                             is_tenhou: false,
                             dora,
                             akadora: h14.akadora_count(),
                             uradora: 0,
+                            kita_dora,
                         };
                         if let Some(s) = score_hand(&h14.counts, &ctx_r, solver.rules) {
-                            u_ron += w as f64;
-                            weighted_ron_pts += (w as f64) * (s.points as f64);
+                            let w_eff = (w as f64) * ron_w;
+                            u_ron += w_eff;
+                            weighted_ron_pts += w_eff * (s.points as f64);
                         }
                     }
                 }
@@ -1446,7 +2103,7 @@ pub fn evaluate_riichi_decision(
             }
         }
 
-        // In Solo furiten mode (or Realistic4p with Ron OFF + Furiten ON), scale direct Dama Tsumo
+        // In Solo furiten mode (or Realistic with Ron OFF + Furiten ON), scale direct Dama Tsumo
         // wins with the same saturation-aware ratio used for furiten Riichi.
         let dama_win_scale = if !realistic_ron && is_furiten {
             let uk = ukeire(&hand.counts, &wall);
@@ -1457,7 +2114,7 @@ pub fn evaluate_riichi_decision(
                 1.0 - (1.0 - p_step).powi(rem as i32)
             };
             let k_val = if is_realistic {
-                solver.options.realistic_k_riichi
+                solver.effective_k_riichi()
             } else {
                 solver.options.furiten_k
             };
@@ -1475,6 +2132,7 @@ pub fn evaluate_riichi_decision(
             hand,
             next_rem,
             discarded_mask,
+            kita_dora,
             dama_cache,
             riichi_cache,
         );
@@ -1486,7 +2144,7 @@ pub fn evaluate_riichi_decision(
             }
             let aka_bit = kind_akadora_bit(c);
             let can_draw_red = solver.rules.akadora
-                && solver.rules.mode.allows_akadora(c)
+                && solver.rules.allows_akadora(c)
                 && aka_bit != 0
                 && (hand.akadora & aka_bit) == 0
                 && (solver.visible_akadora & aka_bit) == 0;
@@ -1510,7 +2168,12 @@ pub fn evaluate_riichi_decision(
                 let sh14 = shanten(&h14.counts);
                 if sh14 == -1 {
                     // Win by Dama Tsumo!
-                    let dora = count_dora(&h14.counts, solver.dora_indicators);
+                    let dora = count_dora_for(
+                        &h14.counts,
+                        solver.dora_indicators,
+                        solver.rules.sanma,
+                        kita_dora,
+                    );
                     let ctx = WinContext {
                         win_tile: c as u8,
                         is_tsumo: true,
@@ -1518,10 +2181,12 @@ pub fn evaluate_riichi_decision(
                         is_double_riichi: false,
                         is_ippatsu: false,
                         is_haitei,
+                        is_rinshan: false,
                         is_tenhou: false,
                         dora,
                         akadora: h14.akadora_count(),
                         uradora: 0,
+                        kita_dora,
                     };
                     if let Some(s) = score_hand(&h14.counts, &ctx, solver.rules) {
                         draw_ev += (w as f64) * inv_r * (s.points as f64) * dama_win_scale;
@@ -1536,9 +2201,9 @@ pub fn evaluate_riichi_decision(
 
                 // Also check declaring riichi on the same hand (tsumogiri -> riichi)
                 let self_r_key = (hand.to_u128_key(0), mask_key);
-                let r_self = riichi_cache
-                    .entry(self_r_key)
-                    .or_insert_with(|| solver.eval_tenpai_riichi(&hand, false, discarded_mask));
+                let r_self = riichi_cache.entry(self_r_key).or_insert_with(|| {
+                    solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
+                });
                 if (r_self[next_rem].expected_score as f64) > best_ev {
                     best_ev = r_self[next_rem].expected_score as f64;
                     best_wp = r_self[next_rem].win_prob as f64;
@@ -1566,7 +2231,7 @@ pub fn evaluate_riichi_decision(
                             // Option 1: Riichi after tegawari
                             let rk = (h13.to_u128_key(0), next_mask_key);
                             let rv = riichi_cache.entry(rk).or_insert_with(|| {
-                                solver.eval_tenpai_riichi(&h13, false, next_mask)
+                                solver.eval_tenpai_riichi(&h13, false, next_mask, kita_dora)
                             });
                             let r_ev = rv[next_rem].expected_score as f64;
                             let r_wp = rv[next_rem].win_prob as f64;
@@ -1581,6 +2246,7 @@ pub fn evaluate_riichi_decision(
                                     h13,
                                     next_rem,
                                     next_mask,
+                                    kita_dora,
                                     dama_cache,
                                     riichi_cache,
                                 );
@@ -1610,11 +2276,13 @@ pub fn evaluate_riichi_decision(
         *hand13,
         rem_draws,
         river_mask,
+        clamped_kita,
         &mut dama_cache,
         &mut riichi_cache,
     );
     let riichi_ev = r_eval.expected_score as f64;
     let riichi_wp = r_eval.win_prob as f64;
+    let riichi_gross_ev = r_gross_eval.expected_score as f64;
 
     RiichiDecisionResult {
         is_tenpai: true,
@@ -1622,7 +2290,7 @@ pub fn evaluate_riichi_decision(
         riichi_ev,
         riichi_win_prob: riichi_wp,
         riichi_avg_win_score: if riichi_wp > 1e-9 {
-            riichi_ev / riichi_wp
+            riichi_gross_ev / riichi_wp
         } else {
             0.0
         },
@@ -1636,6 +2304,31 @@ pub fn evaluate_riichi_decision(
         recommend_riichi: riichi_ev >= dama_ev,
         ev_diff: riichi_ev - dama_ev,
     }
+}
+
+/// Evaluates **Riichi Judgment (リーチ？)** on a 13-tile Tenpai hand at `turn` with `kita_dora = 0`.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_riichi_decision(
+    hand13: &HandCounts,
+    dora_indicators: &[u8],
+    visible_outside: &[u8; NUM_TILES],
+    visible_akadora: u8,
+    discarded_mask: u64,
+    turn: u8,
+    rules: &Rules,
+    options: &EvOptions,
+) -> RiichiDecisionResult {
+    evaluate_riichi_decision_with_kita(
+        hand13,
+        dora_indicators,
+        visible_outside,
+        visible_akadora,
+        discarded_mask,
+        turn,
+        0,
+        rules,
+        options,
+    )
 }
 
 #[cfg(test)]
@@ -2134,7 +2827,8 @@ mod tests {
             dec.riichi_ev,
             dec.dama_ev
         );
-        // On turn 17 (last draw, no delayed Riichi option), Riichi beats yakuless Dama by > 2x
+        // On turn 17 (last draw, 4-out kanchan), forfeiting the 1,000-pt Riichi stick makes
+        // immediate Riichi negative net EV, so staying Dama beats Riichi!
         let dec_last = evaluate_riichi_decision(
             &h13_noyaku,
             &[33],
@@ -2145,12 +2839,127 @@ mod tests {
             &rules,
             &opts_r4p,
         );
-        assert!(dec_last.recommend_riichi);
         assert!(
-            dec_last.riichi_ev > dec_last.dama_ev * 2.0,
-            "last turn riichi={:.1}, dama={:.1}",
+            !dec_last.recommend_riichi && dec_last.riichi_ev < 0.0,
+            "turn-17 weak kanchan should favor Dama due to 1000pt stick: riichi={:.1}, dama={:.1}",
             dec_last.riichi_ev,
             dec_last.dama_ev
+        );
+    }
+
+    #[test]
+    fn test_sanma_kita_root_future_and_wait_weights() {
+        let mut rules_3p = Rules::mahjong_soul();
+        rules_3p.sanma = true;
+        rules_3p.sanma_kita = true;
+        let opts_r = EvOptions {
+            ev_model: EvModel::Realistic4p,
+            ..EvOptions::default()
+        };
+
+        // 1. Standard 3P hand holding North (4z): Kita candidate beats discarding 4z!
+        let h14_north = HandCounts::from_mpsz("111m345p678p234s5s4z").unwrap();
+        let res = analyze_discards_with_kita(
+            &h14_north,
+            &[0],
+            &[0; NUM_TILES],
+            0,
+            0,
+            5,
+            0,
+            &rules_3p,
+            &opts_r,
+            None,
+        );
+        let kc = res.kita_candidate.as_ref().expect("kita candidate present");
+        let disc_4z = res
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == TILE_NORTH as u8)
+            .unwrap();
+        assert!(kc.ev_computed);
+        assert!(
+            kc.expected_score > disc_4z.expected_score + 500.0,
+            "Kita ({:.1}) should strongly beat discarding 4z ({:.1})",
+            kc.expected_score,
+            disc_4z.expected_score
+        );
+
+        // 2. Kokushi tenpai needing 4z: keeping 4z (discarding 5p) beats calling Kita!
+        let h14_kok = HandCounts::from_mpsz("19m19p19s1234567z5p").unwrap();
+        let res_kok = analyze_discards_with_kita(
+            &h14_kok,
+            &[0],
+            &[0; NUM_TILES],
+            0,
+            0,
+            5,
+            0,
+            &rules_3p,
+            &opts_r,
+            None,
+        );
+        let kc_kok = res_kok.kita_candidate.as_ref().unwrap();
+        let disc_5p = res_kok
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 13)
+            .unwrap();
+        assert!(
+            disc_5p.expected_score > kc_kok.expected_score,
+            "Keeping 4z for Kokushi ({:.1}) should beat calling Kita ({:.1})",
+            disc_5p.expected_score,
+            kc_kok.expected_score
+        );
+
+        // 3. Future Kita recursion raises 1-shanten EV compared to sanma_kita = false
+        let h14_no_north = HandCounts::from_mpsz("111m345p678p23s68s9m").unwrap();
+        let mut rules_nokita = rules_3p;
+        rules_nokita.sanma_kita = false;
+        let res_with = analyze_discards_with_kita(
+            &h14_no_north,
+            &[0],
+            &[0; NUM_TILES],
+            0,
+            0,
+            5,
+            0,
+            &rules_3p,
+            &opts_r,
+            None,
+        );
+        let res_without = analyze_discards_with_kita(
+            &h14_no_north,
+            &[0],
+            &[0; NUM_TILES],
+            0,
+            0,
+            5,
+            0,
+            &rules_nokita,
+            &opts_r,
+            None,
+        );
+        assert!(
+            res_with.best_ev > res_without.best_ev + 100.0,
+            "Future Kita draws should boost EV: with={:.1}, without={:.1}",
+            res_with.best_ev,
+            res_without.best_ev
+        );
+
+        // 4. Houou wait-type Ron weighting: guest-wind/terminal shanpon beats inner-5 kanchan on win_prob
+        let h_term = HandCounts::from_mpsz("123m456p789s11s33z").unwrap(); // 1s + West shanpon (4 outs)
+        let h_mid = HandCounts::from_mpsz("123m456p789s46s88p").unwrap(); // 5s kanchan (4 outs)
+        let rules_4p = Rules::mahjong_soul();
+        let d_term =
+            evaluate_riichi_decision(&h_term, &[33], &[0; NUM_TILES], 0, 0, 6, &rules_4p, &opts_r);
+        let d_mid =
+            evaluate_riichi_decision(&h_mid, &[33], &[0; NUM_TILES], 0, 0, 6, &rules_4p, &opts_r);
+        assert!(
+            d_term.riichi_win_prob > d_mid.riichi_win_prob + 0.05,
+            "1s/West shanpon ({:.3}) should have higher weighted Ron win_prob than 5s kanchan ({:.3})",
+            d_term.riichi_win_prob,
+            d_mid.riichi_win_prob
         );
     }
 }

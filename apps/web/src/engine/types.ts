@@ -26,22 +26,39 @@ export const HANCHAN_SEQUENCE: KyokuSlot[] = [
   { roundWind: 'south', seatWind: 'south', kyokuNum: 4, shortLabel: 'S4', fullLabel: 'South 4' },
 ];
 
-export function getWindSequence(mode: WindProgressionMode): KyokuSlot[] | null {
-  if (mode === 'tonpuu') return TONPUU_SEQUENCE;
-  if (mode === 'hanchan') return HANCHAN_SEQUENCE;
+export const SANMA_TONPUU_SEQUENCE: KyokuSlot[] = [
+  { roundWind: 'east', seatWind: 'east', kyokuNum: 1, shortLabel: 'E1', fullLabel: 'East 1' },
+  { roundWind: 'east', seatWind: 'west', kyokuNum: 2, shortLabel: 'E2', fullLabel: 'East 2' },
+  { roundWind: 'east', seatWind: 'south', kyokuNum: 3, shortLabel: 'E3', fullLabel: 'East 3' },
+];
+
+export const SANMA_HANCHAN_SEQUENCE: KyokuSlot[] = [
+  ...SANMA_TONPUU_SEQUENCE,
+  { roundWind: 'south', seatWind: 'east', kyokuNum: 1, shortLabel: 'S1', fullLabel: 'South 1' },
+  { roundWind: 'south', seatWind: 'west', kyokuNum: 2, shortLabel: 'S2', fullLabel: 'South 2' },
+  { roundWind: 'south', seatWind: 'south', kyokuNum: 3, shortLabel: 'S3', fullLabel: 'South 3' },
+];
+
+export function getWindSequence(mode: WindProgressionMode, sanma = false): KyokuSlot[] | null {
+  if (mode === 'tonpuu') return sanma ? SANMA_TONPUU_SEQUENCE : TONPUU_SEQUENCE;
+  if (mode === 'hanchan') return sanma ? SANMA_HANCHAN_SEQUENCE : HANCHAN_SEQUENCE;
   return null;
 }
 
-export function getKyokuSlot(mode: WindProgressionMode, kyokuIndex: number): KyokuSlot | null {
-  const seq = getWindSequence(mode);
+export function getKyokuSlot(
+  mode: WindProgressionMode,
+  kyokuIndex: number,
+  sanma = false,
+): KyokuSlot | null {
+  const seq = getWindSequence(mode, sanma);
   if (!seq) return null;
   const clamped = Math.max(0, Math.min(seq.length - 1, Math.trunc(kyokuIndex)));
   return seq[clamped];
 }
 
-export function pickRandomWinds(): { round_wind: Wind; seat_wind: Wind } {
+export function pickRandomWinds(sanma = false): { round_wind: Wind; seat_wind: Wind } {
   const rounds: Wind[] = ['east', 'south'];
-  const seats: Wind[] = ['east', 'south', 'west', 'north'];
+  const seats: Wind[] = sanma ? ['east', 'south', 'west'] : ['east', 'south', 'west', 'north'];
   return {
     round_wind: rounds[Math.floor(Math.random() * rounds.length)],
     seat_wind: seats[Math.floor(Math.random() * seats.length)],
@@ -65,6 +82,8 @@ export interface Tile {
 export interface Rules {
   preset: RulePreset;
   mode: PracticeMode;
+  sanma: boolean;
+  sanma_kita: boolean;
   max_turns: number;
   round_wind: Wind;
   seat_wind: Wind;
@@ -84,6 +103,8 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
   mahjong_soul: {
     preset: 'mahjong_soul',
     mode: 'normal',
+    sanma: false,
+    sanma_kita: true,
     max_turns: 18,
     round_wind: 'east',
     seat_wind: 'east',
@@ -101,6 +122,8 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
   tenhou: {
     preset: 'tenhou',
     mode: 'normal',
+    sanma: false,
+    sanma_kita: true,
     max_turns: 18,
     round_wind: 'east',
     seat_wind: 'east',
@@ -118,6 +141,8 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
   classic_hmr: {
     preset: 'classic_hmr',
     mode: 'normal',
+    sanma: false,
+    sanma_kita: true,
     max_turns: 18,
     round_wind: 'east',
     seat_wind: 'east',
@@ -137,6 +162,7 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
 export interface DealtHand {
   hand13: Tile[];
   draws: Tile[];
+  rinshan_draws?: Tile[];
   dora_indicator: Tile;
   uradora_indicator: Tile;
   seed: number;
@@ -160,6 +186,7 @@ export interface EvOptions {
   realistic_k_riichi?: number;
   realistic_k_dama?: number;
   realistic_ippatsu_keep?: number;
+  realistic_wait_weights?: boolean;
 }
 
 export type FuritenRisk = 'guaranteed' | 'likely';
@@ -193,12 +220,23 @@ export function classifyFuritenRisk(cand?: DiscardAnalysis | null): FuritenRisk 
   return undefined;
 }
 
+export interface KitaAnalysis {
+  ev_computed: boolean;
+  expected_score: number;
+  win_prob: number;
+  tenpai_prob: number;
+  avg_win_score: number;
+  ev_loss: number;
+  grade: AssistGrade;
+}
+
 export interface HandAnalysisResult {
   current_shanten: number;
   turn: number;
   max_turns: number;
   best_ev: number;
   candidates: DiscardAnalysis[];
+  kita_candidate?: KitaAnalysis | null;
   states_visited: number;
   truncated: boolean;
 }
@@ -231,6 +269,7 @@ export interface ScoreResult {
   dora: number;
   akadora: number;
   uradora: number;
+  kita_dora?: number;
 }
 
 export type TurnActionKind = 'discard' | 'riichi' | 'dama';
@@ -270,6 +309,8 @@ export interface HandRecord {
   timestamp_ms: number;
   profile_id: string;
   mode: PracticeMode;
+  sanma?: boolean;
+  kita_count?: number;
   preset_name: string;
   starting_shanten: number;
   ending_shanten: number;
@@ -304,6 +345,7 @@ export interface HandRecord {
 export interface AnalysisFilter {
   recent_n: number | null;
   mode: PracticeMode | null;
+  sanma?: boolean | null;
   min_start_shanten: number | null;
   max_start_shanten: number | null;
   min_end_shanten: number | null;
@@ -438,12 +480,26 @@ export function sortTiles(tiles: Tile[]): Tile[] {
   return [...tiles].sort((a, b) => a.kind - b.kind || Number(b.is_red) - Number(a.is_red));
 }
 
-export function indicatorToDoraKind(ind: number): number {
-  if (ind < 9) return ind === 8 ? 0 : ind + 1;
+export function indicatorToDoraKind(ind: number, sanma = false): number {
+  if (ind < 9) {
+    if (sanma && ind === 0) return 8;
+    return ind === 8 ? 0 : ind + 1;
+  }
   if (ind < 18) return ind === 17 ? 9 : ind + 1;
   if (ind < 27) return ind === 26 ? 18 : ind + 1;
   if (ind < 31) return ind === 30 ? 27 : ind + 1;
   return ind === 33 ? 31 : ind + 1;
+}
+
+/**
+ * Mirrors Rust's 2-opponent scaling of the Realistic draw factor `k` in 3-player Sanma:
+ * `k_3p = clamp(1 + (k_4p - 1) * (2/3), 1.0, 3.0)`.
+ * Keeps the user's saved 4P `k` setting intact while reflecting exact 3P solver calibration.
+ */
+export function effectiveRealisticK(rawK: number, sanma: boolean): number {
+  const clamped = Math.max(1.0, Math.min(4.0, rawK));
+  if (!sanma) return clamped;
+  return Math.max(1.0, Math.min(3.0, 1.0 + (clamped - 1.0) * (2 / 3)));
 }
 
 export interface QuizUrlParams {
@@ -457,6 +513,8 @@ export interface QuizUrlParams {
   evModel?: EvModel;
   roundWind?: Wind;
   seatWind?: Wind;
+  sanma?: boolean;
+  kitaCount?: number;
 }
 
 export function encodeQuizUrl(params: QuizUrlParams): string {
@@ -470,6 +528,8 @@ export function encodeQuizUrl(params: QuizUrlParams): string {
   if (params.evModel && params.evModel !== 'solo') sp.set('e', params.evModel);
   if (params.roundWind && params.roundWind !== 'east') sp.set('rw', params.roundWind);
   if (params.seatWind && params.seatWind !== 'east') sp.set('sw', params.seatWind);
+  if (params.sanma) sp.set('s', '1');
+  if (params.kitaCount && params.kitaCount > 0) sp.set('k', String(Math.min(4, params.kitaCount)));
   if (params.quiz) sp.set('quiz', '1');
   return `${window.location.origin}${window.location.pathname}#${sp.toString()}`;
 }
@@ -511,6 +571,13 @@ export function parseQuizHash(hash: string): QuizUrlParams | null {
   const swRaw = sp.get('sw') as Wind | null;
   if (swRaw && ['east', 'south', 'west', 'north'].includes(swRaw)) {
     result.seatWind = swRaw;
+  }
+  if (sp.get('s') === '1') {
+    result.sanma = true;
+  }
+  const kitaRaw = Math.trunc(Number(sp.get('k') || '0'));
+  if (Number.isFinite(kitaRaw) && kitaRaw > 0) {
+    result.kitaCount = Math.min(4, kitaRaw);
   }
   return result;
 }
@@ -595,6 +662,7 @@ export const ALL_YAKU_KEYS = [
   'ippatsu',
   'haitei',
   'houtei',
+  'rinshan_kaihou',
   'pinfu',
   'tanyao',
   'iipeikou',

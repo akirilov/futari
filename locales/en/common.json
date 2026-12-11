@@ -142,6 +142,7 @@
   "shortcut_arrows": "Move tile cursor",
   "shortcut_discard": "Discard selected tile",
   "shortcut_riichi": "Declare Riichi with selected tile",
+  "shortcut_kita": "Extract Kita (North dora, 3P Sanma)",
   "shortcut_tsumogiri": "Tsumogiri (discard drawn tile)",
   "shortcut_honor": "Auto-discard isolated non-dora honor",
   "shortcut_next": "Start next hand",

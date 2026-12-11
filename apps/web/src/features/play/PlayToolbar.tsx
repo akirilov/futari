@@ -10,7 +10,7 @@ import {
   SkipForward,
   X,
 } from 'lucide-react';
-import type { HandRecord } from '../../engine/types';
+import { getWindSequence, type HandRecord } from '../../engine/types';
 import type { AppSettings } from '../../storage/db';
 
 export type ModeHelpId = 'normal' | 'realistic_4p' | 'chinitsu' | 'honitsu' | 'kokushi';
@@ -55,6 +55,27 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
   onNextHand,
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
+  const isSanma = Boolean(settings.rules.sanma);
+
+  const handleSetSanma = (nextSanma: boolean) => {
+    if (nextSanma === isSanma) return;
+    const nextSeatWind =
+      nextSanma && settings.rules.seat_wind === 'north' ? 'west' : settings.rules.seat_wind;
+    const nextSeq = getWindSequence(settings.windMode, nextSanma);
+    const nextKyokuIndex = nextSeq
+      ? Math.min(settings.windKyokuIndex, nextSeq.length - 1)
+      : settings.windKyokuIndex;
+    const nextSlot = nextSeq ? nextSeq[nextKyokuIndex] : null;
+    onUpdateSettings({
+      windKyokuIndex: nextKyokuIndex,
+      rules: {
+        ...settings.rules,
+        sanma: nextSanma,
+        round_wind: nextSlot ? nextSlot.roundWind : settings.rules.round_wind,
+        seat_wind: nextSlot ? nextSlot.seatWind : nextSeatWind,
+      },
+    });
+  };
 
   const modeItems: {
     id: ModeHelpId;
@@ -65,7 +86,7 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
   }[] = [
     {
       id: 'realistic_4p',
-      label: t('mahjong:mode_realistic_4p'),
+      label: isSanma ? t('mahjong:mode_realistic_3p') : t('mahjong:mode_realistic_4p'),
       active: settings.rules.mode === 'normal' && settings.evModel === 'realistic_4p',
       accent: 'sky',
       onSelect: () =>
@@ -76,7 +97,7 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
     },
     {
       id: 'normal',
-      label: t('mahjong:mode_normal'),
+      label: isSanma ? t('mahjong:mode_normal_3p') : t('mahjong:mode_normal'),
       active: settings.rules.mode === 'normal' && settings.evModel === 'solo',
       accent: 'emerald',
       onSelect: () =>
@@ -123,6 +144,42 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
   return (
     <div className="futari-panel relative z-30 flex flex-wrap items-center justify-between gap-2 p-3">
       <div className="flex flex-wrap items-center gap-1.5">
+        {/* 4P | 3P Player-Count Segmented Toggle */}
+        <div
+          role="group"
+          aria-label={t('mahjong:players_toggle_label')}
+          className="inline-flex h-7 items-stretch overflow-hidden rounded-lg border border-white/15 bg-black/25 p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={!isSanma}
+            onClick={() => handleSetSanma(false)}
+            title={t('mahjong:players_4p_title')}
+            className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
+              !isSanma
+                ? 'bg-emerald-400 text-slate-950 shadow-sm'
+                : 'text-slate-200/80 hover:bg-white/10'
+            }`}
+          >
+            4P
+          </button>
+          <button
+            type="button"
+            aria-pressed={isSanma}
+            onClick={() => handleSetSanma(true)}
+            title={t('mahjong:players_3p_title')}
+            className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
+              isSanma
+                ? 'bg-amber-400 text-slate-950 shadow-sm'
+                : 'text-slate-200/80 hover:bg-white/10'
+            }`}
+          >
+            3P
+          </button>
+        </div>
+
+        <span className="mx-0.5 h-5 w-px bg-white/15" aria-hidden="true" />
+
         {modeItems.map((item) => (
           <div key={item.id} className="inline-flex h-7 items-stretch" data-mode-help>
             <button
@@ -186,7 +243,9 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
                 openModeHelp === 'realistic_4p' ? 'text-sky-300' : 'text-emerald-300'
               }`}
             >
-              {t(`mahjong:mode_help_${openModeHelp}_title`)}
+              {isSanma && openModeHelp === 'realistic_4p'
+                ? t('mahjong:mode_help_realistic_3p_title')
+                : t(`mahjong:mode_help_${openModeHelp}_title`)}
             </span>
             <button
               type="button"
@@ -198,7 +257,13 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
             </button>
           </div>
           <p className="leading-relaxed text-slate-200/95">
-            {t(`mahjong:mode_help_${openModeHelp}_body`)}
+            {isSanma &&
+            (openModeHelp === 'realistic_4p' ||
+              openModeHelp === 'normal' ||
+              openModeHelp === 'chinitsu' ||
+              openModeHelp === 'honitsu')
+              ? t(`mahjong:mode_help_${openModeHelp}_3p_body`)
+              : t(`mahjong:mode_help_${openModeHelp}_body`)}
           </p>
           {openModeHelp === 'realistic_4p' &&
             settings.evModel === 'realistic_4p' &&

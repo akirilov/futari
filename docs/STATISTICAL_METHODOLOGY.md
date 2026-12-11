@@ -1,0 +1,218 @@
+# Futari Statistical Methodology & Model Calibration
+
+This document is the single-source audit reference for every statistical model, rule adjustment, probability assumption, and empirical calibration constant used by **Futari's** solver (currently covering **Classic Solo**, **Realistic Mode**, and **3-Player Mahjong / Sanma**).
+
+All constants documented here correspond directly to inline provenance comments in [`crates/mahjong-core/src/ev.rs`](../crates/mahjong-core/src/ev.rs), [`crates/mahjong-core/src/scoring.rs`](../crates/mahjong-core/src/scoring.rs), [`crates/mahjong-core/src/rules.rs`](../crates/mahjong-core/src/rules.rs), and [`crates/mahjong-core/src/yaku_odds.rs`](../crates/mahjong-core/src/yaku_odds.rs).
+
+---
+
+## 1. Overview: Classic Solo vs. Realistic Mode
+
+| Dimension | Classic Mode (`ev_model: solo`) | Realistic Mode (`ev_model: realistic_4p`) |
+| --- | --- | --- |
+| **Win Paths** | Self-draw (**Tsumo**) only | **Tsumo + Closed Ron** (competing-risks hazard split) |
+| **Menzen Tsumo** | Always awarded on closed wins | Awarded on Tsumo only; **closed Ron requires a real yaku** (yakuless Dama Ron is rejected) |
+| **Wait Quality** | All unseen waits equal (`1.00×`) | **Houou tile-class Ron weighting** (`0.80×` on `4–6` up to `1.75×` on guest winds); Tsumo stays `1.00×` |
+| **Riichi Stick** | Ignored (`0` pt deposit cost) | **1,000-pt declaration risk** (`−1000 × (1 − P(win))`) |
+| **Furiten** | Ignored by default (optional heuristic penalty `p / (1 − (1−p)^k)`) | **Natural Tsumo-only** (furiten tenpai sets Ron rate to `0`) |
+| **Ippatsu** | 100% on next-turn Tsumo | **85% unbroken** by opponent calls (tunable); self-Kita cancels Ippatsu |
+| **Round Length** | Full 18 turns | **Houou opponent-win cutoff hazard** (rounds end early when opponents win) |
+| **Uradora** | Exact 5-bucket hypergeometric expectation | Exact 5-bucket hypergeometric expectation |
+| **3P (Sanma) Support** | 108-tile wall, `1m→9m` dora wrap, Tsumo-loss, exact Kita (`北抜き`) DP | Same 3P rules + **2-opponent `k` scaling** & **3P Houou cutoff schedule** |
+
+---
+
+## 2. Realistic Mode Statistical Adjustments (4P & 3P)
+
+### 2.1 Competing-Risks Tsumo / Ron Hazard Model (`k_riichi`, `k_dama`)
+
+In real multi-player Mahjong, a tenpai hand wins either by self-draw (Tsumo) or off an opponent's discard (Ron). Because opponents fold against declared Riichi (and to a lesser extent against late Dama), opponent discards produce fewer wins per turn than naive uniform draws (`k = 4.0` in 4P, `k = 3.0` in 3P).
+
+Futari models each remaining turn $j \in \{1, \dots, \text{rem}\}$ using an exact competing-risks hazard split with effective draw multiplier $k \ge 1.0$:
+
+- Let $U$ be the total unseen winning tiles, $U_{\text{ron}} = \sum_{c} r_c \cdot w_{\text{ron}}(c)$ be the wait-weighted unseen Ron count, and $D_j$ be the remaining unseen wall count on step $j$ (decreasing without replacement when `tenpai_exact_without_replacement` is enabled).
+- Single-draw Tsumo hit probability:
+  $$p_t = \min\!\left(1,\; \frac{U}{D_j}\right)$$
+- Opponent Ron draw multiplier: $m_{\text{ron}} = \max(0, k - 1)$ (set to $0$ when furiten or Ron is disabled).
+- Single-turn combined Ron probability across opponents:
+  $$p_r = 1 - \left(1 - \frac{U_{\text{ron}}}{D_j}\right)^{m_{\text{ron}}}$$
+- Combined turn win probability:
+  $$p_{\text{hit}} = 1 - (1 - p_t)(1 - p_r)$$
+- Exact competing-risks Tsumo vs. Ron conditional shares (from continuous-time hazard rates $h_t = -\ln(1 - p_t)$ and $h_r = -m_{\text{ron}} \ln(1 - p_{r,\text{unit}})$):
+  $$w_{\text{tsumo}} = \frac{h_t}{h_t + h_r}, \qquad w_{\text{ron}} = 1 - w_{\text{tsumo}}$$
+
+For small $p$ with $w_{\text{ron}} = 1$, $w_{\text{tsumo}} \to 1 / k$ and $w_{\text{ron}} \to (k - 1) / k$.
+
+#### Default Calibration & Sources
+
+| Constant | 4P Default | 3P Scaled Default | Implied Tsumo / Ron Split | Source & Methodology |
+| --- | --- | --- | --- | --- |
+| `DEFAULT_REALISTIC_K_RIICHI` | **`2.2`** | **`1.80`** | 4P: ~45.5% Tsumo / 54.5% Ron<br>3P: ~55.6% Tsumo / 44.4% Ron | Calibrated to published Tenhou Houou (鳳凰卓, 7-dan+) 4P Riichi win splits (~45% Tsumo / ~55% Ron under active defense). 3P scales the opponent-draw term `(k − 1)` by `2/3` (`1 + 1.2 × 2/3 = 1.80`), aligning with Tenhou Houou Sanma (~50–55% Tsumo-leaning Riichi split). |
+| `DEFAULT_REALISTIC_K_DAMA` | **`3.0`** | **`2.33`** | 4P: ~33.3% Tsumo / 66.7% Ron<br>3P: ~42.9% Tsumo / 57.1% Ron | Calibrated to published Tenhou Houou 4P Dama win splits (~33% Tsumo / ~67% Ron, as opponents fold less against silent tenpai). 3P scales `(k − 1)` by `2/3` (`1 + 2.0 × 2/3 = 2.33`). |
+
+Both `k_riichi` and `k_dama` are user-tunable in **Settings & Packs** (and `k_riichi` directly in the Play toolbar). In 3P, the solver always applies:
+$$k_{3\text{P}} = \operatorname{clamp}\!\left(1 + (k_{4\text{P}} - 1)\cdot \frac{2}{3},\; 1.0,\; 3.0\right)$$
+so switching `4P ↔ 3P` preserves the user's saved 4P preference while keeping 3P physically bounded at $\le 3.0$ (self + 2 opponents).
+
+---
+
+### 2.2 Houou Tile-Class Ron Weighting (`wait_ron_weight`)
+
+- **Gate:** `EvOptions.realistic_wait_weights` (default `true` in Realistic mode; toggleable in **Settings & Packs**).
+- **Why:** Treating every unseen tile as equally likely to be dealt in by Ron undervalues terminal/honor waits (`1/9`, guest winds, yakuhai) and overvalues middle-tile waits (`4/5/6` kanchan/shanpon).
+- **Source & Methodology:** Derived from published Tenhou Houou wait-tile breakdowns across millions of Riichi hands (e.g., *Modern Mahjong Theory* / Houou wait-tile analysis):
+  - **Tsumo rate per unseen copy is strictly flat (`1.00×`)** across all tile classes (purely proportional to remaining wall count).
+  - **Ron rate varies strongly by tile utility and opponent folding:** inner simples (`4/5/6`, ~4.6% Ron) are retained longest and folded hardest, terminals (`1/9`, ~9.5% Ron) are discarded ~2× as often, and honors (`1z–7z`, ~12.5–14.2%+ Ron, highest for non-value guest winds) are discarded ~2.5–3× as often.
+  - Multipliers are normalized so a typical Houou wait mix (heavily weighted toward `3–7` ryanmen) averages `~1.00×`, preserving overall `k_riichi` / `k_dama` calibration.
+
+| Tile Class | Ron Multiplier (`wait_ron_weight`) | Tsumo Multiplier |
+| --- | --- | --- |
+| Inner simples (`4`, `5`, `6`) | **`0.80×`** | `1.00×` |
+| Middle-outer simples (`3`, `7`) | **`0.95×`** | `1.00×` |
+| Outer simples (`2`, `8`) | **`1.08×`** | `1.00×` |
+| Terminals (`1`, `9`) | **`1.35×`** | `1.00×` |
+| Value honors (dragons, round wind, seat wind) | **`1.45×`** | `1.00×` |
+| Guest (non-value) winds | **`1.75×`** | `1.00×` |
+
+Each wait tile's Ron score expectation is weighted proportionally by `(remaining_copies × wait_ron_weight(kind))`, while Tsumo score expectation remains weighted strictly by `remaining_copies`.
+
+---
+
+### 2.3 1,000-pt Riichi Declaration Stick Cost (`RIICHI_STICK_COST`)
+
+- **Constant:** `RIICHI_STICK_COST = 1000.0` (applied in Realistic mode only, both 4P and 3P).
+- **Formula:**
+  $$\text{EV}_{\text{net}}(\text{Riichi}) = \text{EV}_{\text{gross}}(\text{Riichi}) - 1000 \cdot \bigl(1 - P(\text{win})\bigr)$$
+- **Methodology:**
+  - Winning a Riichi hand recovers your own 1,000-pt stick (net `0` stick change); failing to win forfeits the 1,000-pt deposit.
+  - Inside `eval_hand_13` (future turns where you have not yet declared Riichi), a negative net Riichi EV is floored at `0.0` because a rational player would decline to declare Riichi rather than pay 1,000 pts for negative EV (e.g., Turn 17 dead/weak wait).
+  - At the root **Riichi vs. Dama** comparison (`evaluate_riichi_decision_with_kita`) and for root tenpai discards, the full net EV is shown (allowing negative EV if declaring Riichi on Turn 17 is strictly losing), while `avg_win_score` recovers the true **gross** average winning payout:
+    $$\text{avg\_win\_score} = \frac{\text{EV}_{\text{net}} + 1000 \cdot (1 - P(\text{win}))}{P(\text{win})}$$
+
+---
+
+### 2.4 Unbroken Ippatsu Rate (`DEFAULT_REALISTIC_IPPATSU_KEEP`)
+
+- **Constant:** `DEFAULT_REALISTIC_IPPATSU_KEEP = 0.85` (user-tunable: `75%`–`100%`).
+- **Source & Methodology:**
+  - In 4P, calibrated to published Tenhou Houou statistics (~15–20% Ippatsu rate on Riichi wins, corresponding to ~15% probability that an opponent Chii/Pon/Kan breaks Ippatsu within the first orbit).
+  - On turn `j = 1` after Riichi, expected score blends `0.85 × score(ippatsu) + 0.15 × score(no_ippatsu)`.
+  - In 3P, `0.85` is retained as the shared tunable default rather than eyeballing an unverified 3P-specific break rate (there is no Chii in 3P, but opponents call Pon and Kita frequently). **Self-Kita canceling your own Ippatsu** (i.e., self-Kita + Rinshan Kaihou never stacking with Ippatsu) is modeled explicitly by exact rules.
+
+---
+
+### 2.5 Opponent-Win Round Cutoff Hazard
+
+In real games, hands rarely reach Turn 18 because an opponent wins first and terminates the round. After each turn `t` (`1..=18`) in which the player has not yet won, the DP multiplies remaining survival by `(1 − h(t))`:
+
+| Table Turn | 4P Cutoff `h_4p(t)` | 3P Cutoff `h_3p(t)` |
+| --- | --- | --- |
+| Turns `1–4` | `0.010` (1.0% / turn) | `0.015` (1.5% / turn) |
+| Turns `5–8` | `0.045` (4.5% / turn) | `0.045` (4.5% / turn) |
+| Turns `9–12` | `0.085` (8.5% / turn) | `0.075` (7.5% / turn) |
+| Turns `13–18` | `0.105` (10.5% / turn) | `0.085` (8.5% / turn) |
+
+#### Derivation & Target Metrics (Tenhou Houou 7-dan+)
+
+- **4-Player (`houou_opponent_cutoff_hazard`):**
+  - Target metrics: ~22% win rate per player (~66% combined 3-opponent win share), ~16% exhaustive draw rate, ~Turn 11–12 average winning turn.
+  - Cumulative 18-turn survival if the player never wins:
+    $$(1 - 0.01)^4 (1 - 0.045)^4 (1 - 0.085)^4 (1 - 0.105)^6 \approx 0.288$$
+    (~71.2% cutoff conditioned on player not winning; ~66% unconditional opponent win share when the player wins ~22% of hands).
+- **3-Player Sanma (`houou_sanma_opponent_cutoff_hazard`):**
+  - Target metrics: ~28–29% win rate per player (**~57% combined 2-opponent win share** — lower than 4P's ~66% because only 2 opponents compete), ~10–15% exhaustive draw rate, ~Turn 10.5–11.5 average winning turn.
+  - Early turns (`1–4`) have higher hazard (`1.5%` vs `1.0%`) due to faster 108-tile tenpai, while later turns (`9–18`) have lower hazard (`7.5%`/`8.5%`) reflecting 2 opponents instead of 3.
+  - Cumulative 18-turn survival if the player never wins:
+    $$(1 - 0.015)^4 (1 - 0.045)^4 (1 - 0.075)^4 (1 - 0.085)^6 \approx 0.336$$
+    (~66.4% cutoff conditioned on player not winning; ~57% unconditional opponent win share when the player wins ~28% of hands).
+
+---
+
+### 2.6 Furiten Handling
+
+- **Realistic Mode (`realistic_furiten: true`):** Exact rule behavior — if any of your tenpai winning tiles (even a 0-remaining dead wait tile) is in your discard river, your hand is marked furiten (`is_furiten = true`) and opponent Ron is disabled (`ron_mult = 0.0`), leaving Tsumo-only wins. The DP propagates `furiten_tenpai_prob` backward across 0–3 shanten so discards that lead to likely-furiten tenpai paths receive `F` / `F XX%` badges and accurate EV penalties.
+- **Classic Solo Mode (`furiten_mode: penalize`, optional):** When enabled in Classic Solo mode, applies a saturation-aware multiplier to furiten tenpai branches:
+  $$\text{ratio}(p, k) = \frac{p}{1 - (1 - p)^k}$$
+  with heuristic default `DEFAULT_FURITEN_K = 3.0` (`2.0` = heavy Riichi folding, `3.0` = typical defense, `4.0` = naive 4-player with zero folding). As $p \to 0$, $\text{ratio} \to 1 / k$; for wide waits (large $p$), saturation prevents collapsing the EV unrealistically to $1/k$.
+
+---
+
+### 2.7 Exact 5-Bucket Hypergeometric Uradora (`scoring.rs`)
+
+When Riichi is declared and `rules.uradora` is enabled, Futari computes the **exact** expected score over the unseen uradora indicator tile by grouping all 34 tile kinds into 5 buckets based on how many copies of the resulting dora tile appear in the winning hand (0, 1, 2, 3, or 4 — plus any `kita_dora` when the indicator is `3z` West in 3P). This matches brute-force enumeration over every unseen indicator tile to floating-point precision while running in $O(1)$ per winning hand.
+
+---
+
+## 3. 3-Player Mahjong (Sanma / 三人麻雀) Rules & Engine Details
+
+### 3.1 Wall Composition & Turn Count
+- **Standard 3P Deck (`PracticeMode::Normal`, `sanma: true`):** **108 tiles** (27 kinds × 4 copies). Tiles `2m` through `8m` (including red `0m`) are removed; `1m`, `9m`, `1p–9p`, `1s–9s`, and `1z–7z` remain.
+- **Red Fives (Akadora):** Two red fives (`0p` and `0s`) when `rules.akadora` is enabled (`0m` does not exist).
+- **Turn Count:** In a 3-player game, $108 - 14\text{ (dead wall)} - 39\text{ (3×13 dealt)} = 55\text{ live tiles}$, giving $55 / 3 \approx 18.3$ draws per player. `max_turns = 18` therefore applies naturally to both 4P and 3P, with 4 dead-wall `rinshan_draws` reserved when Kita is enabled.
+- **Single-Suit Practice Modes in 3P:**
+  - **Chinitsu (36)** switches from Manzu to **Pinzu (`1p–9p`, with `0p`)** since Manzu only has `1m` and `9m`.
+  - **Honitsu (64)** switches to **Pinzu (`1p–9p`) + all 7 honors (`1z–7z`)**, with Kita enabled.
+  - **Kokushi (52)** remains all 13 terminals & honors (`1m, 9m, 1p, 9p, 1s, 9s, 1z–7z`).
+
+### 3.2 Dora Indicator Wrap (`1m → 9m`)
+- In 3P (`indicator_to_dora_for(ind, true)`), a **`1m` dora or uradora indicator wraps directly to `9m`** (skipping the absent `2m–8m`), and a `9m` indicator wraps back to `1m`. All Pinzu, Souzu, wind, and dragon wraps are unchanged.
+
+### 3.3 Tsumo-Loss (*Tsumo-zon* / ツモ損) Payouts
+Standard Tenhou / Mahjong Soul 3-player scoring uses **Tsumo-loss** (no North player to pay the third share):
+- Let $a$ be the standard base points (`fu × 2^(han + 2)`, capped at Mangan/Haneman/Baiman/Sanbaiman/Yakuman).
+- **Ron:** Identical to 4P (`ceil100(6a)` for dealer, `ceil100(4a)` for non-dealer).
+- **Dealer Tsumo:** `2 × ceil100(2a)` (instead of `3 × ceil100(2a)` in 4P).
+- **Non-Dealer Tsumo:** `ceil100(2a) + ceil100(a)` (instead of `ceil100(2a) + 2 × ceil100(a)` in 4P).
+
+For example, a non-dealer Mangan Tsumo pays `4,000 + 2,000 = 6,000 pts` (vs. `8,000 pts` on Ron or in 4P), and a dealer Mangan Tsumo pays `2 × 4,000 = 8,000 pts` (vs. `12,000 pts` on Ron or in 4P).
+
+### 3.4 Seats & Match Progression
+- Only 3 seats exist: **East (Dealer)**, **South**, and **West** (North is never a seat wind in 3P, so `4z` is never a seat-wind yakuhai).
+- **Tonpuu:** 3 hands (`E1–E3`: East → West → South).
+- **Hanchan:** 6 hands (`E1–S3`: East/South rounds, 3 seats each).
+- **Random Mode:** Draws uniformly from `{East, South}` round wind × `{East, South, West}` seat wind.
+
+### 3.5 Kita (`北抜き`) Rules & Exact EV Modeling
+Enabled by default in 3P (`rules.sanma_kita = true`, toggleable in **Settings & Packs**; automatically inactive in Chinitsu where `4z` is absent):
+
+- **Game Mechanics:**
+  - Extracting a North (`4z`) tile places it in the **Kita zone**, adds **+1 Dora** (does **not** count as a yaku on its own), and draws a replacement tile from the dead wall (`rinshan_draws`) **without advancing the turn counter**.
+  - Winning on the replacement draw awards **`Yaku::RinshanKaihou` (+1 han)** and does **not** stack with Ippatsu or Haitei.
+  - **Dora / Uradora Stacking:** If a dora or uradora indicator is **`3z` (West)**, making `4z` (North) the dora tile, every extracted Kita tile counts for **an additional +1 dora** (stacking with the Kita dora itself).
+  - Under Riichi, drawing a non-winning `4z` extracts Kita automatically (canceling Ippatsu if still on the first orbit).
+  - The classic `Z` auto-discard-honor hotkey skips `4z` whenever Kita is enabled.
+- **Exact EV Solver Integration (`ev.rs`):**
+  - **Root Action (`kita_candidate`):** Whenever you hold `4z` with Kita enabled, Futari computes the exact EV of calling Kita immediately (expectation over every unseen replacement tile — including immediate `Rinshan Kaihou` Tsumo wins and `eval_hand_13` continuation at the **same** remaining turn count with `kita_dora + 1`) and ranks the **`Kita (北)`** row directly alongside all discard candidates in **What to Discard?**.
+  - **Future Kita Free-Reroll (`eval_hand_13`):** At every future turn in the DP when drawing `4z`, the solver evaluates both extracting Kita (free replacement draw at the same `rem` with `kita_dora + 1`) and keeping/discarding `4z`, taking `max(call_kita, keep_north)` so hands that need `4z` (e.g., Kokushi, Chiitoitsu, Tsuuiisou) keep it while normal hands get the exact EV uplift of future Kita draws.
+  - **Tenpai / Riichi Kita Recursion (`eval_tenpai_riichi_gross`):** While tenpai and not waiting on `4z`, drawing `4z` recursively folds in immediate Rinshan Kaihou Tsumo plus continuation at `kita_dora + 1` (at most 4 levels deep).
+
+### 3.6 Yaku & Hand Editor Adjustments
+- **`Sanshoku Doujun`** is impossible in 3P (since `2m–8m` are removed) and is flagged immediately as incompatible in **"What are the odds...?"**.
+- **Hand Editor** hides `2m–8m` and `0m` from the tile palette in 3P and rejects MPSZ / `.hmr` imports containing `2m–8m`.
+- **Analytics & COM Benchmarks:** Every `HandRecord` stores `sanma: bool` and `kita_count: u8`. **Detailed Analysis** includes a `Players: All / 4P / 3P` filter, and **COM Simulation** benchmarks are keyed separately for `4p` and `3p`.
+
+---
+
+## 4. Known Modeling Scope & Deliberate Simplifications
+
+Futari is currently a **solo training solver** (no simulated opponent hands or live table discards yet). Accordingly, the following effects are intentionally **not** modeled in Realistic Mode:
+
+1. **Opponent Deal-In Risk & Push/Fold:** Realistic Mode measures offensive hand EV (accounting for opponent folding and opponent-win round cutoffs), not expected deal-in loss against an opposing Riichi or open hand.
+2. **Open Calls (`Chii`, `Pon`, `Kan`):** All EV and Yaku Odds calculations assume closed (*menzen*) play (except 3P Kita extraction).
+3. **Opponent Ron on Kita (Chankan-like Kita Ron):** Ignored in the EV solver. Even regular Chankan accounts for only ~0.05% of wins on Tenhou (and Ronning a Kita does not even award the Chankan yaku), so its EV impact is negligible compared to the +1 dora + free draw gain.
+4. **Honba Counters & Riichi Stick Carryover (`Kyoutaku`):** Hand scoring assumes `0` honba and `0` prior table Riichi sticks.
+
+---
+
+## 5. Quick Reference: All Statistical Constants
+
+| Symbol | Default | File | Purpose |
+| --- | --- | --- | --- |
+| `RIICHI_STICK_COST` | `1000.0` | `crates/mahjong-core/src/ev.rs` | Riichi deposit lost on non-winning Riichi hands (`-1000 * (1 - P(win))`) |
+| `DEFAULT_REALISTIC_K_RIICHI` | `2.2` (4P) / `1.80` (3P) | `crates/mahjong-core/src/ev.rs` | Effective draw factor under Riichi (Houou Tsumo/Ron split) |
+| `DEFAULT_REALISTIC_K_DAMA` | `3.0` (4P) / `2.33` (3P) | `crates/mahjong-core/src/ev.rs` | Effective draw factor under Dama (Houou Tsumo/Ron split) |
+| `DEFAULT_REALISTIC_IPPATSU_KEEP` | `0.85` | `crates/mahjong-core/src/ev.rs` | Probability Ippatsu survives opponent calls on turn 1 after Riichi |
+| `houou_opponent_cutoff_hazard` | `[0.01, 0.045, 0.085, 0.105]` | `crates/mahjong-core/src/ev.rs` | 4P Houou per-turn opponent-win cutoff (turns 1–4, 5–8, 9–12, 13–18) |
+| `houou_sanma_opponent_cutoff_hazard` | `[0.015, 0.045, 0.075, 0.085]` | `crates/mahjong-core/src/ev.rs` | 3P Houou Sanma per-turn opponent-win cutoff (turns 1–4, 5–8, 9–12, 13–18) |
+| `wait_ron_weight` | `0.80 / 0.95 / 1.08 / 1.35 / 1.45 / 1.75` | `crates/mahjong-core/src/ev.rs` | Houou tile-class relative Ron multipliers (`4–6`, `3/7`, `2/8`, `1/9`, value honors, guest winds) |
+| `DEFAULT_FURITEN_K` | `3.0` | `crates/mahjong-core/src/ev.rs` | Heuristic opponent draw factor for optional Classic Solo furiten penalty |

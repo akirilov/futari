@@ -168,6 +168,25 @@ pub const fn is_dragon(kind: usize) -> bool {
 }
 
 /// Given a dora indicator tile kind (0..33), returns the dora tile kind (0..33).
+/// In 3-player Mahjong (`sanma == true`), `1m` (0) wraps directly to `9m` (8) since `2m..8m` are absent.
+#[inline]
+pub const fn indicator_to_dora_for(indicator: usize, sanma: bool) -> usize {
+    if sanma && indicator == TILE_1M {
+        return TILE_9M;
+    }
+    indicator_to_dora(indicator)
+}
+
+/// Inverse of `indicator_to_dora_for`: given a dora tile kind, returns its indicator tile kind.
+#[inline]
+pub const fn dora_to_indicator_for(dora: usize, sanma: bool) -> usize {
+    if sanma && dora == TILE_9M {
+        return TILE_1M;
+    }
+    dora_to_indicator(dora)
+}
+
+/// Given a dora indicator tile kind (0..33), returns the dora tile kind (0..33).
 #[inline]
 pub const fn indicator_to_dora(indicator: usize) -> usize {
     match indicator {

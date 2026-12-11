@@ -13,6 +13,7 @@ export const MISTAKE_EV_LOSS_THRESHOLD = 15;
 export function buildVisibleStats(
   doraIndicator: Tile,
   discards: readonly { tile: Tile }[],
+  extraVisibleTiles: readonly Tile[] = [],
 ): { vis: number[]; visAka: number } {
   const vis = new Array<number>(34).fill(0);
   let visAka = 0;
@@ -21,6 +22,10 @@ export function buildVisibleStats(
   for (const d of discards) {
     vis[d.tile.kind] += 1;
     visAka |= tileAkadoraBit(d.tile);
+  }
+  for (const t of extraVisibleTiles) {
+    vis[t.kind] += 1;
+    visAka |= tileAkadoraBit(t);
   }
   return { vis, visAka };
 }

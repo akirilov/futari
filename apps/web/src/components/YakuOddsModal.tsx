@@ -24,6 +24,7 @@ interface YakuOddsModalProps {
   discardedKinds: number[];
   turn: number;
   maxTurns: number;
+  kitaDora?: number;
   rules: Rules;
   settings: AppSettings;
   optimalEv: number | null;
@@ -51,6 +52,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
   discardedKinds,
   turn,
   maxTurns,
+  kitaDora = 0,
   rules,
   settings,
   optimalEv,
@@ -107,6 +109,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
           visible_akadora: visibleAkadora,
           discarded_kinds: discardedKinds,
           turn,
+          kita_dora: kitaDora,
           rules,
           options: evOptions,
           simulations,
@@ -130,6 +133,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
     doraIndicator.kind,
     engine,
     hand14,
+    kitaDora,
     rules,
     selectedYaku,
     settings,
@@ -199,8 +203,12 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                   max: maxTurns,
                   model:
                     settings.evModel === 'realistic_4p' && rules.mode === 'normal'
-                      ? t('mahjong:mode_realistic_4p')
-                      : t('mahjong:mode_normal'),
+                      ? rules.sanma
+                        ? t('mahjong:mode_realistic_3p')
+                        : t('mahjong:mode_realistic_4p')
+                      : rules.sanma
+                        ? t('mahjong:mode_normal_3p')
+                        : t('mahjong:mode_normal'),
                 })}
               </p>
             </div>
@@ -262,20 +270,22 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
               <div className="flex flex-col items-center justify-center py-4 text-center">
                 <p className="max-w-md text-xs opacity-75">{t('mahjong:odds_empty_prompt')}</p>
                 <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-                  {QUICK_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => applyPreset(preset.yaku)}
-                      className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                        isLight
-                          ? 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-emerald-100 hover:border-emerald-500'
-                          : 'border-white/15 bg-white/5 text-slate-200 hover:bg-emerald-500/20 hover:border-emerald-400/50'
-                      }`}
-                    >
-                      {preset.yaku.map((y) => t(`yaku:${y}`, { defaultValue: y })).join(' + ')}
-                    </button>
-                  ))}
+                  {QUICK_PRESETS.filter((p) => !(rules.sanma && p.id === 'sanshoku_doujun')).map(
+                    (preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyPreset(preset.yaku)}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                          isLight
+                            ? 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-emerald-100 hover:border-emerald-500'
+                            : 'border-white/15 bg-white/5 text-slate-200 hover:bg-emerald-500/20 hover:border-emerald-400/50'
+                        }`}
+                      >
+                        {preset.yaku.map((y) => t(`yaku:${y}`, { defaultValue: y })).join(' + ')}
+                      </button>
+                    ),
+                  )}
                 </div>
               </div>
             ) : errorMsg ? (

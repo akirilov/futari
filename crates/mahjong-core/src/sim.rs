@@ -1,10 +1,10 @@
-use crate::ev::{analyze_discards, EvOptions};
+use crate::ev::{analyze_discards_with_kita, EvOptions};
 use crate::rules::{PracticeMode, Rules};
-use crate::scoring::{count_dora, score_hand, ScoreResult, WinContext, Yaku};
+use crate::scoring::{count_dora_for, score_hand, ScoreResult, WinContext, Yaku};
 use crate::shanten::shanten;
 use crate::tile::{
-    indicator_to_dora, is_honor, kind_akadora_bit, HandCounts, Tile, AKA_MAN, AKA_PIN, AKA_SOU,
-    NUM_TILES, TILE_5M, TILE_5P, TILE_5S,
+    indicator_to_dora_for, is_honor, kind_akadora_bit, HandCounts, Tile, AKA_MAN, AKA_PIN, AKA_SOU,
+    NUM_TILES, TILE_5M, TILE_5P, TILE_5S, TILE_NORTH,
 };
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
@@ -17,6 +17,9 @@ use std::collections::BTreeMap;
 pub struct DealtHand {
     pub hand13: Vec<Tile>,
     pub draws: Vec<Tile>,
+    /// Up to 4 dead-wall replacement draws for 3P Kita (北抜き) extractions.
+    #[serde(default)]
+    pub rinshan_draws: Vec<Tile>,
     pub dora_indicator: Tile,
     pub uradora_indicator: Tile,
     pub seed: u64,
@@ -25,15 +28,14 @@ pub struct DealtHand {
 /// Generates a shuffled wall for the active `PracticeMode` and `Rules`, returning a `DealtHand`.
 pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
     let mut rng = SmallRng::seed_from_u64(seed);
-    let mut wall = Vec::with_capacity(rules.mode.wall_tile_count());
+    let mut wall = Vec::with_capacity(rules.wall_tile_count());
 
     for k in 0..NUM_TILES {
-        if !rules.mode.allows_kind(k) {
+        if !rules.allows_kind(k) {
             continue;
         }
-        let has_red = rules.akadora
-            && rules.mode.allows_akadora(k)
-            && matches!(k, TILE_5M | TILE_5P | TILE_5S);
+        let has_red =
+            rules.akadora && rules.allows_akadora(k) && matches!(k, TILE_5M | TILE_5P | TILE_5S);
         if has_red {
             wall.push(Tile::new(k as u8, true));
             for _ in 0..3 {
@@ -50,6 +52,14 @@ pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
 
     let dora_indicator = wall.pop().expect("wall has at least 2 indicator tiles");
     let uradora_indicator = wall.pop().expect("wall has at least 2 indicator tiles");
+    let mut rinshan_draws = Vec::new();
+    if rules.kita_enabled() && rules.allows_kind(TILE_NORTH) {
+        for _ in 0..4 {
+            if let Some(t) = wall.pop() {
+                rinshan_draws.push(t);
+            }
+        }
+    }
     let mut hand13: Vec<Tile> = wall.drain(0..13).collect();
     hand13.sort_by_key(|t| (t.kind, !t.is_red));
 
@@ -59,6 +69,7 @@ pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
     DealtHand {
         hand13,
         draws,
+        rinshan_draws,
         dora_indicator,
         uradora_indicator,
         seed,
@@ -66,18 +77,31 @@ pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
 }
 
 /// Classic HMR `Z` hotkey helper: finds the first isolated honor tile in a 14-tile hand
-/// that is NOT a dora tile (neither dora indicator's dora nor paired/tripled).
-pub fn find_isolated_non_dora_honor(hand14: &HandCounts, dora_indicators: &[u8]) -> Option<Tile> {
+/// that is NOT a dora tile (and skips North `4z` when 3P Kita is enabled).
+pub fn find_isolated_non_dora_honor_for(
+    hand14: &HandCounts,
+    dora_indicators: &[u8],
+    sanma: bool,
+    kita_enabled: bool,
+) -> Option<Tile> {
     let mut is_dora = [false; NUM_TILES];
     for &ind in dora_indicators {
-        is_dora[indicator_to_dora(ind as usize)] = true;
+        is_dora[indicator_to_dora_for(ind as usize, sanma)] = true;
     }
     for k in 27..NUM_TILES {
+        if kita_enabled && k == TILE_NORTH {
+            continue;
+        }
         if is_honor(k) && hand14.counts[k] == 1 && !is_dora[k] {
             return Some(Tile::normal(k as u8));
         }
     }
     None
+}
+
+/// Classic 4-player HMR `Z` hotkey helper.
+pub fn find_isolated_non_dora_honor(hand14: &HandCounts, dora_indicators: &[u8]) -> Option<Tile> {
+    find_isolated_non_dora_honor_for(hand14, dora_indicators, false, false)
 }
 
 /// Complete record of a finished solo hand (persisted in IndexedDB / SQLite and used by 6-tab Detailed Analysis).
@@ -87,6 +111,10 @@ pub struct HandRecord {
     pub timestamp_ms: u64,
     pub profile_id: String,
     pub mode: PracticeMode,
+    #[serde(default)]
+    pub sanma: bool,
+    #[serde(default)]
+    pub kita_count: u8,
     pub preset_name: String,
     pub starting_shanten: i8,
     pub ending_shanten: i8,
@@ -126,6 +154,8 @@ pub enum YakuFilterLogic {
 pub struct AnalysisFilter {
     pub recent_n: Option<usize>,
     pub mode: Option<PracticeMode>,
+    #[serde(default)]
+    pub sanma: Option<bool>,
     pub min_start_shanten: Option<i8>,
     pub max_start_shanten: Option<i8>,
     pub min_end_shanten: Option<i8>,
@@ -206,6 +236,11 @@ pub fn compute_detailed_analysis(
         .filter(|r| {
             if let Some(m) = filter.mode {
                 if r.mode != m {
+                    return false;
+                }
+            }
+            if let Some(s) = filter.sanma {
+                if r.sanma != s {
                     return false;
                 }
             }
@@ -505,6 +540,9 @@ pub fn simulate_single_hand(
     let mut win_result: Option<ScoreResult> = None;
     let mut winning_tile: Option<u8> = None;
     let mut starting_shanten = shanten(&hand.counts);
+    let mut kita_count = 0u8;
+    let mut rinshan_idx = 0usize;
+    let mut ippatsu_canceled = false;
 
     let max_turns = dealt.draws.len() as u8;
     let ev_opts = EvOptions {
@@ -517,37 +555,67 @@ pub fn simulate_single_hand(
 
     for (idx, &draw) in dealt.draws.iter().enumerate() {
         let turn = (idx + 1) as u8;
-        let _ = hand.add_tile(draw);
-        let cur_sh = shanten(&hand.counts);
+        let mut active_draw = draw;
+        let mut is_rinshan_draw = false;
+        let _ = hand.add_tile(active_draw);
+        let mut cur_sh = shanten(&hand.counts);
 
         if turn == 1 {
             starting_shanten = cur_sh;
         }
 
+        // Handle 3P Kita extraction loop (while holding North 4z, unless already winning or Kokushi mode)
+        while rules.kita_enabled()
+            && rules.mode != PracticeMode::Kokushi
+            && cur_sh != -1
+            && hand.counts[TILE_NORTH] > 0
+            && rinshan_idx < dealt.rinshan_draws.len()
+        {
+            if riichi && active_draw.kind != TILE_NORTH as u8 {
+                break;
+            }
+            let _ = hand.remove_tile(Tile::normal(TILE_NORTH as u8));
+            visible_outside[TILE_NORTH] = visible_outside[TILE_NORTH].saturating_add(1).min(4);
+            kita_count = kita_count.saturating_add(1);
+            if riichi {
+                ippatsu_canceled = true;
+            }
+            active_draw = dealt.rinshan_draws[rinshan_idx];
+            rinshan_idx += 1;
+            is_rinshan_draw = true;
+            let _ = hand.add_tile(active_draw);
+            cur_sh = shanten(&hand.counts);
+        }
+
         if cur_sh == -1 {
             // Tsumo win!
-            let dora = count_dora(&hand.counts, &[dora_ind]);
+            let dora = count_dora_for(&hand.counts, &[dora_ind], rules.sanma, kita_count);
             let uradora = if riichi && rules.uradora {
-                count_dora(&hand.counts, &[ura_ind])
+                count_dora_for(&hand.counts, &[ura_ind], rules.sanma, kita_count)
             } else {
                 0
             };
-            let is_ippatsu = riichi && riichi_turn.is_some_and(|rt| turn == rt + 1);
+            let is_ippatsu = riichi
+                && !ippatsu_canceled
+                && !is_rinshan_draw
+                && riichi_turn.is_some_and(|rt| turn == rt + 1);
             let ctx = WinContext {
-                win_tile: draw.kind,
+                win_tile: active_draw.kind,
                 is_tsumo: true,
                 is_riichi: riichi,
                 is_double_riichi: riichi && riichi_turn == Some(1),
                 is_ippatsu,
-                is_haitei: turn == max_turns,
-                is_tenhou: turn == 1 && rules.is_dealer(),
+                is_haitei: turn == max_turns && !is_rinshan_draw,
+                is_rinshan: is_rinshan_draw,
+                is_tenhou: turn == 1 && rules.is_dealer() && !is_rinshan_draw,
                 dora,
                 akadora: hand.akadora_count(),
                 uradora,
+                kita_dora: kita_count,
             };
             win_result = score_hand(&hand.counts, &ctx, rules);
             win_turn = Some(turn);
-            winning_tile = Some(draw.kind);
+            winning_tile = Some(active_draw.kind);
             if tenpai_turn.is_none() {
                 tenpai_turn = Some(turn);
             }
@@ -557,15 +625,16 @@ pub fn simulate_single_hand(
 
         // Choose discard
         let discard = if riichi {
-            draw // Auto-tsumogiri after Riichi
+            active_draw // Auto-tsumogiri after Riichi
         } else {
-            let analysis = analyze_discards(
+            let analysis = analyze_discards_with_kita(
                 &hand,
                 &[dora_ind],
                 &visible_outside,
                 visible_akadora,
                 discarded_mask,
                 turn,
+                kita_count,
                 rules,
                 &ev_opts,
                 None,
@@ -614,6 +683,8 @@ pub fn simulate_single_hand(
         timestamp_ms: 0,
         profile_id: "com".to_string(),
         mode: rules.mode,
+        sanma: rules.sanma,
+        kita_count,
         preset_name: format!("{:?}", rules.preset),
         starting_shanten,
         ending_shanten,
@@ -713,5 +784,101 @@ mod tests {
         assert!(report.expected_value > 500.0);
         assert_eq!(report.tile_stats.len(), NUM_TILES);
         assert_eq!(report.avg_shanten_by_turn.len(), 18);
+    }
+
+    #[test]
+    fn test_sanma_deal_hand_and_simulation() {
+        for mode in [
+            PracticeMode::Normal,
+            PracticeMode::Chinitsu,
+            PracticeMode::Honitsu,
+            PracticeMode::Kokushi,
+        ] {
+            let mut rules = Rules::mahjong_soul();
+            rules.sanma = true;
+            rules.sanma_kita = true;
+            rules.mode = mode;
+            let dealt = deal_hand(&rules, 98765);
+            assert_eq!(dealt.hand13.len(), 13);
+            assert_eq!(dealt.draws.len(), rules.effective_max_turns() as usize);
+            assert_eq!(
+                dealt.rinshan_draws.len(),
+                if rules.kita_enabled() { 4 } else { 0 }
+            );
+            for t in dealt
+                .hand13
+                .iter()
+                .chain(dealt.draws.iter())
+                .chain(dealt.rinshan_draws.iter())
+                .chain([&dealt.dora_indicator, &dealt.uradora_indicator])
+            {
+                assert!(
+                    rules.allows_kind(t.kind as usize),
+                    "mode={:?} dealt disallowed tile kind {}",
+                    mode,
+                    t.kind
+                );
+                // 2m..8m (kinds 1..=7) must never appear in 3P
+                assert!(
+                    !(1..=7).contains(&(t.kind as usize)),
+                    "3P dealt middle manzu kind {}",
+                    t.kind
+                );
+                if t.is_red {
+                    assert!(
+                        t.kind as usize == TILE_5P || t.kind as usize == TILE_5S,
+                        "3P dealt red five for kind {}",
+                        t.kind
+                    );
+                }
+            }
+        }
+
+        // Batch simulation in 3P tags records with sanma=true and extracts Kita
+        let mut sanma_rules = Rules::mahjong_soul();
+        sanma_rules.sanma = true;
+        sanma_rules.sanma_kita = true;
+        let cfg = SimulationConfig {
+            num_hands: 60,
+            ev_shanten_threshold: 1,
+            seed: 777,
+        };
+        let (sanma_records, sanma_report) = run_batch_simulation(&sanma_rules, &cfg);
+        assert_eq!(sanma_records.len(), 60);
+        assert!(sanma_records.iter().all(|r| r.sanma));
+        assert!(
+            sanma_records.iter().any(|r| r.kita_count > 0),
+            "expected COM AI to extract Kita in 3P batch"
+        );
+        assert!(sanma_report.tenpai_rate > 0.5);
+
+        // AnalysisFilter.sanma cleanly partitions mixed 4P + 3P records
+        let four_p_rules = Rules::mahjong_soul();
+        let (mut mixed, _) = run_batch_simulation(
+            &four_p_rules,
+            &SimulationConfig {
+                num_hands: 20,
+                ev_shanten_threshold: 1,
+                seed: 888,
+            },
+        );
+        mixed.extend(sanma_records);
+
+        let only_3p = compute_detailed_analysis(
+            &mixed,
+            &AnalysisFilter {
+                sanma: Some(true),
+                ..Default::default()
+            },
+        );
+        let only_4p = compute_detailed_analysis(
+            &mixed,
+            &AnalysisFilter {
+                sanma: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(only_3p.hands_played, 60);
+        assert_eq!(only_4p.hands_played, 20);
     }
 }

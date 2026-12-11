@@ -33,6 +33,44 @@ const PALETTE_ROWS: Tile[][] = [
   [27, 28, 29, 30, 31, 32, 33].map((k) => ({ kind: k, is_red: false })),
 ];
 
+const SANMA_DEFAULT_HAND: Tile[] = [
+  { kind: 0, is_red: false },
+  { kind: 0, is_red: false },
+  { kind: 12, is_red: false },
+  { kind: 13, is_red: true },
+  { kind: 14, is_red: false },
+  { kind: 19, is_red: false },
+  { kind: 20, is_red: false },
+  { kind: 22, is_red: false },
+  { kind: 23, is_red: false },
+  { kind: 24, is_red: false },
+  { kind: 25, is_red: false },
+  { kind: 27, is_red: false },
+  { kind: 27, is_red: false },
+  { kind: 30, is_red: false },
+];
+
+const FOUR_P_DEFAULT_HAND: Tile[] = [
+  { kind: 1, is_red: false },
+  { kind: 2, is_red: false },
+  { kind: 3, is_red: false },
+  { kind: 12, is_red: false },
+  { kind: 13, is_red: true },
+  { kind: 14, is_red: false },
+  { kind: 19, is_red: false },
+  { kind: 20, is_red: false },
+  { kind: 22, is_red: false },
+  { kind: 23, is_red: false },
+  { kind: 24, is_red: false },
+  { kind: 25, is_red: false },
+  { kind: 27, is_red: false },
+  { kind: 27, is_red: false },
+];
+
+function isDisallowedInSanma(tile: Tile): boolean {
+  return tile.kind >= 1 && tile.kind <= 7;
+}
+
 export const HandEditorView: React.FC<HandEditorViewProps> = ({
   settings,
   onLoadScenario,
@@ -40,28 +78,28 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
   const engine = useMemo(() => getEngine(), []);
+  const isSanma = Boolean(settings.rules.sanma);
 
   const [target, setTarget] = useState<EditTarget>('hand');
-  const [hand, setHand] = useState<Tile[]>([
-    { kind: 1, is_red: false },
-    { kind: 2, is_red: false },
-    { kind: 3, is_red: false },
-    { kind: 12, is_red: false },
-    { kind: 13, is_red: true },
-    { kind: 14, is_red: false },
-    { kind: 19, is_red: false },
-    { kind: 20, is_red: false },
-    { kind: 22, is_red: false },
-    { kind: 23, is_red: false },
-    { kind: 24, is_red: false },
-    { kind: 25, is_red: false },
-    { kind: 27, is_red: false },
-    { kind: 27, is_red: false },
-  ]);
-  const [doraIndicator, setDoraIndicator] = useState<Tile>({ kind: 3, is_red: false });
+  const [hand, setHand] = useState<Tile[]>(() =>
+    isSanma ? SANMA_DEFAULT_HAND : FOUR_P_DEFAULT_HAND,
+  );
+  const [doraIndicator, setDoraIndicator] = useState<Tile>(() =>
+    isSanma ? { kind: 9, is_red: false } : { kind: 3, is_red: false },
+  );
   const [discards, setDiscards] = useState<Tile[]>([]);
   const [turn, setTurn] = useState<number>(6);
-  const [textInput, setTextInput] = useState<string>('234m406p235678s11z');
+  const [textInput, setTextInput] = useState<string>(() =>
+    isSanma ? '11m406p235678s114z' : '234m406p235678s11z',
+  );
+
+  const paletteRows = useMemo(
+    () =>
+      isSanma
+        ? PALETTE_ROWS.map((row) => row.filter((tile) => !isDisallowedInSanma(tile)))
+        : PALETTE_ROWS,
+    [isSanma],
+  );
 
   // Count all tiles currently used across hand + dora + discards
   const usedCounts = useMemo(() => {
@@ -131,6 +169,13 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     try {
       const sc = await engine.parseScenario(textInput);
       const imported = sc.hand.slice(0, 14);
+      if (
+        isSanma &&
+        [...imported, ...sc.dora_indicators, ...sc.discards].some(isDisallowedInSanma)
+      ) {
+        onNotify(t('mahjong:editor_sanma_invalid_tiles'));
+        return;
+      }
       setHand(
         imported.length === 14
           ? [...sortTiles(imported.slice(0, 13)), imported[13]]
@@ -158,6 +203,14 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     try {
       const sc = await engine.parseScenario(content);
       const imported = sc.hand.slice(0, 14);
+      if (
+        isSanma &&
+        [...imported, ...sc.dora_indicators, ...sc.discards].some(isDisallowedInSanma)
+      ) {
+        onNotify(t('mahjong:editor_sanma_invalid_tiles'));
+        e.target.value = '';
+        return;
+      }
       setHand(
         imported.length === 14
           ? [...sortTiles(imported.slice(0, 13)), imported[13]]
@@ -178,6 +231,10 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       onNotify('Please place 13 or 14 tiles in the hand.');
       return;
     }
+    if (isSanma && [...hand, doraIndicator, ...discards].some(isDisallowedInSanma)) {
+      onNotify(t('mahjong:editor_sanma_invalid_tiles'));
+      return;
+    }
     onLoadScenario(
       {
         hand,
@@ -194,6 +251,10 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       onNotify('Place 14 tiles to generate a What-to-Discard quiz link.');
       return;
     }
+    if (isSanma && [...hand, doraIndicator, ...discards].some(isDisallowedInSanma)) {
+      onNotify(t('mahjong:editor_sanma_invalid_tiles'));
+      return;
+    }
     const handMpsz = `${await engine.formatMpsz(hand.slice(0, 13))}${kindToMpsz(hand[13].kind, hand[13].is_red)}`;
     const doraMpsz = kindToMpsz(doraIndicator.kind, doraIndicator.is_red);
     const discardsMpsz = discards.map((t) => kindToMpsz(t.kind, t.is_red)).join('');
@@ -208,6 +269,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       evModel: settings.evModel,
       roundWind: settings.rules.round_wind,
       seatWind: settings.rules.seat_wind,
+      sanma: isSanma || undefined,
     });
     try {
       await navigator.clipboard.writeText(url);
@@ -221,7 +283,14 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     <div className="mx-auto max-w-5xl space-y-4">
       <div className="futari-panel p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-bold">{t('mahjong:editor_title')}</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-bold">{t('mahjong:editor_title')}</h2>
+            {isSanma && (
+              <span className="rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                3P SANMA
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap gap-2">
             <label className="futari-btn-secondary inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs">
               <Upload className="h-3.5 w-3.5" />
@@ -411,7 +480,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
           <div className="text-xs font-semibold opacity-75">
             {t('mahjong:editor_palette_hint', { target: t(`mahjong:editor_target_${target}`) })}
           </div>
-          {PALETTE_ROWS.map((row, rIdx) => (
+          {paletteRows.map((row, rIdx) => (
             <div key={rIdx} className="flex flex-wrap items-center gap-1.5">
               {row.map((tile, cIdx) => {
                 const disabled = target !== 'dora' && !canAddTile(tile);

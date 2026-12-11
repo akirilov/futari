@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Download, Globe, History, Plus, ShieldCheck, Trash2, Upload, User } from 'lucide-react';
 import { APP_VERSION } from '../data/changelog';
 import {
+  effectiveRealisticK,
   getWindSequence,
   pickRandomWinds,
   RULES_PRESETS,
@@ -57,11 +58,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const completion = getPackCompletion(settings.language);
 
+  const isSanma = Boolean(settings.rules.sanma);
+
   const selectPreset = (preset: Exclude<RulePreset, 'custom'>) => {
     onUpdateSettings({
       rules: {
         ...RULES_PRESETS[preset],
         mode: settings.rules.mode,
+        sanma: settings.rules.sanma,
+        sanma_kita: settings.rules.sanma_kita,
+        round_wind: settings.rules.round_wind,
+        seat_wind: settings.rules.seat_wind,
+      },
+    });
+  };
+
+  const toggleSanma = (nextSanma: boolean) => {
+    const nextSeatWind =
+      nextSanma && settings.rules.seat_wind === 'north' ? 'west' : settings.rules.seat_wind;
+    const nextSeq = getWindSequence(settings.windMode, nextSanma);
+    const nextKyokuIndex = nextSeq
+      ? Math.min(settings.windKyokuIndex, nextSeq.length - 1)
+      : settings.windKyokuIndex;
+    const nextSlot = nextSeq ? nextSeq[nextKyokuIndex] : null;
+    onUpdateSettings({
+      windKyokuIndex: nextKyokuIndex,
+      rules: {
+        ...settings.rules,
+        sanma: nextSanma,
+        round_wind: nextSlot ? nextSlot.roundWind : settings.rules.round_wind,
+        seat_wind: nextSlot ? nextSlot.seatWind : nextSeatWind,
       },
     });
   };
@@ -159,6 +185,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 text-xs">
+          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-400/25 bg-amber-500/10 px-3 py-2 font-semibold">
+            <input
+              type="checkbox"
+              checked={isSanma}
+              onChange={(e) => toggleSanma(e.target.checked)}
+              className="rounded accent-amber-400"
+            />
+            <span>{t('mahjong:rule_sanma')}</span>
+          </label>
+          <label
+            className={`flex items-center gap-2 rounded-lg bg-white/5 px-3 py-2 ${
+              isSanma ? 'cursor-pointer' : 'opacity-45'
+            }`}
+          >
+            <input
+              type="checkbox"
+              disabled={!isSanma}
+              checked={Boolean(settings.rules.sanma_kita)}
+              onChange={(e) =>
+                onUpdateSettings({
+                  rules: { ...settings.rules, sanma_kita: e.target.checked },
+                })
+              }
+              className="rounded accent-amber-400"
+            />
+            <span>{t('mahjong:rule_sanma_kita')}</span>
+          </label>
           {(
             [
               ['akadora', 'rule_akadora'],
@@ -195,8 +248,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 [
                   { id: 'fixed' as const, label: t('mahjong:wind_mode_fixed') },
                   { id: 'random' as const, label: t('mahjong:wind_mode_random') },
-                  { id: 'tonpuu' as const, label: t('mahjong:wind_mode_tonpuu') },
-                  { id: 'hanchan' as const, label: t('mahjong:wind_mode_hanchan') },
+                  {
+                    id: 'tonpuu' as const,
+                    label: isSanma
+                      ? t('mahjong:wind_mode_tonpuu_3p')
+                      : t('mahjong:wind_mode_tonpuu'),
+                  },
+                  {
+                    id: 'hanchan' as const,
+                    label: isSanma
+                      ? t('mahjong:wind_mode_hanchan_3p')
+                      : t('mahjong:wind_mode_hanchan'),
+                  },
                 ] as const
               ).map((opt) => (
                 <button
@@ -207,13 +270,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     if (mode === 'fixed') {
                       onUpdateSettings({ windMode: 'fixed' });
                     } else if (mode === 'random') {
-                      const rolled = pickRandomWinds();
+                      const rolled = pickRandomWinds(isSanma);
                       onUpdateSettings({
                         windMode: 'random',
                         rules: { ...settings.rules, ...rolled },
                       });
                     } else {
-                      const first = getWindSequence(mode)![0];
+                      const first = getWindSequence(mode, isSanma)![0];
                       onUpdateSettings({
                         windMode: mode,
                         windKyokuIndex: 0,
@@ -284,9 +347,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <option value="west">
                   {t('mahjong:wind_west')} ({t('mahjong:wind_non_dealer')})
                 </option>
-                <option value="north">
-                  {t('mahjong:wind_north')} ({t('mahjong:wind_non_dealer')})
-                </option>
+                {!isSanma && (
+                  <option value="north">
+                    {t('mahjong:wind_north')} ({t('mahjong:wind_non_dealer')})
+                  </option>
+                )}
               </select>
             </label>
           </div>
@@ -324,14 +389,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <p className="text-[11px] opacity-75">{t('mahjong:furiten_k_help')}</p>
         </div>
 
-        {/* Realistic 4P (Tenhou Houou) EV Model Settings */}
+        {/* Realistic 4P / 3P (Tenhou Houou) EV Model Settings */}
         <div className="rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="rounded-md bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
-                HOUOU 4P
+                {isSanma ? 'HOUOU 3P' : 'HOUOU 4P'}
               </span>
-              <span className="font-bold">{t('mahjong:realistic_banner_title')}</span>
+              <span className="font-bold">
+                {isSanma
+                  ? t('mahjong:realistic_banner_3p_title')
+                  : t('mahjong:realistic_banner_title')}
+              </span>
             </div>
             <button
               type="button"
@@ -340,6 +409,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   realisticFuriten: true,
                   realisticRon: true,
                   realisticCutoff: true,
+                  realisticWaitWeights: true,
                   realisticKRiichi: 2.2,
                   realisticKDama: 3.0,
                   realisticIppatsuKeep: 0.85,
@@ -351,7 +421,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
-          <p className="text-[11px] opacity-80">{t('mahjong:realistic_banner_body')}</p>
+          <p className="text-[11px] opacity-80">
+            {isSanma ? t('mahjong:realistic_banner_3p_body') : t('mahjong:realistic_banner_body')}
+          </p>
 
           <div className="flex flex-wrap gap-4">
             <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
@@ -381,39 +453,76 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
               <span>{t('mahjong:realistic_opt_cutoff')}</span>
             </label>
+            <label
+              className="inline-flex cursor-pointer items-center gap-1.5 font-medium"
+              title={t('mahjong:realistic_opt_wait_weights_hint')}
+            >
+              <input
+                type="checkbox"
+                checked={settings.realisticWaitWeights}
+                disabled={!settings.realisticRon}
+                onChange={(e) => onUpdateSettings({ realisticWaitWeights: e.target.checked })}
+                className="rounded accent-sky-400"
+              />
+              <span>{t('mahjong:realistic_opt_wait_weights')}</span>
+            </label>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <label className="block">
-              <span className="mb-1 block opacity-75">Riichi Draw Factor (k_riichi)</span>
+              <span className="mb-1 block opacity-75">
+                Riichi Draw Factor (k_riichi{isSanma ? ', 3P scaled' : ''})
+              </span>
               <select
                 value={settings.realisticKRiichi}
                 disabled={!settings.realisticRon}
                 onChange={(e) => onUpdateSettings({ realisticKRiichi: Number(e.target.value) })}
                 className="futari-select w-full tabular-nums disabled:opacity-45"
               >
-                <option value={1.8}>1.8 — Very tight defense</option>
-                <option value={2.0}>2.0 — Heavy folding (50/50)</option>
-                <option value={2.2}>2.2 — Houou avg (45% Tsumo)</option>
-                <option value={2.5}>2.5 — Moderate defense</option>
-                <option value={3.0}>3.0 — Light defense</option>
-                <option value={4.0}>4.0 — No folding</option>
+                {(
+                  [
+                    [1.8, 'Very tight defense'],
+                    [2.0, 'Heavy folding'],
+                    [2.2, 'Houou avg (Default)'],
+                    [2.5, 'Moderate defense'],
+                    [3.0, 'Light defense'],
+                    [4.0, 'No folding'],
+                  ] as const
+                ).map(([v, desc]) => (
+                  <option key={v} value={v}>
+                    {isSanma
+                      ? `${effectiveRealisticK(v, true).toFixed(2)} (4P ${v.toFixed(1)}) — ${desc}`
+                      : `${v.toFixed(1)} — ${desc}`}
+                  </option>
+                ))}
               </select>
             </label>
 
             <label className="block">
-              <span className="mb-1 block opacity-75">Dama Draw Factor (k_dama)</span>
+              <span className="mb-1 block opacity-75">
+                Dama Draw Factor (k_dama{isSanma ? ', 3P scaled' : ''})
+              </span>
               <select
                 value={settings.realisticKDama}
                 disabled={!settings.realisticRon}
                 onChange={(e) => onUpdateSettings({ realisticKDama: Number(e.target.value) })}
                 className="futari-select w-full tabular-nums disabled:opacity-45"
               >
-                <option value={2.2}>2.2 — Cautious table</option>
-                <option value={2.5}>2.5 — Alert opponents</option>
-                <option value={3.0}>3.0 — Houou avg (33% Tsumo)</option>
-                <option value={3.5}>3.5 — Loose table</option>
-                <option value={4.0}>4.0 — Naive 4-player</option>
+                {(
+                  [
+                    [2.2, 'Cautious table'],
+                    [2.5, 'Alert opponents'],
+                    [3.0, 'Houou avg (Default)'],
+                    [3.5, 'Loose table'],
+                    [4.0, 'Naive (no folding)'],
+                  ] as const
+                ).map(([v, desc]) => (
+                  <option key={v} value={v}>
+                    {isSanma
+                      ? `${effectiveRealisticK(v, true).toFixed(2)} (4P ${v.toFixed(1)}) — ${desc}`
+                      : `${v.toFixed(1)} — ${desc}`}
+                  </option>
+                ))}
               </select>
             </label>
 

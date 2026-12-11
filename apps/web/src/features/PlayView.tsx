@@ -4,6 +4,7 @@ import { Dice5, Flame, HelpCircle, Sparkles, X } from 'lucide-react';
 import { getEngine } from '../engine/adapter';
 import {
   classifyFuritenRisk,
+  effectiveRealisticK,
   encodeQuizUrl,
   getWindSequence,
   GRADE_SYMBOLS,
@@ -54,6 +55,10 @@ interface GameSnapshot {
   drawn: Tile | null;
   turn: number;
   discards: DiscardEntry[];
+  kitaTiles: Tile[];
+  rinshanIdx: number;
+  lastDrawWasRinshan: boolean;
+  ippatsuCanceled: boolean;
   riichi: boolean;
   riichiFuriten: boolean;
   riichiTurn: number | null;
@@ -64,6 +69,8 @@ interface GameSnapshot {
   finished: 'playing' | 'win' | 'draw';
   scoreResult: ScoreResult | null;
 }
+
+const TILE_NORTH = 30;
 
 interface PlayViewProps {
   isActive?: boolean;
@@ -108,6 +115,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [cursorIdx, setCursorIdx] = useState<number>(13);
 
   const [analysis, setAnalysis] = useState<EnrichedHandAnalysis | null>(null);
+  const [analysisKitaCount, setAnalysisKitaCount] = useState<number>(0);
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [showEvPanel, setShowEvPanel] = useState<boolean>(true);
   const [manualEvTurn, setManualEvTurn] = useState<number | null>(null);
@@ -184,7 +192,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   useEffect(() => {
     setMatchResults({});
-  }, [settings.windMode]);
+  }, [settings.windMode, settings.rules.sanma]);
 
   const startNewHand = useCallback(
     async (
@@ -211,12 +219,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
       let effectiveRules = settings.rules;
       if (!custom && advanceWind) {
+        const isSanma = Boolean(settings.rules.sanma);
         if (settings.windMode === 'random') {
-          const rolled = pickRandomWinds();
+          const rolled = pickRandomWinds(isSanma);
           effectiveRules = { ...settings.rules, ...rolled };
           onUpdateSettings({ rules: effectiveRules });
         } else {
-          const seq = getWindSequence(settings.windMode);
+          const seq = getWindSequence(settings.windMode, isSanma);
           if (seq) {
             const isWrapping = settings.windKyokuIndex >= seq.length - 1;
             const nextIdx = isWrapping ? 0 : settings.windKyokuIndex + 1;
@@ -268,6 +277,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
           placedRed |= rBit;
           safeFutureDraws.push(cand);
         }
+        const safeRinshanDraws: Tile[] = [];
+        for (const cand of d.rinshan_draws ?? []) {
+          const rBit = tileAkadoraBit(cand);
+          if (placedCounts[cand.kind] >= 4) continue;
+          if (rBit !== 0 && (placedRed & rBit) !== 0) continue;
+          placedCounts[cand.kind] += 1;
+          placedRed |= rBit;
+          safeRinshanDraws.push(cand);
+        }
         const customDealt: DealtHand = {
           ...d,
           hand13: h13,
@@ -275,6 +293,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           draws: drawn
             ? [drawn, ...safeFutureDraws.slice(0, Math.max(0, d.draws.length - 1))]
             : safeFutureDraws,
+          rinshan_draws: safeRinshanDraws,
         };
         const all14 = drawn ? [...h13, drawn] : h13;
         const sh = await engine.computeShanten(all14);
@@ -293,6 +312,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
           drawn,
           turn: sc.turn,
           discards: sc.discards.map((tile, idx) => ({ tile, isRiichi: false, turn: idx + 1 })),
+          kitaTiles: [],
+          rinshanIdx: 0,
+          lastDrawWasRinshan: false,
+          ippatsuCanceled: false,
           riichi: false,
           riichiFuriten: false,
           riichiTurn: null,
@@ -344,6 +367,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
         drawn: firstDraw,
         turn: 1,
         discards: [],
+        kitaTiles: [],
+        rinshanIdx: 0,
+        lastDrawWasRinshan: false,
+        ippatsuCanceled: false,
         riichi: false,
         riichiFuriten: false,
         riichiTurn: null,
@@ -378,7 +405,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
     void startNewHand(undefined, true, false);
     return clearAutoTimer;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.rules.mode, settings.rules.akadora]);
+  }, [
+    settings.rules.mode,
+    settings.rules.akadora,
+    settings.rules.sanma,
+    settings.rules.sanma_kita,
+  ]);
 
   // Explicit reset triggered from header logo (clears sticky Quiz mode & deals fresh hand)
   useEffect(() => {
@@ -416,7 +448,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setAnalyzing(true);
       try {
         const all14 = [...game.hand13, game.drawn];
-        const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
+        const { vis, visAka } = buildVisibleStats(
+          dealt.dora_indicator,
+          game.discards,
+          game.kitaTiles,
+        );
         const maxEvShanten = forceDeep
           ? 3
           : quizLocked || !settings.assistEnabled
@@ -424,6 +460,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
             : settings.assistShantenThreshold;
         const evOptions = buildEvOptions(settings, maxEvShanten, 300_000);
         const discardsBeforeKinds = game.discards.map((d) => d.tile.kind);
+        const kitaDora = game.kitaTiles.length;
         const res = await engine.analyzeDiscards({
           hand14: all14,
           dora_indicators: [dealt.dora_indicator.kind],
@@ -431,6 +468,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           visible_akadora: visAka,
           discarded_kinds: discardsBeforeKinds,
           turn: game.turn,
+          kita_dora: kitaDora,
           rules: settings.rules,
           options: evOptions,
         });
@@ -444,12 +482,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
           visibleAkadora: visAka,
           discardsBeforeKinds,
           turn: game.turn,
+          kitaDora,
           canRiichi: !game.riichi && game.turn < dealt.draws.length,
           rules: settings.rules,
           options: evOptions,
         });
         if (analysisReqId.current === reqId) {
           setAnalysis(enriched);
+          setAnalysisKitaCount(kitaDora);
           setCurrentShanten(res.current_shanten);
         }
       } finally {
@@ -472,6 +512,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     game?.turn,
+    game?.kitaTiles.length,
     game?.finished,
     game?.riichi,
     dealt?.seed,
@@ -488,7 +529,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
     settings.realisticKRiichi,
     settings.realisticKDama,
     settings.realisticIppatsuKeep,
+    settings.realisticWaitWeights,
     settings.rules.preset,
+    settings.rules.sanma,
+    settings.rules.sanma_kita,
     settings.rules.round_wind,
     settings.rules.seat_wind,
     settings.rules.kiriage_mangan,
@@ -521,6 +565,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
       timestamp_ms: Date.now(),
       profile_id: settings.activeProfileId,
       mode: settings.rules.mode,
+      sanma: Boolean(settings.rules.sanma),
+      kita_count: game.kitaTiles.length,
       preset_name: settings.rules.preset,
       starting_shanten: startingShanten,
       ending_shanten: endingShanten,
@@ -551,7 +597,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
       seat_wind: settings.rules.seat_wind,
     };
 
-    const seq = getWindSequence(settings.windMode);
+    const isSanma = Boolean(settings.rules.sanma);
+    const seq = getWindSequence(settings.windMode, isSanma);
     if (seq) {
       const kIdx = Math.max(0, Math.min(seq.length - 1, settings.windKyokuIndex));
       const evAnalyzed = game.turnLog.some((tr) => !tr.was_riichi_locked && tr.ev_computed);
@@ -567,10 +614,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
       }));
       if (kIdx === seq.length - 1 && matchEndNotifiedDealRef.current !== dealReqId.current) {
         matchEndNotifiedDealRef.current = dealReqId.current;
+        const rangeLabel =
+          settings.windMode === 'tonpuu'
+            ? isSanma
+              ? 'E1–E3'
+              : 'E1–E4'
+            : isSanma
+              ? 'E1–S3'
+              : 'E1–S4';
         onNotify(
           settings.windMode === 'tonpuu'
-            ? 'Tonpuu complete (E1–E4)! Click Next Hand to start a new Tonpuu.'
-            : 'Hanchan complete (E1–S4)! Click Next Hand to start a new Hanchan.',
+            ? `Tonpuu complete (${rangeLabel})! Click Next Hand to start a new Tonpuu.`
+            : `Hanchan complete (${rangeLabel})! Click Next Hand to start a new Hanchan.`,
         );
       }
     }
@@ -606,6 +661,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     quizPickedTile,
     settings.activeProfileId,
     settings.rules.mode,
+    settings.rules.sanma,
     settings.rules.preset,
     settings.rules.round_wind,
     settings.rules.seat_wind,
@@ -630,9 +686,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
             ? analysis
             : null;
         if (!enrichedRes) {
-          const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
+          const { vis, visAka } = buildVisibleStats(
+            dealt.dora_indicator,
+            game.discards,
+            game.kitaTiles,
+          );
           const evOptions = buildEvOptions(settings, 3, 300_000);
           const discardsBeforeKinds = game.discards.map((d) => d.tile.kind);
+          const kitaDora = game.kitaTiles.length;
           const res = await engine.analyzeDiscards({
             hand14: all14,
             dora_indicators: [dealt.dora_indicator.kind],
@@ -640,6 +701,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
             visible_akadora: visAka,
             discarded_kinds: discardsBeforeKinds,
             turn: game.turn,
+            kita_dora: kitaDora,
             rules: settings.rules,
             options: evOptions,
           });
@@ -652,11 +714,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
             visibleAkadora: visAka,
             discardsBeforeKinds,
             turn: game.turn,
+            kitaDora,
             canRiichi: !game.riichi && game.turn < dealt.draws.length,
             rules: settings.rules,
             options: evOptions,
           });
           setAnalysis(enrichedRes);
+          setAnalysisKitaCount(kitaDora);
         }
         const match = enrichedRes.candidates.find(
           (c) =>
@@ -690,7 +754,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
       let bestAction: TurnActionKind | undefined = undefined;
       let turnGrade: DiscardAnalysis['grade'] | null = null;
 
-      if (analysis && analysis.analysis.turn === game.turn && !game.riichi) {
+      if (
+        analysis &&
+        analysis.analysis.turn === game.turn &&
+        analysisKitaCount === game.kitaTiles.length &&
+        !game.riichi
+      ) {
         const item = analysis.candidates.find(
           (c) =>
             c.cand.discard.kind === discarded.kind && c.cand.discard.is_red === discarded.is_red,
@@ -774,6 +843,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
           drawn: null,
           turn: game.turn,
           discards: nextDiscards,
+          kitaTiles: game.kitaTiles,
+          rinshanIdx: game.rinshanIdx,
+          lastDrawWasRinshan: false,
+          ippatsuCanceled: game.ippatsuCanceled,
           riichi: nextRiichi,
           riichiFuriten: nextRiichiFuriten,
           riichiTurn: nextRiichiTurn,
@@ -793,7 +866,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setCurrentShanten(nextSh);
 
       if (nextSh === -1) {
-        const isIppatsu = nextRiichi && nextRiichiTurn !== null && nextTurn === nextRiichiTurn + 1;
+        const isIppatsu =
+          nextRiichi &&
+          !game.ippatsuCanceled &&
+          nextRiichiTurn !== null &&
+          nextTurn === nextRiichiTurn + 1;
         const scoreResult = await engine.scoreHand({
           hand14: nextAll14,
           win_tile: nextDraw.kind,
@@ -803,7 +880,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
           is_double_riichi: nextRiichi && nextRiichiTurn === 1,
           is_ippatsu: isIppatsu,
           is_haitei: nextTurn === maxDraws,
+          is_rinshan: false,
           is_tenhou: false,
+          kita_dora: game.kitaTiles.length,
           rules: settings.rules,
         });
         playTsumoWinSound(settings.soundEnabled);
@@ -812,6 +891,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
           drawn: nextDraw,
           turn: nextTurn,
           discards: nextDiscards,
+          kitaTiles: game.kitaTiles,
+          rinshanIdx: game.rinshanIdx,
+          lastDrawWasRinshan: false,
+          ippatsuCanceled: game.ippatsuCanceled,
           riichi: nextRiichi,
           riichiFuriten: nextRiichiFuriten,
           riichiTurn: nextRiichiTurn,
@@ -831,6 +914,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
         drawn: nextDraw,
         turn: nextTurn,
         discards: nextDiscards,
+        kitaTiles: game.kitaTiles,
+        rinshanIdx: game.rinshanIdx,
+        lastDrawWasRinshan: false,
+        ippatsuCanceled: game.ippatsuCanceled,
         riichi: nextRiichi,
         riichiFuriten: nextRiichiFuriten,
         riichiTurn: nextRiichiTurn,
@@ -842,10 +929,133 @@ export const PlayView: React.FC<PlayViewProps> = ({
         scoreResult: null,
       });
     },
-    [analysis, currentShanten, dealt, engine, game, onNotify, quizLocked, settings],
+    [
+      analysis,
+      analysisKitaCount,
+      currentShanten,
+      dealt,
+      engine,
+      game,
+      onNotify,
+      quizLocked,
+      settings,
+    ],
   );
 
-  // Auto-tsumogiri loop after Riichi is declared
+  const kitaEnabled =
+    Boolean(settings.rules.sanma) &&
+    Boolean(settings.rules.sanma_kita) &&
+    settings.rules.mode !== 'chinitsu';
+
+  const canCallKita = useMemo(() => {
+    if (
+      !kitaEnabled ||
+      !game ||
+      !dealt ||
+      game.finished !== 'playing' ||
+      !game.drawn ||
+      quizLocked
+    ) {
+      return false;
+    }
+    const rinshanPool = dealt.rinshan_draws ?? [];
+    if (game.kitaTiles.length >= 4 || game.rinshanIdx >= rinshanPool.length) {
+      return false;
+    }
+    if (game.riichi) {
+      return game.drawn.kind === TILE_NORTH;
+    }
+    return game.drawn.kind === TILE_NORTH || game.hand13.some((t) => t.kind === TILE_NORTH);
+  }, [dealt, game, kitaEnabled, quizLocked]);
+
+  const handleKita = useCallback(async () => {
+    if (!canCallKita || !game || !dealt || !game.drawn) return;
+    const rinshanPool = dealt.rinshan_draws ?? [];
+    const replacement = rinshanPool[game.rinshanIdx];
+    if (!replacement) return;
+
+    const all14 = [...game.hand13, game.drawn];
+    // Prefer extracting the drawn North if present (required under Riichi), else first North in hand13
+    const extractIdx =
+      game.drawn.kind === TILE_NORTH
+        ? all14.length - 1
+        : all14.findIndex((t) => t.kind === TILE_NORTH);
+    if (extractIdx < 0) return;
+
+    const extracted = all14[extractIdx];
+    const remaining13 = sortTiles(all14.filter((_, idx) => idx !== extractIdx));
+    const nextKitaTiles = [...game.kitaTiles, extracted];
+    const nextRinshanIdx = game.rinshanIdx + 1;
+    const nextAll14 = [...remaining13, replacement];
+
+    let evLossDelta = 0;
+    if (
+      analysis &&
+      analysis.analysis.turn === game.turn &&
+      analysisKitaCount === game.kitaTiles.length &&
+      !game.riichi &&
+      analysis.kitaCandidate?.ev_computed
+    ) {
+      evLossDelta = analysis.kitaCandidate.ev_loss;
+    }
+
+    setUndoStack((prev) => [...prev, game]);
+    setRedoStack([]);
+    setRiichiArmed(false);
+    setRiichiModal(null);
+    setManualEvTurn(null);
+    playTileDiscardSound(settings.soundEnabled);
+
+    const nextSh = await engine.computeShanten(nextAll14);
+    setCurrentShanten(nextSh);
+
+    if (nextSh === -1) {
+      const scoreResult = await engine.scoreHand({
+        hand14: nextAll14,
+        win_tile: replacement.kind,
+        dora_indicators: [dealt.dora_indicator.kind],
+        uradora_indicators: [dealt.uradora_indicator.kind],
+        is_riichi: game.riichi,
+        is_double_riichi: game.riichi && game.riichiTurn === 1,
+        is_ippatsu: false, // Self-Kita + Rinshan draw never stacks with Ippatsu
+        is_haitei: false,
+        is_rinshan: true,
+        is_tenhou: false,
+        kita_dora: nextKitaTiles.length,
+        rules: settings.rules,
+      });
+      playTsumoWinSound(settings.soundEnabled);
+      setGame({
+        ...game,
+        hand13: remaining13,
+        drawn: replacement,
+        kitaTiles: nextKitaTiles,
+        rinshanIdx: nextRinshanIdx,
+        lastDrawWasRinshan: true,
+        ippatsuCanceled: game.ippatsuCanceled || game.riichi,
+        tenpaiTurn: game.tenpaiTurn ?? game.turn,
+        shantenByTurn: [...game.shantenByTurn, -1],
+        totalEvLoss: game.totalEvLoss + evLossDelta,
+        finished: 'win',
+        scoreResult,
+      });
+      return;
+    }
+
+    setCursorIdx(13);
+    setGame({
+      ...game,
+      hand13: remaining13,
+      drawn: replacement,
+      kitaTiles: nextKitaTiles,
+      rinshanIdx: nextRinshanIdx,
+      lastDrawWasRinshan: true,
+      ippatsuCanceled: game.ippatsuCanceled || game.riichi,
+      totalEvLoss: game.totalEvLoss + evLossDelta,
+    });
+  }, [analysis, analysisKitaCount, canCallKita, dealt, engine, game, settings]);
+
+  // Auto-tsumogiri (and auto-Kita on drawn North in 3P) loop after Riichi is declared
   useEffect(() => {
     clearAutoTimer();
     if (
@@ -859,10 +1069,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
       return;
     }
     autoTimerRef.current = window.setTimeout(() => {
-      void performDiscard(13, false);
+      if (canCallKita && game.drawn?.kind === TILE_NORTH) {
+        void handleKita();
+      } else {
+        void performDiscard(13, false);
+      }
     }, 170);
     return clearAutoTimer;
-  }, [isActive, game, dealt, performDiscard]);
+  }, [isActive, game, dealt, canCallKita, handleKita, performDiscard]);
 
   const handleUndo = useCallback(() => {
     clearAutoTimer();
@@ -912,7 +1126,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       onNotify('Select a discard that leaves your hand in Tenpai to compare Riichi vs. Dama.');
       return;
     }
-    const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
+    const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards, game.kitaTiles);
     const chosenDisc = all14[targetIdx];
     const res = await engine.evaluateRiichi({
       hand13: candidate13,
@@ -921,20 +1135,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
       visible_akadora: visAka,
       discarded_kinds: [...game.discards.map((d) => d.tile.kind), chosenDisc.kind],
       turn: game.turn,
+      kita_dora: game.kitaTiles.length,
       rules: settings.rules,
       options: buildEvOptions(settings, 3, 300_000),
     });
     setRiichiModal(res);
   }, [analysis, cursorIdx, dealt, engine, game, onNotify, settings]);
 
-  // Current-turn analysis snapshot (never show stale EV/badges from a previous turn)
+  // Current-turn analysis snapshot (never show stale EV/badges from a previous turn or pre-Kita state)
   const currentEnriched =
-    analysis && game && analysis.analysis.turn === game.turn ? analysis : null;
+    analysis &&
+    game &&
+    analysis.analysis.turn === game.turn &&
+    analysisKitaCount === game.kitaTiles.length
+      ? analysis
+      : null;
   const currentAnalysis = currentEnriched?.analysis ?? null;
 
   const currentRemainingByKind = useMemo(() => {
     if (!dealt || !game || hand14.length === 0) return undefined;
-    const { vis } = buildVisibleStats(dealt.dora_indicator, game.discards);
+    const { vis } = buildVisibleStats(dealt.dora_indicator, game.discards, game.kitaTiles);
     return computeRemainingCounts(hand14, vis);
   }, [dealt, game, hand14]);
 
@@ -1070,17 +1290,29 @@ export const PlayView: React.FC<PlayViewProps> = ({
         const declare = riichiArmed;
         setRiichiArmed(false);
         void performDiscard(hand14.length - 1, declare);
+      } else if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (canCallKita) {
+          e.preventDefault();
+          void handleKita();
+        }
       } else if (e.key.toLowerCase() === 'z' && !e.ctrlKey && !e.metaKey && dealt) {
         e.preventDefault();
         setRiichiArmed(false);
-        void engine.findIsolatedHonor(hand14, [dealt.dora_indicator.kind]).then((honorTile) => {
-          if (!honorTile) {
-            onNotify('No isolated non-dora honor tile to auto-discard.');
-            return;
-          }
-          const idx = hand14.findIndex((t) => t.kind === honorTile.kind);
-          if (idx >= 0) void performDiscard(idx, false);
-        });
+        void engine
+          .findIsolatedHonor(
+            hand14,
+            [dealt.dora_indicator.kind],
+            Boolean(settings.rules.sanma),
+            kitaEnabled,
+          )
+          .then((honorTile) => {
+            if (!honorTile) {
+              onNotify('No isolated non-dora honor tile to auto-discard.');
+              return;
+            }
+            const idx = hand14.findIndex((t) => t.kind === honorTile.kind);
+            if (idx >= 0) void performDiscard(idx, false);
+          });
       } else if (e.key.toLowerCase() === 'h') {
         e.preventDefault();
         setShowEvPanel((v) => !v);
@@ -1113,15 +1345,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    canCallKita,
     canDeclareRiichi,
     cursorIdx,
     dealt,
     engine,
     game,
     hand14,
+    handleKita,
     handleRedo,
     handleUndo,
     isActive,
+    kitaEnabled,
     onNotify,
     onUpdateSettings,
     openModeHelp,
@@ -1201,6 +1436,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
       evModel: settings.evModel,
       roundWind: settings.rules.round_wind,
       seatWind: settings.rules.seat_wind,
+      sanma: settings.rules.sanma || undefined,
+      kitaCount: game.kitaTiles.length > 0 ? game.kitaTiles.length : undefined,
     });
     try {
       await navigator.clipboard.writeText(url);
@@ -1254,7 +1491,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           onNextHand={() => void startNewHand(undefined, true, true)}
         />
 
-        {/* Dismissable Realistic (4P / Houou) Mode Explainer Banner */}
+        {/* Dismissable Realistic (4P / 3P Houou) Mode Explainer Banner */}
         {settings.rules.mode === 'normal' &&
           settings.evModel === 'realistic_4p' &&
           !settings.realisticBannerDismissed && (
@@ -1262,11 +1499,19 @@ export const PlayView: React.FC<PlayViewProps> = ({
               <div className="space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5 font-bold">
                   <span className="rounded bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
-                    HOUOU 4P
+                    {settings.rules.sanma ? 'HOUOU 3P' : 'HOUOU 4P'}
                   </span>
-                  <span>{t('mahjong:realistic_banner_title')}</span>
+                  <span>
+                    {settings.rules.sanma
+                      ? t('mahjong:realistic_banner_3p_title')
+                      : t('mahjong:realistic_banner_title')}
+                  </span>
                 </div>
-                <p className="leading-relaxed opacity-85">{t('mahjong:realistic_banner_body')}</p>
+                <p className="leading-relaxed opacity-85">
+                  {settings.rules.sanma
+                    ? t('mahjong:realistic_banner_3p_body')
+                    : t('mahjong:realistic_banner_body')}
+                </p>
               </div>
               <button
                 type="button"
@@ -1373,6 +1618,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 seatWind={settings.rules.seat_wind}
                 windMode={settings.windMode}
                 windKyokuIndex={settings.windKyokuIndex}
+                sanma={Boolean(settings.rules.sanma)}
                 onClick={() => setWindModalOpen(true)}
               />
               <span className="rounded-full border border-white/10 bg-black/25 px-2.5 py-0.5 text-[11px] font-medium text-slate-200/85">
@@ -1414,6 +1660,31 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   />
                 )}
               </div>
+              {kitaEnabled && (
+                <div className="flex items-center gap-1.5 border-l border-white/15 pl-3">
+                  <span className="text-[11px] font-semibold text-amber-200/90">
+                    {t('mahjong:kita_zone_label')}
+                    {(game?.kitaTiles.length ?? 0) > 0 ? ` ×${game?.kitaTiles.length}` : ':'}
+                  </span>
+                  {(game?.kitaTiles.length ?? 0) > 0 ? (
+                    <div className="flex items-center gap-0.5">
+                      {game?.kitaTiles.map((kt, idx) => (
+                        <TileView
+                          key={`kita-${idx}`}
+                          tile={kt}
+                          size="xs"
+                          theme={settings.theme}
+                          tileSet={settings.tileSet}
+                          indicesMode={settings.tileIndices}
+                          colorblindMarkers={settings.colorblindMarkers}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-[11px] opacity-45">0</span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1583,6 +1854,21 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   <>{t('mahjong:btn_declare_riichi')} (↑)</>
                 )}
               </button>
+              {kitaEnabled && (
+                <button
+                  type="button"
+                  onClick={() => void handleKita()}
+                  disabled={!canCallKita}
+                  title={t('mahjong:kita_btn_tooltip')}
+                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold shadow transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-35 ${
+                    canCallKita
+                      ? 'bg-amber-400 text-slate-950 ring-1 ring-amber-200/80 hover:bg-amber-300'
+                      : 'bg-amber-500/20 text-amber-100'
+                  }`}
+                >
+                  {t('mahjong:btn_kita')} (K)
+                </button>
+              )}
             </div>
 
             {/* Assist & EV Controls */}
@@ -1671,14 +1957,20 @@ export const PlayView: React.FC<PlayViewProps> = ({
                           }
                           className="futari-select py-0.5 text-xs tabular-nums"
                           aria-label="Riichi Draw Factor (k_riichi)"
-                          title="Riichi opponent draw factor (Houou default k=2.2 ≈ 45% Tsumo / 55% Ron)"
+                          title={
+                            settings.rules.sanma
+                              ? 'Riichi opponent draw factor (3P scales 2 opponents; Houou 3P default k=1.8)'
+                              : 'Riichi opponent draw factor (Houou default k=2.2 ≈ 45% Tsumo / 55% Ron)'
+                          }
                         >
-                          <option value={1.8}>k=1.8</option>
-                          <option value={2.0}>k=2.0</option>
-                          <option value={2.2}>k=2.2</option>
-                          <option value={2.5}>k=2.5</option>
-                          <option value={3.0}>k=3.0</option>
-                          <option value={4.0}>k=4.0</option>
+                          {[1.8, 2.0, 2.2, 2.5, 3.0, 4.0].map((v) => {
+                            const eff = effectiveRealisticK(v, Boolean(settings.rules.sanma));
+                            return (
+                              <option key={v} value={v}>
+                                k={eff.toFixed(1)}
+                              </option>
+                            );
+                          })}
                         </select>
                       )}
                     </div>
@@ -1731,11 +2023,22 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
               {settings.evModel === 'realistic_4p' ? (
                 <p className="text-[11px] leading-snug text-sky-200/85">
-                  {t('mahjong:realistic_calibration_summary', {
-                    kRiichi: settings.realisticKRiichi.toFixed(1),
-                    kDama: settings.realisticKDama.toFixed(1),
-                    ippatsu: Math.round(settings.realisticIppatsuKeep * 100),
-                  })}
+                  {t(
+                    settings.rules.sanma
+                      ? 'mahjong:realistic_calibration_3p_summary'
+                      : 'mahjong:realistic_calibration_summary',
+                    {
+                      kRiichi: effectiveRealisticK(
+                        settings.realisticKRiichi,
+                        Boolean(settings.rules.sanma),
+                      ).toFixed(1),
+                      kDama: effectiveRealisticK(
+                        settings.realisticKDama,
+                        Boolean(settings.rules.sanma),
+                      ).toFixed(1),
+                      ippatsu: Math.round(settings.realisticIppatsuKeep * 100),
+                    },
+                  )}
                 </p>
               ) : (
                 settings.furitenAware && (
@@ -1758,6 +2061,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         currentEnriched={currentEnriched}
         currentRemainingByKind={currentRemainingByKind}
         onToggleShowEvPanel={() => setShowEvPanel((v) => !v)}
+        onCallKita={canCallKita ? () => void handleKita() : undefined}
         onSelectDiscard={(tile) => {
           const tileIdx = hand14.findIndex(
             (ht) => ht.kind === tile.kind && ht.is_red === tile.is_red,
@@ -1776,9 +2080,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
         game &&
         game.drawn &&
         (() => {
-          const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
+          const { vis, visAka } = buildVisibleStats(
+            dealt.dora_indicator,
+            game.discards,
+            game.kitaTiles,
+          );
           const optimalEv =
-            currentEnriched && currentEnriched.candidates.some((c) => c.cand.ev_computed)
+            currentEnriched &&
+            (currentEnriched.candidates.some((c) => c.cand.ev_computed) ||
+              currentEnriched.kitaCandidate?.ev_computed)
               ? currentEnriched.bestEv
               : null;
           return (
@@ -1790,6 +2100,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
               discardedKinds={game.discards.map((d) => d.tile.kind)}
               turn={game.turn}
               maxTurns={dealt.draws.length}
+              kitaDora={game.kitaTiles.length}
               rules={settings.rules}
               settings={settings}
               optimalEv={optimalEv}
@@ -1809,6 +2120,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           seatWind={settings.rules.seat_wind}
           windMode={settings.windMode}
           windKyokuIndex={settings.windKyokuIndex}
+          sanma={Boolean(settings.rules.sanma)}
           theme={settings.theme}
           tileSet={settings.tileSet}
           indicesMode={settings.tileIndices}

@@ -148,11 +148,14 @@ export const App: React.FC = () => {
           hashQuiz.evModel ?? (targetMode === 'normal' ? baseSettings.evModel : 'solo');
         const baseRules =
           hashQuiz.preset !== 'custom' ? RULES_PRESETS[hashQuiz.preset] : baseSettings.rules;
+        const isSanma = Boolean(hashQuiz.sanma);
+        const rawSeat = hashQuiz.seatWind ?? baseRules.seat_wind;
         const nextRules = {
           ...baseRules,
           mode: targetMode,
+          sanma: isSanma,
           round_wind: hashQuiz.roundWind ?? baseRules.round_wind,
-          seat_wind: hashQuiz.seatWind ?? baseRules.seat_wind,
+          seat_wind: isSanma && rawSeat === 'north' ? ('west' as const) : rawSeat,
         };
         const merged: AppSettings = {
           ...baseSettings,
@@ -600,6 +603,7 @@ export const App: React.FC = () => {
                 ['← / →', t('common:shortcut_arrows')],
                 ['↓ / Enter / 1–9,0,-,=', t('common:shortcut_discard')],
                 ['↑ then tile / Right-click / Hold', t('common:shortcut_riichi')],
+                ['K', t('common:shortcut_kita')],
                 ['Space', t('common:shortcut_tsumogiri')],
                 ['Z', t('common:shortcut_honor')],
                 ['F2 / Middle-click', t('common:shortcut_next')],
