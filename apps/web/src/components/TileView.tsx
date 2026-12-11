@@ -9,7 +9,9 @@ import {
   type FuritenRisk,
   type ThemeId,
   type Tile,
+  type TileBackId,
   type TileIndicesMode,
+  type TileSetId,
 } from '../engine/types';
 
 export interface TileViewProps {
@@ -17,6 +19,8 @@ export interface TileViewProps {
   faceDown?: boolean;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'hand' | 'fill';
   theme?: ThemeId;
+  tileSet?: TileSetId;
+  tileBack?: TileBackId;
   indicesMode?: TileIndicesMode;
   colorblindMarkers?: boolean;
   selected?: boolean;
@@ -58,6 +62,8 @@ export const TileView: React.FC<TileViewProps> = ({
   faceDown = false,
   size = 'md',
   theme = 'felt',
+  tileSet,
+  tileBack = 'auto',
   indicesMode = 'off',
   colorblindMarkers = false,
   selected = false,
@@ -89,9 +95,19 @@ export const TileView: React.FC<TileViewProps> = ({
   };
 
   useEffect(() => clearLongPress, []);
-  const variant = theme === 'dark' ? 'black' : 'regular';
+  const effectiveSet: TileSetId = tileSet ?? (theme === 'dark' ? 'black' : 'classic');
+  const setDir = effectiveSet === 'classic' ? 'regular' : effectiveSet;
+  const isDarkFace =
+    effectiveSet === 'black' || effectiveSet === 'black_gold' || effectiveSet === 'midnight_jade';
   const file = faceDown || !tile ? 'Back.svg' : tileSvgFilename(tile);
   const frontFile = 'Front.svg';
+  const mainSrc =
+    faceDown || !tile
+      ? tileBack !== 'auto'
+        ? `/tiles/backs/${tileBack}.svg`
+        : `/tiles/${setDir}/Back.svg`
+      : `/tiles/${setDir}/${file}`;
+  const frontSrc = `/tiles/${setDir}/${frontFile}`;
 
   const showIndex =
     !faceDown &&
@@ -132,7 +148,7 @@ export const TileView: React.FC<TileViewProps> = ({
       {/* Tile Base */}
       {!faceDown && tile && (
         <img
-          src={`/tiles/${variant}/${frontFile}`}
+          src={frontSrc}
           alt=""
           aria-hidden="true"
           draggable={false}
@@ -140,10 +156,12 @@ export const TileView: React.FC<TileViewProps> = ({
         />
       )}
       <img
-        src={`/tiles/${variant}/${file}`}
+        src={mainSrc}
         alt={faceDown || !tile ? 'Tile back' : tileAccessibleName(tile)}
         draggable={false}
-        className="pointer-events-none relative h-[88%] w-[88%] object-contain"
+        className={`pointer-events-none relative object-contain ${
+          faceDown || !tile ? 'h-full w-full drop-shadow' : 'h-[88%] w-[88%]'
+        }`}
       />
 
       {/* Optional Beginner Corner Index */}
@@ -151,7 +169,7 @@ export const TileView: React.FC<TileViewProps> = ({
         <span
           aria-hidden="true"
           className={`pointer-events-none absolute top-0.5 left-0.5 rounded px-0.5 text-[9px] font-bold leading-none ${
-            theme === 'dark'
+            isDarkFace
               ? 'bg-slate-900/90 text-amber-200'
               : 'bg-white/90 text-slate-800 shadow-xs'
           }`}

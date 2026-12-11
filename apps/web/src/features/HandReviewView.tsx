@@ -672,7 +672,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         </p>
         <div className="flex justify-center gap-2">
           <button type="button" onClick={onBack} className="futari-btn-secondary px-4 py-1.5 text-xs">
-            Back
+            {t('common:btn_back')}
           </button>
         </div>
       </div>
@@ -734,7 +734,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back
+            {t('common:btn_back')}
           </button>
 
           <div>
@@ -970,6 +970,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                   tile={doraTile}
                   size="xs"
                   theme={settings.theme}
+                  tileSet={settings.tileSet}
                   indicesMode={settings.tileIndices}
                   colorblindMarkers={settings.colorblindMarkers}
                 />
@@ -980,6 +981,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                       tile={uradoraTile}
                       size="xs"
                       theme={settings.theme}
+                  tileSet={settings.tileSet}
                       indicesMode={settings.tileIndices}
                       colorblindMarkers={settings.colorblindMarkers}
                     />
@@ -1019,6 +1021,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                       tile={currentTurn.chosen_discard}
                       size="xs"
                       theme={settings.theme}
+                  tileSet={settings.tileSet}
                       indicesMode={settings.tileIndices}
                       colorblindMarkers={settings.colorblindMarkers}
                       rotated={currentTurn.declared_riichi}
@@ -1053,6 +1056,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         tile={bestTile}
                         size="xs"
                         theme={settings.theme}
+                  tileSet={settings.tileSet}
                         indicesMode={settings.tileIndices}
                         colorblindMarkers={settings.colorblindMarkers}
                         rotated={bestAction === 'riichi'}
@@ -1122,6 +1126,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                           tile={d.tile}
                           size="xs"
                           theme={settings.theme}
+                  tileSet={settings.tileSet}
                           indicesMode={settings.tileIndices}
                           colorblindMarkers={settings.colorblindMarkers}
                           rotated={d.isRiichi}
@@ -1202,6 +1207,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             tile={tile}
                             size="fill"
                             theme={settings.theme}
+                  tileSet={settings.tileSet}
                             indicesMode={settings.tileIndices}
                             colorblindMarkers={settings.colorblindMarkers}
                             selected={isYou}
@@ -1517,6 +1523,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                 tile={cand.discard}
                                 size="xs"
                                 theme={settings.theme}
+                  tileSet={settings.tileSet}
                                 indicesMode={settings.tileIndices}
                                 colorblindMarkers={settings.colorblindMarkers}
                                 rotated={isChosenRow && currentTurn.declared_riichi}
@@ -1631,6 +1638,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                               remainingByKind={reviewRemainingByKind}
                               maxInline={5}
                               theme={settings.theme}
+                  tileSet={settings.tileSet}
                               indicesMode={settings.tileIndices}
                               colorblindMarkers={settings.colorblindMarkers}
                             />

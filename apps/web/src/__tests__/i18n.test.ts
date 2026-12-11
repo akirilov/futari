@@ -6,6 +6,14 @@ import {
 } from '../i18n/schema';
 import { encodeQuizUrl, parseQuizHash } from '../engine/types';
 import { escapeCsvCell } from '../storage/db';
+import enCommon from '@locales/en/common.json';
+import enMahjong from '@locales/en/mahjong.json';
+import enYaku from '@locales/en/yaku.json';
+import enGlossary from '@locales/en/glossary.json';
+import jaCommon from '@locales/ja/common.json';
+import jaMahjong from '@locales/ja/mahjong.json';
+import jaYaku from '@locales/ja/yaku.json';
+import jaGlossary from '@locales/ja/glossary.json';
 
 describe('Language Pack Schema, Security & Translator Tools', () => {
   const baseEn = {
@@ -113,5 +121,18 @@ describe('Language Pack Schema, Security & Translator Tools', () => {
     expect(escapeCsvCell('-2+3')).toBe('"\'-2+3"');
     expect(escapeCsvCell('@SUM(A1)')).toBe('"\'@SUM(A1)"');
     expect(escapeCsvCell('Normal "Player"')).toBe('"Normal ""Player"""');
+  });
+
+  it('maintains 100% key parity between bundled English and Japanese locales', () => {
+    const stats = computePackCompletion(
+      { common: enCommon, mahjong: enMahjong, yaku: enYaku },
+      { common: jaCommon, mahjong: jaMahjong, yaku: jaYaku },
+    );
+    expect(stats.missingCount).toBe(0);
+    expect(stats.percent).toBe(100);
+    expect(Object.keys(jaCommon).sort()).toEqual(Object.keys(enCommon).sort());
+    expect(Object.keys(jaMahjong).sort()).toEqual(Object.keys(enMahjong).sort());
+    expect(Object.keys(jaYaku).sort()).toEqual(Object.keys(enYaku).sort());
+    expect(Object.keys(jaGlossary).sort()).toEqual(Object.keys(enGlossary).sort());
   });
 });

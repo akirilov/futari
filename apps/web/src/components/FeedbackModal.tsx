@@ -200,7 +200,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <MessageSquarePlus className="h-5 w-5 text-emerald-400" />
-            <h2 className="text-base font-bold">Send Feedback / Report a Bug</h2>
+            <h2 className="text-base font-bold">{t('common:feedback_title')}</h2>
           </div>
           <button
             type="button"
@@ -216,9 +216,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
           <div className="space-y-4 py-6 text-center">
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" />
             <div>
-              <h3 className="text-base font-bold text-emerald-200">Feedback Received!</h3>
+              <h3 className="text-base font-bold text-emerald-200">{t('common:feedback_received')}</h3>
               <p className="mt-1 text-xs opacity-75">
-                Reference ID: <span className="font-mono font-semibold">{submittedId}</span>
+                {t('common:feedback_ref_id')}: <span className="font-mono font-semibold">{submittedId}</span>
               </p>
             </div>
             <div className="flex justify-center gap-2">
@@ -227,7 +227,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 onClick={resetForm}
                 className="futari-btn-secondary px-4 py-1.5 text-xs"
               >
-                Submit Another
+                {t('common:feedback_submit_another')}
               </button>
               <button
                 type="button"
@@ -237,7 +237,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 }}
                 className="futari-btn-primary px-4 py-1.5 text-xs"
               >
-                Done
+                {t('common:btn_done')}
               </button>
             </div>
           </div>
@@ -259,7 +259,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block">
-                <span className="mb-1 block font-semibold opacity-80">Category</span>
+                <span className="mb-1 block font-semibold opacity-80">{t('common:feedback_category')}</span>
                 <select
                   value={category}
                   onChange={(e) =>
@@ -269,31 +269,31 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   }
                   className="futari-select w-full"
                 >
-                  <option value="bug">Bug Report</option>
-                  <option value="ev_scoring">EV / Scoring Question</option>
-                  <option value="feature">Feature Request</option>
-                  <option value="translation">Translation / Localization</option>
-                  <option value="other">General Feedback</option>
+                  <option value="bug">{t('common:feedback_cat_bug')}</option>
+                  <option value="ev_scoring">{t('common:feedback_cat_ev')}</option>
+                  <option value="feature">{t('common:feedback_cat_feature')}</option>
+                  <option value="translation">{t('common:feedback_cat_translation')}</option>
+                  <option value="other">{t('common:feedback_cat_other')}</option>
                 </select>
               </label>
 
               <label className="block">
                 <span className="mb-1 block font-semibold opacity-80">
-                  Contact (optional)
+                  {t('common:feedback_contact')}
                 </span>
                 <input
                   type="text"
                   maxLength={120}
                   value={contact}
                   onChange={(e) => setContact(e.target.value)}
-                  placeholder="Discord handle, GitHub, or email"
+                  placeholder={t('common:feedback_contact_placeholder')}
                   className="futari-input w-full"
                 />
               </label>
             </div>
 
             <label className="block">
-              <span className="mb-1 block font-semibold opacity-80">Summary *</span>
+              <span className="mb-1 block font-semibold opacity-80">{t('common:feedback_summary')}</span>
               <input
                 type="text"
                 required
@@ -301,13 +301,13 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 maxLength={120}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Brief summary of the bug or suggestion"
+                placeholder={t('common:feedback_summary_placeholder')}
                 className="futari-input w-full"
               />
             </label>
 
             <label className="block">
-              <span className="mb-1 block font-semibold opacity-80">Details *</span>
+              <span className="mb-1 block font-semibold opacity-80">{t('common:feedback_details')}</span>
               <textarea
                 required
                 minLength={5}
@@ -315,7 +315,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="What happened, what did you expect, and any steps or hand MPSZ to reproduce?"
+                placeholder={t('common:feedback_details_placeholder')}
                 className="futari-input w-full resize-y"
               />
             </label>
@@ -323,7 +323,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             {/* Screenshot Dropzone + Paste Support */}
             <div>
               <span className="mb-1 block font-semibold opacity-80">
-                Screenshots (optional — up to 3 PNG/JPEG/WebP, max 5 MB each; supports Ctrl+V paste)
+                {t('common:feedback_screenshots')}
               </span>
               <div
                 onDragOver={(e) => {
@@ -342,9 +342,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
               >
                 <ImagePlus className="mb-1 h-5 w-5 opacity-70" />
                 <span className="opacity-80">
-                  Drag &amp; drop, paste with <kbd className="rounded bg-white/10 px-1">Ctrl+V</kbd>, or{' '}
+                  {t('common:feedback_drop_hint')}{' '}
                   <label className="cursor-pointer font-bold text-emerald-300 underline">
-                    browse files
+                    {t('common:feedback_browse_files')}
                     <input
                       type="file"
                       accept="image/png,image/jpeg,image/webp"
@@ -397,7 +397,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   onChange={(e) => setIncludeContext(e.target.checked)}
                   className="rounded accent-emerald-500"
                 />
-                <span>Attach non-personal diagnostic context (mode, preset, screen size, language)</span>
+                <span>{t('common:feedback_attach_context')}</span>
               </label>
               {includeContext && (
                 <div className="mt-1.5 break-all font-mono text-[10px] opacity-65">
@@ -426,7 +426,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 className="futari-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-xs disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />
-                {submitting ? 'Submitting...' : 'Submit Feedback'}
+                {submitting ? t('common:feedback_submitting') : t('common:feedback_submit')}
               </button>
             </div>
           </form>

@@ -7,7 +7,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -17,6 +17,25 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.4.0',
+    date: '2026-12-11',
+    title: 'Tile Sets, Japanese UI & Yaku Odds Calculator',
+    major: [
+      '7 Alternate Tile Sets & 6 Tile Backs: switch tile face graphics (Classic Ivory, Obsidian Black, Black & Gold, Vintage Bone, Midnight Jade, Sakura Blossom, Colorblind Safe) and tile back colors independently of your table theme in Settings, alongside a quick Corner Indices selector.',
+      'Full Built-in Japanese (日本語) Language Support: complete Japanese localization across the entire interface (including Japanese yaku names and glossary tooltips) with a compact EN / 日本語 toggle in the top header bar.',
+      '"What are the odds...?" Yaku Chasing Calculator: click "Odds?" on the table to pick any target yaku or multi-yaku combo and live-calculate your Target Win %, Tenpai %, Average Value, Chasing EV vs. normal optimal EV, and Best Chasing Discard via Rust/WASM guided rollouts.',
+    ],
+    minor: [
+      'Reordered Play mode pills so Realistic (4P) is first, and renamed "Normal (136)" to "Classic (136)".',
+      'Corner indices now default to All Tiles for new users, with Authentic (Off) and Characters & Honors one click away.',
+      'Updated the Kokushi (52) mode tooltip to highlight pivoting between Kokushi Musou and pairs/triplets Yakuman or Honroutou.',
+      'Added keyboard shortcut "A" to toggle Assist Mode on the fly.',
+    ],
+    bugfixes: [
+      'Localized mode labels in Detailed Analysis Run History so Classic mode no longer displays raw "normal".',
+    ],
+  },
   {
     version: '0.3.0',
     date: '2026-12-11',

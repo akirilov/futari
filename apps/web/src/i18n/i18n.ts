@@ -11,6 +11,13 @@ import enTermsRomaji from '@locales/en/terms/romaji.json';
 import enTermsTranslated from '@locales/en/terms/translated.json';
 import enTermsJpKanji from '@locales/en/terms/jp_kanji.json';
 
+import jaManifest from '@locales/ja/manifest.json';
+import jaCommon from '@locales/ja/common.json';
+import jaMahjong from '@locales/ja/mahjong.json';
+import jaYaku from '@locales/ja/yaku.json';
+import jaGlossary from '@locales/ja/glossary.json';
+import jaTermsJpKanji from '@locales/ja/terms/jp_kanji.json';
+
 import type { TerminologyPreset } from '../engine/types';
 import { db } from '../storage/db';
 import {
@@ -35,6 +42,16 @@ const EN_TERMS_BY_PRESET: Record<TerminologyPreset, Record<string, string>> = {
   jp_kanji: enTermsJpKanji as Record<string, string>,
 };
 
+export const JA_BASE_RESOURCES = {
+  common: jaCommon as Record<string, string>,
+  mahjong: jaMahjong as Record<string, string>,
+  yaku: jaYaku as Record<string, string>,
+};
+
+const JA_TERMS_KANJI = jaTermsJpKanji as Record<string, string>;
+
+const BUILTIN_PACK_IDS = new Set(['en', 'ja']);
+
 const registry = new Map<string, LanguagePack>();
 
 registry.set('en', {
@@ -48,7 +65,22 @@ registry.set('en', {
   terms: EN_TERMS_BY_PRESET,
 });
 
-// Synchronously initialize i18next with bundled English resources BEFORE React renders
+registry.set('ja', {
+  manifest: jaManifest as LanguagePackManifest,
+  namespaces: {
+    common: JA_BASE_RESOURCES.common,
+    mahjong: JA_BASE_RESOURCES.mahjong,
+    yaku: JA_BASE_RESOURCES.yaku,
+    glossary: jaGlossary as Record<string, GlossaryEntry>,
+  },
+  terms: {
+    romaji: JA_TERMS_KANJI,
+    translated: JA_TERMS_KANJI,
+    jp_kanji: JA_TERMS_KANJI,
+  },
+});
+
+// Synchronously initialize i18next with bundled English & Japanese resources BEFORE React renders
 // so useTranslation() never encounters an uninitialized instance.
 void i18n
   .use(ICU)
@@ -72,6 +104,12 @@ void i18n
         yaku: EN_BASE_RESOURCES.yaku,
         terms: EN_TERMS_BY_PRESET.romaji,
       },
+      ja: {
+        common: JA_BASE_RESOURCES.common,
+        mahjong: JA_BASE_RESOURCES.mahjong,
+        yaku: JA_BASE_RESOURCES.yaku,
+        terms: JA_TERMS_KANJI,
+      },
     },
   });
 
@@ -85,7 +123,7 @@ export async function initI18n(
     for (const item of stored) {
       try {
         const pack = parseAndValidateLanguagePack(item.rawJson);
-        if (pack.manifest.id.toLowerCase() === 'en') continue;
+        if (BUILTIN_PACK_IDS.has(pack.manifest.id.toLowerCase())) continue;
         registerPackInMemory(pack, initialTerminology);
       } catch {
         // Ignore corrupted persisted pack
@@ -139,8 +177,10 @@ export async function importExternalLanguagePack(
   terminology: TerminologyPreset,
 ): Promise<LanguagePack> {
   const pack = parseAndValidateLanguagePack(rawJson);
-  if (pack.manifest.id.toLowerCase() === 'en') {
-    throw new Error('Cannot overwrite built-in "en" pack; use a distinct manifest.id.');
+  if (BUILTIN_PACK_IDS.has(pack.manifest.id.toLowerCase())) {
+    throw new Error(
+      `Cannot overwrite built-in "${pack.manifest.id}" pack; use a distinct manifest.id.`,
+    );
   }
   await db.languagePacks.put({
     id: pack.manifest.id,
@@ -157,7 +197,7 @@ export async function removeExternalLanguagePack(
   id: string,
   terminology: TerminologyPreset,
 ): Promise<void> {
-  if (id === 'en') return;
+  if (BUILTIN_PACK_IDS.has(id.toLowerCase())) return;
   await db.languagePacks.delete(id);
   registry.delete(id);
   for (const ns of ['common', 'mahjong', 'yaku', 'terms']) {

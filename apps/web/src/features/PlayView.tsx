@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import {
   Copy,
+  Dice5,
   Flame,
   HelpCircle,
   History,
@@ -48,6 +49,7 @@ import { buildEvOptions, saveHandRecord, updateHandRecord } from '../storage/db'
 import { TileView } from '../components/TileView';
 import { UkeirePopover } from '../components/UkeirePopover';
 import { TableWindBadge, TableWindModal } from '../components/TableWindBadge';
+import { YakuOddsModal } from '../components/YakuOddsModal';
 import { playRiichiSound, playTileDiscardSound, playTsumoWinSound } from '../components/sound';
 import { Term } from '../i18n/Term';
 
@@ -87,29 +89,6 @@ interface PlayViewProps {
 
 type ModeHelpId = 'normal' | 'realistic_4p' | 'chinitsu' | 'honitsu' | 'kokushi';
 
-const MODE_HELP_CONTENT: Record<ModeHelpId, { title: string; body: string }> = {
-  normal: {
-    title: 'Normal (136) — Classic Solo Trainer',
-    body: 'Full 136-tile deck (manzu, pinzu, souzu, honors). Evaluates optimal tile efficiency and expected value assuming solo self-draw (Tsumo-only) play, matching classic Hitori Mahjong Renshuki.',
-  },
-  realistic_4p: {
-    title: 'Realistic 4P Mode (Tenhou Houou Calibration)',
-    body: 'Full 136-tile deck modeling elite 4-player Houou opponents: closed Ron scoring without free Menzen Tsumo (yaku required to Ron), Riichi k=2.2 (~45% Tsumo / 55% Ron under defense), Dama k=3.0 (~33% Tsumo / 67% Ron), 85% unbroken Ippatsu, Tsumo-only furiten waits, and opponent-win round cutoff.',
-  },
-  chinitsu: {
-    title: 'Chinitsu (36) — Pure Flush Drill',
-    body: 'Single-suit 36-tile deck (1–9m only). Focused drill for mastering complex multi-sided waits (tamenchan), full-flush shape recognition, and high-value closed hand building.',
-  },
-  honitsu: {
-    title: 'Honitsu (64) — Half-Flush Drill',
-    body: 'Single suit plus all 7 honor tiles (64 tiles total). Trains balancing suit shapes with yakuhai/wind triplets, pair selection, and Chinitsu vs. Honitsu transitions.',
-  },
-  kokushi: {
-    title: 'Kokushi (52) — Thirteen Orphans Drill',
-    body: 'Terminals and honors only (13 tile kinds, 52 tiles total). Practices spotting Kokushi Musou draws, maximizing terminal/honor acceptance, and timing Yakuman chases.',
-  },
-};
-
 function clearUrlHashIfPresent(): void {
   if (typeof window !== 'undefined' && window.location.hash) {
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
@@ -147,6 +126,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [riichiArmed, setRiichiArmed] = useState<boolean>(false);
   const [riichiModal, setRiichiModal] = useState<RiichiDecisionResult | null>(null);
   const [windModalOpen, setWindModalOpen] = useState<boolean>(false);
+  const [oddsModalOpen, setOddsModalOpen] = useState<boolean>(false);
   const [openModeHelp, setOpenModeHelp] = useState<ModeHelpId | null>(null);
   const [quizLocked, setQuizLocked] = useState<boolean>(false);
   const [quizPickedTile, setQuizPickedTile] = useState<Tile | null>(null);
@@ -252,6 +232,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setManualEvTurn(null);
       setRiichiArmed(false);
       setRiichiModal(null);
+      setOddsModalOpen(false);
       setUndoStack([]);
       setRedoStack([]);
       setQuizPickedTile(null);
@@ -1031,7 +1012,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   useEffect(() => {
     if (!isActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (windModalOpen) return;
+      if (windModalOpen || oddsModalOpen) return;
       if (riichiModal) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -1175,6 +1156,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     settings.rules,
     startNewHand,
     windModalOpen,
+    oddsModalOpen,
   ]);
 
   // Live Quiz pick feedback (re-evaluates automatically whenever EV toggles change)
@@ -1258,7 +1240,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       className="grid grid-cols-1 gap-4 xl:grid-cols-12"
       onMouseDown={(e) => {
         // Middle-click anywhere on play surface advances to next hand (HMR parity)
-        if (e.button === 1 && !windModalOpen && !riichiModal) {
+        if (e.button === 1 && !windModalOpen && !riichiModal && !oddsModalOpen) {
           e.preventDefault();
           void startNewHand(undefined, true, true);
         }
@@ -1272,17 +1254,6 @@ export const PlayView: React.FC<PlayViewProps> = ({
             {(
               [
                 {
-                  id: 'normal' as ModeHelpId,
-                  label: t('mahjong:mode_normal'),
-                  active: settings.rules.mode === 'normal' && settings.evModel === 'solo',
-                  accent: 'emerald' as const,
-                  onSelect: () =>
-                    onUpdateSettings({
-                      evModel: 'solo',
-                      rules: { ...settings.rules, mode: 'normal' },
-                    }),
-                },
-                {
                   id: 'realistic_4p' as ModeHelpId,
                   label: t('mahjong:mode_realistic_4p'),
                   active: settings.rules.mode === 'normal' && settings.evModel === 'realistic_4p',
@@ -1290,6 +1261,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   onSelect: () =>
                     onUpdateSettings({
                       evModel: 'realistic_4p',
+                      rules: { ...settings.rules, mode: 'normal' },
+                    }),
+                },
+                {
+                  id: 'normal' as ModeHelpId,
+                  label: t('mahjong:mode_normal'),
+                  active: settings.rules.mode === 'normal' && settings.evModel === 'solo',
+                  accent: 'emerald' as const,
+                  onSelect: () =>
+                    onUpdateSettings({
+                      evModel: 'solo',
                       rules: { ...settings.rules, mode: 'normal' },
                     }),
                 },
@@ -1398,7 +1380,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     openModeHelp === 'realistic_4p' ? 'text-sky-300' : 'text-emerald-300'
                   }`}
                 >
-                  {MODE_HELP_CONTENT[openModeHelp].title}
+                  {t(`mahjong:mode_help_${openModeHelp}_title`)}
                 </span>
                 <button
                   type="button"
@@ -1410,7 +1392,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 </button>
               </div>
               <p className="leading-relaxed text-slate-200/95">
-                {MODE_HELP_CONTENT[openModeHelp].body}
+                {t(`mahjong:mode_help_${openModeHelp}_body`)}
               </p>
               {openModeHelp === 'realistic_4p' &&
                 settings.evModel === 'realistic_4p' &&
@@ -1423,7 +1405,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     }}
                     className="mt-2 inline-block text-[11px] font-semibold text-sky-300 underline hover:text-sky-200 cursor-pointer"
                   >
-                    Show top banner again
+                    {t('mahjong:realistic_show_banner_again')}
                   </button>
                 )}
             </div>
@@ -1474,7 +1456,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 }`}
               >
                 <History className="h-3.5 w-3.5" />
-                Last Run
+                {t('mahjong:btn_last_run')}
               </button>
             )}
             <button
@@ -1526,7 +1508,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 onClick={() => void startNewHand(undefined, true)}
                 className="rounded border border-amber-300/40 bg-black/25 px-2.5 py-1 text-xs font-semibold text-amber-100 hover:bg-black/40 cursor-pointer"
               >
-                Exit Quiz
+                {t('mahjong:editor_quiz_exit')}
               </button>
               <button
                 type="button"
@@ -1539,7 +1521,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 }}
                 className="rounded bg-amber-400 px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-amber-300 cursor-pointer"
               >
-                Reveal Answer
+                {t('mahjong:editor_quiz_reveal')}
               </button>
             </div>
           </div>
@@ -1626,6 +1608,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     tile={dealt.dora_indicator}
                     size="sm"
                     theme={settings.theme}
+                    tileSet={settings.tileSet}
                     indicesMode={settings.tileIndices}
                     colorblindMarkers={settings.colorblindMarkers}
                   />
@@ -1641,6 +1624,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     faceDown={!(game?.finished === 'win' && game.riichi && settings.rules.uradora)}
                     size="sm"
                     theme={settings.theme}
+                    tileSet={settings.tileSet}
+                    tileBack={settings.tileBack}
                     indicesMode={settings.tileIndices}
                     colorblindMarkers={settings.colorblindMarkers}
                   />
@@ -1652,11 +1637,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
           {/* 6-Tile-Per-Row Discard River */}
           <div className="mb-6 min-h-[136px] rounded-xl bg-black/20 p-3" dir="ltr">
             <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] opacity-60">
-              <span>Discards (River)</span>
-              <span className="hidden sm:inline">
-                Click / ↓: Discard · Right-click or ↑ then tile: Riichi · Z: Auto-Honor
-              </span>
-              <span className="sm:hidden">Tap: Discard · Tap Riichi or hold tile: Riichi</span>
+              <span>{t('mahjong:discards_river')}</span>
+              <span className="hidden sm:inline">{t('mahjong:controls_hint_desktop')}</span>
+              <span className="sm:hidden">{t('mahjong:controls_hint_mobile')}</span>
             </div>
             <div className="flex flex-col gap-1.5">
               {[0, 6, 12].map((rowStart) => {
@@ -1670,6 +1653,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                         tile={entry.tile}
                         size="sm"
                         theme={settings.theme}
+                        tileSet={settings.tileSet}
                         indicesMode={settings.tileIndices}
                         colorblindMarkers={settings.colorblindMarkers}
                         rotated={entry.isRiichi}
@@ -1742,8 +1726,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       </span>
                     </div>
                     <p className="mt-0.5 text-[11px] text-emerald-100/80">
-                      Press Next Hand to start a new{' '}
-                      {settings.windMode === 'tonpuu' ? 'Tonpuu' : 'Hanchan'} from East 1.
+                      {settings.windMode === 'tonpuu'
+                        ? t('mahjong:wind_press_next_tonpuu')
+                        : t('mahjong:wind_press_next_hanchan')}
                     </p>
                   </div>
                 )}
@@ -1843,10 +1828,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     >
                       {isFinalKyoku
                         ? settings.windMode === 'tonpuu'
-                          ? 'Start New Tonpuu (Enter / F2)'
-                          : 'Start New Hanchan (Enter / F2)'
+                          ? t('mahjong:wind_next_new_tonpuu')
+                          : t('mahjong:wind_next_new_hanchan')
                         : nextKyokuSlot
-                          ? `Next: ${nextKyokuSlot.fullLabel} (Enter / F2)`
+                          ? `${t('common:btn_new_hand')}: ${nextKyokuSlot.shortLabel} (Enter / F2)`
                           : `${t('common:btn_new_hand')} (Enter / F2)`}
                     </button>
                   </div>
@@ -1860,7 +1845,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
             <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-rose-400/60 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100">
               <span className="inline-flex items-center gap-1.5">
                 <Flame className="h-3.5 w-3.5 text-rose-300" />
-                Riichi armed — pick a tile to discard (click anywhere else or press Esc to cancel)
+                {t('mahjong:riichi_armed_banner')}
               </span>
             </div>
           )}
@@ -1882,6 +1867,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     tile={tile}
                     size="hand"
                     theme={settings.theme}
+                    tileSet={settings.tileSet}
                     indicesMode={settings.tileIndices}
                     colorblindMarkers={settings.colorblindMarkers}
                     selected={game?.finished === 'playing' && !game.riichi && cursorIdx === idx}
@@ -1944,6 +1930,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setOddsModalOpen(true)}
+                disabled={game?.finished !== 'playing' || !game?.drawn || quizLocked}
+                title={t('mahjong:odds_modal_title')}
+                className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-40"
+              >
+                <Dice5 className="h-3.5 w-3.5 text-amber-400" />
+                {t('mahjong:btn_yaku_odds')}
+              </button>
+              <button
+                type="button"
                 data-riichi-control
                 aria-pressed={riichiArmed}
                 onClick={() => setRiichiArmed((v) => !v)}
@@ -1957,7 +1953,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 {riichiArmed ? (
                   <>
                     <Flame className="h-3.5 w-3.5" />
-                    Cancel Riichi
+                    {t('mahjong:btn_cancel_riichi')}
                   </>
                 ) : (
                   <>{t('mahjong:btn_declare_riichi')} (↑)</>
@@ -1998,10 +1994,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     className="futari-select text-xs disabled:opacity-45"
                     aria-label={t('mahjong:assist_threshold')}
                   >
-                    <option value={0}>0-shanten</option>
-                    <option value={1}>1-shanten</option>
-                    <option value={2}>2-shanten</option>
-                    <option value={3}>3-shanten</option>
+                    <option value={0}>{t('mahjong:status_shanten', { count: 0 })}</option>
+                    <option value={1}>{t('mahjong:status_shanten', { count: 1 })}</option>
+                    <option value={2}>{t('mahjong:status_shanten', { count: 2 })}</option>
+                    <option value={3}>{t('mahjong:status_shanten', { count: 3 })}</option>
                   </select>
                 </label>
 
@@ -2157,24 +2153,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
                                 : ''
                           }`
                         : !settings.assistEnabled
-                          ? 'Assist OFF · Ukeire only (click "What to Discard?" to reveal EV)'
-                          : `Above ≤${settings.assistShantenThreshold}-shanten · Ukeire only (click "What to Discard?" for deep EV)`
+                          ? t('mahjong:ev_panel_assist_off')
+                          : t('mahjong:ev_panel_above_shanten', {
+                              shanten: settings.assistShantenThreshold,
+                            })
                     }${
                       settings.evModel === 'realistic_4p'
-                        ? ` · Realistic 4P (${[
+                        ? ` · ${t('mahjong:mode_realistic_4p')} (${[
                             settings.realisticRon
                               ? `Ron k=${settings.realisticKRiichi.toFixed(1)}`
                               : 'Tsumo-only',
-                            settings.realisticFuriten ? 'Furiten' : null,
-                            settings.realisticCutoff ? 'Cutoff' : null,
+                            settings.realisticFuriten ? t('mahjong:realistic_opt_furiten') : null,
+                            settings.realisticCutoff ? t('mahjong:realistic_opt_cutoff') : null,
                           ]
                             .filter(Boolean)
                             .join(', ')})`
                         : settings.furitenAware
                           ? ` · Furiten k=${settings.furitenK.toFixed(1)}`
                           : ''
-                    }${settings.deepTegawari ? ' · Deep Tegawari' : ''}`
-                  : 'Click "What to Discard?" or enable Assist Mode'}
+                    }${settings.deepTegawari ? ` · ${t('mahjong:tegawari_toggle')}` : ''}`
+                  : t('mahjong:ev_panel_prompt')}
             </p>
           </div>
           <button
@@ -2182,7 +2180,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
             onClick={() => setShowEvPanel((v) => !v)}
             className="futari-btn-secondary px-2 py-1 text-xs"
           >
-            {showEvPanel ? 'Hide (H)' : 'Show (H)'}
+            {showEvPanel ? t('mahjong:btn_hide_ev') : t('mahjong:btn_show_ev')}
           </button>
         </div>
 
@@ -2192,8 +2190,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           </div>
         ) : !showEvPanel ? (
           <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-sm opacity-60">
-            EV table hidden. Press <kbd className="mx-1 rounded bg-white/10 px-1.5 py-0.5">H</kbd> to
-            reveal.
+            {t('mahjong:ev_panel_hidden')}
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -2218,14 +2215,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       }`}
                     />
                     <span className="font-bold">
-                      Best ({kindToMpsz(bestItem.cand.discard.kind, bestItem.cand.discard.is_red)}):
+                      {t('mahjong:ev_best_strip', {
+                        tile: kindToMpsz(bestItem.cand.discard.kind, bestItem.cand.discard.is_red),
+                      })}
                     </span>
                     <span className="opacity-85">
-                      Riichi{' '}
+                      {t('mahjong:ev_riichi_badge')}{' '}
                       <strong className={isLight ? 'text-rose-700' : 'text-rose-200'}>
                         {Math.round(rd.riichi_ev).toLocaleString()}
                       </strong>{' '}
-                      vs Dama{' '}
+                      vs {t('mahjong:ev_dama_badge')}{' '}
                       <strong className={isLight ? 'text-sky-700' : 'text-sky-200'}>
                         {Math.round(rd.dama_ev).toLocaleString()}
                       </strong>
@@ -2243,8 +2242,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     }`}
                   >
                     {rd.recommend_riichi
-                      ? `Riichi (+${diffPts.toLocaleString()} EV)`
-                      : `Dama (+${diffPts.toLocaleString()} EV)`}
+                      ? `${t('mahjong:ev_riichi_badge')} (+${diffPts.toLocaleString()} EV)`
+                      : `${t('mahjong:ev_dama_badge')} (+${diffPts.toLocaleString()} EV)`}
                   </span>
                 </div>
               );
@@ -2303,6 +2302,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                               tile={cand.discard}
                               size="xs"
                               theme={settings.theme}
+                              tileSet={settings.tileSet}
                               indicesMode={settings.tileIndices}
                               colorblindMarkers={settings.colorblindMarkers}
                             />
@@ -2319,7 +2319,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
                                 }`}
                                 title={`Riichi: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs Dama: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
                               >
-                                {recommendedAction === 'riichi' ? 'Riichi' : 'Dama'}
+                                {recommendedAction === 'riichi'
+                                  ? t('mahjong:ev_riichi_badge')
+                                  : t('mahjong:ev_dama_badge')}
                               </span>
                             )}
                           </div>
@@ -2397,6 +2399,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                             remainingByKind={currentRemainingByKind}
                             maxInline={6}
                             theme={settings.theme}
+                            tileSet={settings.tileSet}
                             indicesMode={settings.tileIndices}
                             colorblindMarkers={settings.colorblindMarkers}
                           />
@@ -2411,6 +2414,34 @@ export const PlayView: React.FC<PlayViewProps> = ({
         )}
       </div>
 
+      {/* What are the odds...? Yaku Chasing Modal */}
+      {oddsModalOpen && dealt && game && game.drawn && (() => {
+        const { vis, visAka } = buildVisibleStats(dealt.dora_indicator, game.discards);
+        const optimalEv =
+          currentEnriched && currentEnriched.candidates.some((c) => c.cand.ev_computed)
+            ? currentEnriched.bestEv
+            : null;
+        return (
+          <YakuOddsModal
+            hand14={[...game.hand13, game.drawn]}
+            doraIndicator={dealt.dora_indicator}
+            visibleOutside={vis}
+            visibleAkadora={visAka}
+            discardedKinds={game.discards.map((d) => d.tile.kind)}
+            turn={game.turn}
+            maxTurns={dealt.draws.length}
+            rules={settings.rules}
+            settings={settings}
+            optimalEv={optimalEv}
+            theme={settings.theme}
+            tileSet={settings.tileSet}
+            indicesMode={settings.tileIndices}
+            colorblindMarkers={settings.colorblindMarkers}
+            onClose={() => setOddsModalOpen(false)}
+          />
+        );
+      })()}
+
       {/* Table & Seat Wind Picker Modal */}
       {windModalOpen && (
         <TableWindModal
@@ -2419,6 +2450,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           windMode={settings.windMode}
           windKyokuIndex={settings.windKyokuIndex}
           theme={settings.theme}
+          tileSet={settings.tileSet}
           indicesMode={settings.tileIndices}
           colorblindMarkers={settings.colorblindMarkers}
           onChange={({ round_wind, seat_wind, windMode, windKyokuIndex, resetMatch }) => {

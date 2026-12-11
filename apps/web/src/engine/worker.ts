@@ -5,6 +5,7 @@ import initWasm, {
   compute_shanten_js,
   compute_ukeire_js,
   deal_hand_js,
+  estimate_yaku_odds_js,
   evaluate_riichi_js,
   find_isolated_honor_js,
   format_mpsz_js,
@@ -26,6 +27,7 @@ import type {
   Rules,
   ScoreResult,
   Tile,
+  YakuOddsResult,
 } from './types';
 
 let initPromise: Promise<void> | null = null;
@@ -159,6 +161,24 @@ const workerApi = {
   ): Promise<DetailedAnalysisReport> {
     await ensureReady();
     return compute_detailed_analysis_js(records, filter) as DetailedAnalysisReport;
+  },
+
+  async estimateYakuOdds(params: {
+    hand14: Tile[];
+    target_yaku: string[];
+    dora_indicators: number[];
+    visible_outside: number[];
+    visible_akadora: number;
+    discarded_kinds?: number[];
+    turn: number;
+    rules: Rules;
+    options?: EvOptions;
+    simulations?: number;
+    strict_target_only?: boolean;
+    seed?: number;
+  }): Promise<YakuOddsResult> {
+    await ensureReady();
+    return estimate_yaku_odds_js(params) as YakuOddsResult;
   },
 };
 

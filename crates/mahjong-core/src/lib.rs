@@ -4,6 +4,7 @@ pub mod scoring;
 pub mod shanten;
 pub mod sim;
 pub mod tile;
+pub mod yaku_odds;
 
 pub use ev::{
     analyze_discards, evaluate_riichi_decision, furiten_penalty_ratio,
@@ -29,4 +30,8 @@ pub use tile::{
     dora_to_indicator, indicator_to_dora, kind_to_mpsz, parse_mpsz_tiles, parse_scenario_text,
     parse_single_tile, CustomScenario, HandCounts, Tile, AKA_MAN, AKA_PIN, AKA_SOU, NUM_TILES,
     TIE_BREAK_ORDER,
+};
+pub use yaku_odds::{
+    check_yaku_compatibility, estimate_yaku_odds, YakuDiscardCandidate, YakuOddsRequest,
+    YakuOddsResult,
 };

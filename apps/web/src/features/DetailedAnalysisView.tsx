@@ -490,7 +490,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               className="flex w-full items-center justify-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Clear Profile History
+              {t('mahjong:analysis_clear_history')}
             </button>
           )}
         </div>
@@ -526,8 +526,8 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
         {!report || report.hands_played === 0 ? (
           <div className="rounded-xl border border-dashed border-white/15 p-10 text-center text-sm opacity-70">
             {source === 'com'
-              ? 'No COM benchmark saved for this preset/mode yet. Run a Batch Simulation in the COM Simulation tab and save it!'
-              : 'No matching hands recorded yet. Play some solo hands in the Play tab (or adjust filters).'}
+              ? t('mahjong:analysis_empty_com')
+              : t('mahjong:analysis_empty_player')}
           </div>
         ) : (
           <div className="space-y-4 tabular-nums">
@@ -627,7 +627,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               <div className="space-y-4">
                 <div className="rounded-xl border border-white/10 bg-black/20 p-4" dir="ltr">
                   <h3 className="mb-2 text-xs font-bold opacity-80">
-                    Average Shanten Progression (Turns 1–18)
+                    {t('mahjong:analysis_shanten_chart')}
                   </h3>
                   <svg viewBox="0 0 600 180" className="h-44 w-full">
                     {[0, 1, 2, 3, 4].map((val) => {
@@ -676,8 +676,8 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   {[
-                    { title: 'Starting Shanten Distribution', data: report.start_shanten_dist },
-                    { title: 'Ending Shanten Distribution', data: report.end_shanten_dist },
+                    { title: t('mahjong:analysis_start_dist'), data: report.start_shanten_dist },
+                    { title: t('mahjong:analysis_end_dist'), data: report.end_shanten_dist },
                   ].map((box) => (
                     <div key={box.title} className="rounded-xl border border-white/10 bg-white/5 p-3">
                       <h4 className="mb-2 text-xs font-bold opacity-80">{box.title}</h4>
@@ -775,6 +775,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                             tile={{ kind: row.kind, is_red: false }}
                             size="xs"
                             theme={settings.theme}
+                            tileSet={settings.tileSet}
                           />
                         </td>
                         <td className="py-1 font-mono opacity-80">{kindToMpsz(row.kind)}</td>
@@ -887,7 +888,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                             </span>
                           </div>
                           <div className="opacity-75">
-                            {rec.mode} · Start {rec.starting_shanten}-sh →{' '}
+                            {t(`mahjong:mode_${rec.mode}`, { defaultValue: rec.mode })} · Start {rec.starting_shanten}-sh →{' '}
                             {rec.won
                               ? `Win ${rec.score.toLocaleString()} pts (${rec.han}h ${rec.fu}f)`
                               : rec.tenpai
@@ -929,7 +930,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                               className="futari-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs"
                             >
                               <History className="h-3 w-3" />
-                              Review
+                              {t('mahjong:analysis_btn_review')}
                             </button>
                           )}
                           <button
@@ -938,7 +939,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                             className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
                           >
                             <Play className="h-3 w-3" />
-                            Replay
+                            {t('mahjong:analysis_btn_replay')}
                           </button>
                         </div>
                       </div>

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { Code2, Coffee, Cpu, ExternalLink, HeartHandshake, History, MessageSquarePlus } from 'lucide-react';
 import { APP_VERSION } from '../data/changelog';
 
@@ -11,15 +12,16 @@ export const ContactView: React.FC<ContactViewProps> = ({
   onOpenFeedback,
   onOpenChangelog,
 }) => {
+  const { t } = useTranslation(['common']);
   return (
     <div className="mx-auto max-w-2xl space-y-5">
       <section className="futari-panel p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="rounded-full bg-emerald-400 px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-950">
-              Open Beta
+              {t('common:about_open_beta')}
             </span>
-            <h2 className="text-lg font-extrabold tracking-tight">About Futari</h2>
+            <h2 className="text-lg font-extrabold tracking-tight">{t('common:about_title')}</h2>
             <span className="rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[11px] font-semibold opacity-80">
               v{APP_VERSION}
             </span>
@@ -30,25 +32,17 @@ export const ContactView: React.FC<ContactViewProps> = ({
             className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
           >
             <History className="h-3.5 w-3.5 text-emerald-300" />
-            Changelog
+            {t('common:about_changelog')}
           </button>
         </div>
 
-        <p className="text-sm leading-relaxed opacity-90">
-          Futari is currently in <strong>Open Beta</strong>. The project will be released as{' '}
-          <strong>open source</strong>, and I&apos;m cleaning up the codebase and polishing features
-          in beta before publishing the repository.
-        </p>
+        <p className="text-sm leading-relaxed opacity-90">{t('common:about_intro')}</p>
 
         <div className="flex items-start gap-3 rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-4 text-xs leading-relaxed">
           <HeartHandshake className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" aria-hidden="true" />
           <div>
-            <div className="font-bold">Want to contribute?</div>
-            <p className="mt-1 opacity-85">
-              Whether you&apos;re interested in Rust/WASM solver work, UI/UX polish, Mahjong rules
-              testing, or community language packs, feel free to reach out directly on GitHub or
-              Discord!
-            </p>
+            <div className="font-bold">{t('common:about_contribute_title')}</div>
+            <p className="mt-1 opacity-85">{t('common:about_contribute_body')}</p>
           </div>
         </div>
 
@@ -106,29 +100,21 @@ export const ContactView: React.FC<ContactViewProps> = ({
       <section className="futari-panel p-6 space-y-3">
         <div className="flex items-center gap-2">
           <Cpu className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
-          <h3 className="text-sm font-extrabold tracking-tight">AI Disclaimer</h3>
+          <h3 className="text-sm font-extrabold tracking-tight">{t('common:about_ai_title')}</h3>
         </div>
 
         <ul className="list-disc space-y-2 ps-5 text-xs leading-relaxed opacity-85">
-          <li>I know AI use can be controversial in the current era.</li>
-          <li>
-            To my knowledge, any assets or resources used are open source and publicly available,
-            and using them in an AI-assisted project does not violate their TOS.
-          </li>
-          <li>I would love to lovingly handcraft every line of code, but I don&apos;t have the time.</li>
-          <li>
-            I am an actual developer in my day job and I am closely overseeing the development of
-            this tool and actively guiding it, not just typing vague wishes into a chatbox.
-          </li>
+          <li>{t('common:about_ai_1')}</li>
+          <li>{t('common:about_ai_2')}</li>
+          <li>{t('common:about_ai_3')}</li>
+          <li>{t('common:about_ai_4')}</li>
         </ul>
       </section>
 
       <section className="futari-panel flex flex-wrap items-center justify-between gap-3 p-5 text-xs">
         <div>
-          <div className="text-sm font-bold">Support Futari</div>
-          <p className="mt-0.5 opacity-75">
-            If Futari helps your Riichi game, you can help cover hosting and coffee.
-          </p>
+          <div className="text-sm font-bold">{t('common:about_support_title')}</div>
+          <p className="mt-0.5 opacity-75">{t('common:about_support_body')}</p>
         </div>
         <a
           href="https://www.buymeacoffee.com/linklocked"
@@ -137,17 +123,15 @@ export const ContactView: React.FC<ContactViewProps> = ({
           className="inline-flex items-center gap-2 rounded-lg border border-black/80 bg-[#FFDD00] px-4 py-2 text-xs font-extrabold text-black shadow transition hover:brightness-95"
         >
           <Coffee className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Buy me a coffee</span>
+          <span>{t('common:about_support_btn')}</span>
           <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
         </a>
       </section>
 
       <section className="futari-panel flex flex-wrap items-center justify-between gap-3 p-5 text-xs">
         <div>
-          <div className="text-sm font-bold">Found a bug or have a feature request?</div>
-          <p className="mt-0.5 opacity-75">
-            You can also submit feedback with screenshots directly from the built-in Feedback form.
-          </p>
+          <div className="text-sm font-bold">{t('common:about_feedback_title')}</div>
+          <p className="mt-0.5 opacity-75">{t('common:about_feedback_body')}</p>
         </div>
         <button
           type="button"
@@ -155,7 +139,7 @@ export const ContactView: React.FC<ContactViewProps> = ({
           className="futari-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs cursor-pointer"
         >
           <MessageSquarePlus className="h-4 w-4" />
-          Open Feedback Form
+          {t('common:about_feedback_btn')}
         </button>
       </section>
     </div>

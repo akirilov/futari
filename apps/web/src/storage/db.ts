@@ -7,7 +7,9 @@ import type {
   Rules,
   TerminologyPreset,
   ThemeId,
+  TileBackId,
   TileIndicesMode,
+  TileSetId,
   WindProgressionMode,
 } from '../engine/types';
 import { RULES_PRESETS } from '../engine/types';
@@ -48,6 +50,8 @@ export interface AppSettings {
   activeProfileId: string;
   rules: Rules;
   theme: ThemeId;
+  tileSet: TileSetId;
+  tileBack: TileBackId;
   tileIndices: TileIndicesMode;
   colorblindMarkers: boolean;
   soundEnabled: boolean;
@@ -80,7 +84,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   activeProfileId: 'default',
   rules: RULES_PRESETS.mahjong_soul,
   theme: 'felt',
-  tileIndices: 'manzu_honors',
+  tileSet: 'classic',
+  tileBack: 'auto',
+  tileIndices: 'all',
   colorblindMarkers: false,
   soundEnabled: true,
   language: 'en',

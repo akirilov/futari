@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Bug, History, Sparkles, Wrench, X } from 'lucide-react';
 import {
   APP_VERSION,
@@ -28,6 +29,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
   onToggleShowOnUpdate,
   onClose,
 }) => {
+  const { t } = useTranslation(['common']);
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const [showFullHistory, setShowFullHistory] = useState(false);
 
@@ -79,7 +81,9 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
                 aria-hidden="true"
               />
               <h2 id="futari-changelog-title" className="text-base font-extrabold tracking-tight">
-                {mode === 'update' ? "What's New in Futari" : 'Futari Changelog'}
+                {mode === 'update'
+                  ? t('common:changelog_title_update')
+                  : t('common:changelog_title_all')}
               </h2>
               <span
                 className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold ${
@@ -96,9 +100,12 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
             <p className="text-xs opacity-75">
               {mode === 'update'
                 ? releases.length === 1
-                  ? 'Updated since your last visit.'
-                  : `${releases.length} updates since your last visit (v${previousVersion}) — newest first.`
-                : `Release history (${CHANGELOG_RELEASES.length} releases) — newest first.`}
+                  ? t('common:changelog_sub_single')
+                  : t('common:changelog_sub_multi', {
+                      count: releases.length,
+                      prev: previousVersion ?? '',
+                    })
+                : t('common:changelog_sub_all', { count: CHANGELOG_RELEASES.length })}
             </p>
           </div>
           <button
@@ -148,7 +155,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
                     }`}
                   >
                     <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Major Changes</span>
+                    <span>{t('common:changelog_section_major')}</span>
                   </div>
                   <ul className="list-disc space-y-1.5 ps-5 leading-relaxed opacity-95">
                     {rel.major.map((item, i) => (
@@ -172,7 +179,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
                     }`}
                   >
                     <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Minor Changes</span>
+                    <span>{t('common:changelog_section_minor')}</span>
                   </div>
                   <ul className="list-disc space-y-1.5 ps-5 leading-relaxed opacity-90">
                     {rel.minor.map((item, i) => (
@@ -196,7 +203,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
                     }`}
                   >
                     <Bug className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Bugfixes</span>
+                    <span>{t('common:changelog_section_bugfixes')}</span>
                   </div>
                   <ul className="list-disc space-y-1.5 ps-5 leading-relaxed opacity-90">
                     {rel.bugfixes.map((item, i) => (
@@ -216,7 +223,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
                 className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
               >
                 <History className="h-3.5 w-3.5" />
-                Show full history ({CHANGELOG_RELEASES.length} releases)
+                {t('common:changelog_show_all', { count: CHANGELOG_RELEASES.length })}
               </button>
             </div>
           )}
@@ -236,7 +243,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
                 onChange={(e) => setDontShowAgain(e.target.checked)}
                 className="rounded accent-emerald-500"
               />
-              <span>Do not show this again on future updates</span>
+              <span>{t('common:changelog_dont_show')}</span>
             </label>
           ) : (
             <label className="inline-flex cursor-pointer items-center gap-2 opacity-90 hover:opacity-100">
@@ -246,7 +253,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
                 onChange={(e) => onToggleShowOnUpdate(e.target.checked)}
                 className="rounded accent-emerald-500"
               />
-              <span>Show automatically when Futari updates</span>
+              <span>{t('common:changelog_auto_show')}</span>
             </label>
           )}
 
@@ -255,7 +262,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
             onClick={() => onClose({ dontShowAgain })}
             className="futari-btn-primary px-4 py-1.5 text-xs font-bold cursor-pointer"
           >
-            {mode === 'update' ? 'Got it' : 'Close'}
+            {mode === 'update' ? t('common:btn_got_it') : t('common:btn_close')}
           </button>
         </div>
       </div>

@@ -5,6 +5,7 @@ import {
   Cpu,
   Edit3,
   Gamepad2,
+  Globe,
   Info,
   Keyboard,
   MessageSquarePlus,
@@ -24,7 +25,7 @@ import {
   saveSettings,
   type AppSettings,
 } from './storage/db';
-import { initI18n } from './i18n/i18n';
+import { applyLanguageAndTerminology, initI18n } from './i18n/i18n';
 import { PlayView } from './features/PlayView';
 import { HandEditorView } from './features/HandEditorView';
 import { DetailedAnalysisView } from './features/DetailedAnalysisView';
@@ -276,8 +277,14 @@ export const App: React.FC = () => {
   return (
     <div className="min-h-screen pb-10">
       {/* Top Header Bar */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-black/45 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+      <header
+        className={`sticky top-0 z-40 border-b backdrop-blur-md ${
+          settings.theme === 'light'
+            ? 'border-slate-300/90 bg-white/90 text-slate-900 shadow-xs'
+            : 'border-white/10 bg-black/45'
+        }`}
+      >
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2">
           <a
             href={`${window.location.pathname}${window.location.search}`}
             onClick={(e) => {
@@ -322,10 +329,12 @@ export const App: React.FC = () => {
                   setReviewState(null);
                   setRoute(item.id);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
                   !reviewState && route === item.id
                     ? 'bg-emerald-500 text-slate-950 shadow'
-                    : 'hover:bg-white/10 opacity-85 hover:opacity-100'
+                    : settings.theme === 'light'
+                      ? 'text-slate-700 hover:bg-slate-200/80 hover:text-slate-950'
+                      : 'hover:bg-white/10 opacity-85 hover:opacity-100'
                 }`}
               >
                 {item.icon}
@@ -335,18 +344,76 @@ export const App: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setShowFeedback(true)}
-              className="sm:ms-1 inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20"
+              onClick={() => {
+                const nextLang = settings.language === 'ja' ? 'en' : 'ja';
+                void applyLanguageAndTerminology(nextLang, settings.terminology).then(() => {
+                  updateSettings({ language: nextLang });
+                });
+              }}
+              title={t('common:nav_lang_toggle_title')}
+              aria-label={t('common:nav_lang_toggle_title')}
+              className={`sm:ms-1 inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold cursor-pointer ${
+                settings.theme === 'light'
+                  ? 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'
+                  : 'border-white/15 bg-white/10 hover:bg-white/20'
+              }`}
             >
-              <MessageSquarePlus className="h-3.5 w-3.5 text-emerald-300" />
-              <span>Feedback</span>
+              <Globe
+                className={`h-3.5 w-3.5 ${
+                  settings.theme === 'light' ? 'text-sky-600' : 'text-sky-300'
+                }`}
+              />
+              <span
+                className={
+                  settings.language !== 'ja'
+                    ? settings.theme === 'light'
+                      ? 'font-extrabold text-emerald-700'
+                      : 'font-extrabold text-emerald-300'
+                    : 'opacity-65'
+                }
+              >
+                EN
+              </span>
+              <span className="opacity-40">/</span>
+              <span
+                className={
+                  settings.language === 'ja'
+                    ? settings.theme === 'light'
+                      ? 'font-extrabold text-emerald-700'
+                      : 'font-extrabold text-emerald-300'
+                    : 'opacity-65'
+                }
+              >
+                日本語
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowFeedback(true)}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold cursor-pointer ${
+                settings.theme === 'light'
+                  ? 'border border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'
+                  : 'bg-white/10 hover:bg-white/20'
+              }`}
+            >
+              <MessageSquarePlus
+                className={`h-3.5 w-3.5 ${
+                  settings.theme === 'light' ? 'text-emerald-700' : 'text-emerald-300'
+                }`}
+              />
+              <span>{t('common:nav_feedback')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowShortcuts(true)}
-              title="Keyboard Shortcuts (?)"
-              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20"
+              title={`${t('common:shortcuts_title')} (?)`}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold cursor-pointer ${
+                settings.theme === 'light'
+                  ? 'border border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'
+                  : 'bg-white/10 hover:bg-white/20'
+              }`}
             >
               <Keyboard className="h-3.5 w-3.5" />
               <span>?</span>
@@ -533,8 +600,8 @@ export const App: React.FC = () => {
                 ['Ctrl+Z / Ctrl+Shift+Z', t('common:shortcut_undo')],
                 ['F5 / Ctrl / Shift / Ctrl+Shift+F5', t('common:shortcut_modes')],
                 ['F10 / Ctrl+F10', t('common:shortcut_analysis')],
-                ['A', 'Toggle Assist Mode'],
-                ['H', 'Toggle EV analysis panel'],
+                ['A', t('common:shortcut_assist')],
+                ['H', t('common:shortcut_ev_panel')],
                 ['?', t('common:shortcut_help')],
               ].map(([key, desc]) => (
                 <div

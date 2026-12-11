@@ -11,10 +11,14 @@ import {
   type Rules,
   type TerminologyPreset,
   type ThemeId,
+  type Tile,
+  type TileBackId,
   type TileIndicesMode,
+  type TileSetId,
   type Wind,
   type WindProgressionMode,
 } from '../engine/types';
+import { TileView } from '../components/TileView';
 import {
   applyLanguageAndTerminology,
   getMissingKeysTemplateJson,
@@ -135,7 +139,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* 1. Rules & Presets */}
       <section className="futari-panel p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold">Riichi Rule Presets & Options</h2>
+          <h2 className="text-base font-bold">{t('common:settings_rules_title')}</h2>
           <div className="flex flex-wrap gap-1.5">
             {(['mahjong_soul', 'tenhou', 'classic_hmr'] as const).map((p) => (
               <button
@@ -185,7 +189,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="space-y-3 text-xs">
           <div className="space-y-1.5">
-            <span className="block opacity-75">Round &amp; Seat Progression</span>
+            <span className="block opacity-75">{t('common:settings_wind_progression')}</span>
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
@@ -271,10 +275,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }
                 className="futari-select w-full"
               >
-                <option value="east">{t('mahjong:wind_east')} (Dealer)</option>
-                <option value="south">{t('mahjong:wind_south')} (Non-Dealer)</option>
-                <option value="west">{t('mahjong:wind_west')} (Non-Dealer)</option>
-                <option value="north">{t('mahjong:wind_north')} (Non-Dealer)</option>
+                <option value="east">{t('mahjong:wind_east')} ({t('mahjong:wind_dealer')})</option>
+                <option value="south">{t('mahjong:wind_south')} ({t('mahjong:wind_non_dealer')})</option>
+                <option value="west">{t('mahjong:wind_west')} ({t('mahjong:wind_non_dealer')})</option>
+                <option value="north">{t('mahjong:wind_north')} ({t('mahjong:wind_non_dealer')})</option>
               </select>
             </label>
           </div>
@@ -429,7 +433,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="futari-panel p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Globe className="h-5 w-5 text-emerald-400" />
-          <h2 className="text-base font-bold">Language & Community Language Packs</h2>
+          <h2 className="text-base font-bold">{t('common:settings_lang_title')}</h2>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
@@ -525,7 +529,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <p className="mt-1 max-w-md opacity-70">{t('common:pack_import_hint')}</p>
           <div className="mt-3 flex flex-wrap gap-2">
             <label className="futari-btn-primary cursor-pointer px-3 py-1.5 text-xs">
-              Browse .json Pack
+              {t('common:pack_import_browse')}
               <input
                 type="file"
                 accept=".json"
@@ -542,16 +546,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onClick={handleExportTemplate}
               className="futari-btn-secondary px-3 py-1.5 text-xs"
             >
-              Download Starter Pack Template
+              {t('common:pack_import_template')}
             </button>
           </div>
         </div>
 
         {/* Installed External Packs List */}
-        {packs.length > 1 && (
+        {packs.some((p) => p.id !== 'en' && p.id !== 'ja') && (
           <div className="space-y-1.5 text-xs">
             {packs
-              .filter((p) => p.id !== 'en')
+              .filter((p) => p.id !== 'en' && p.id !== 'ja')
               .map((p) => (
                 <div
                   key={p.id}
@@ -570,7 +574,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="inline-flex items-center gap-1 text-rose-300 hover:text-rose-200"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Remove
+                    {t('common:pack_import_remove')}
                   </button>
                 </div>
               ))}
@@ -578,10 +582,135 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </section>
 
-      {/* 3. Visual, Accessibility & Multi-User Profiles */}
+      {/* 3. Tile Graphics & Back Style Gallery */}
+      <section className="futari-panel p-5 space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold">{t('common:tileset_section_title')}</h2>
+            <p className="mt-0.5 text-[11px] opacity-70">{t('common:tileset_section_hint')}</p>
+          </div>
+          <label className="inline-flex items-center gap-2">
+            <span className="opacity-75">{t('common:indices_label')}:</span>
+            <select
+              value={settings.tileIndices}
+              onChange={(e) => onUpdateSettings({ tileIndices: e.target.value as TileIndicesMode })}
+              className="futari-select text-xs"
+            >
+              <option value="all">{t('common:indices_all')}</option>
+              <option value="manzu_honors">{t('common:indices_manzu_honors')}</option>
+              <option value="off">{t('common:indices_off')}</option>
+            </select>
+          </label>
+        </div>
+
+        {/* 7 Tile Style Cards with Live Previews */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {(
+            [
+              'classic',
+              'black',
+              'black_gold',
+              'vintage_bone',
+              'midnight_jade',
+              'sakura',
+              'colorblind',
+            ] as TileSetId[]
+          ).map((setId) => {
+            const active = settings.tileSet === setId;
+            const previewTiles: Tile[] = [
+              { kind: 0, is_red: false }, // 1m
+              { kind: 13, is_red: true }, // 0p
+              { kind: 18, is_red: false }, // 1s
+              { kind: 27, is_red: false }, // East
+              { kind: 33, is_red: false }, // Chun
+            ];
+            return (
+              <button
+                key={setId}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onUpdateSettings({ tileSet: setId })}
+                className={`flex flex-col gap-2 rounded-xl border p-3 text-left transition cursor-pointer ${
+                  active
+                    ? 'border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400/50'
+                    : 'border-[var(--border-subtle)] bg-[var(--input-bg)] hover:border-emerald-400/40'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold">{t(`common:tileset_${setId}`)}</span>
+                  {active && (
+                    <span className="rounded-full bg-emerald-400 px-1.5 py-0.5 text-[9px] font-black uppercase text-slate-950">
+                      {t('common:active_badge')}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className="flex items-center gap-1 rounded-lg bg-emerald-950/55 px-2 py-2"
+                  dir="ltr"
+                >
+                  {previewTiles.map((pt, idx) => (
+                    <TileView
+                      key={idx}
+                      tile={pt}
+                      size="xs"
+                      theme={settings.theme}
+                      tileSet={setId}
+                      indicesMode={settings.tileIndices}
+                      colorblindMarkers={settings.colorblindMarkers}
+                    />
+                  ))}
+                  <TileView
+                    faceDown
+                    size="xs"
+                    theme={settings.theme}
+                    tileSet={setId}
+                    tileBack={settings.tileBack}
+                  />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Independent Tile Back Picker */}
+        <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
+          <span className="block font-semibold opacity-80">{t('common:tileback_label')}</span>
+          <div className="flex flex-wrap gap-2">
+            {(
+              ['auto', 'red', 'emerald', 'blue', 'gold', 'obsidian', 'sakura'] as TileBackId[]
+            ).map((backId) => {
+              const active = settings.tileBack === backId;
+              return (
+                <button
+                  key={backId}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onUpdateSettings({ tileBack: backId })}
+                  className={`inline-flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    active
+                      ? 'border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400/50'
+                      : 'border-[var(--border-subtle)] bg-[var(--input-bg)] hover:border-emerald-400/40'
+                  }`}
+                >
+                  <TileView
+                    faceDown
+                    size="xs"
+                    theme={settings.theme}
+                    tileSet={settings.tileSet}
+                    tileBack={backId}
+                  />
+                  <span>{t(`common:tileback_${backId}`)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Visual, Accessibility & Multi-User Profiles */}
       <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         <section className="futari-panel p-5 space-y-3 text-xs">
-          <h2 className="text-base font-bold">Display & Accessibility</h2>
+          <h2 className="text-base font-bold">{t('common:settings_display_title')}</h2>
 
           <label className="block">
             <span className="mb-1 block opacity-75">{t('common:theme_label')}</span>
@@ -594,19 +723,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <option value="dark">{t('common:theme_dark')}</option>
               <option value="light">{t('common:theme_light')}</option>
               <option value="high_contrast">{t('common:theme_high_contrast')}</option>
-            </select>
-          </label>
-
-          <label className="block">
-            <span className="mb-1 block opacity-75">{t('common:indices_label')}</span>
-            <select
-              value={settings.tileIndices}
-              onChange={(e) => onUpdateSettings({ tileIndices: e.target.value as TileIndicesMode })}
-              className="futari-select w-full"
-            >
-              <option value="off">{t('common:indices_off')}</option>
-              <option value="manzu_honors">{t('common:indices_manzu_honors')}</option>
-              <option value="all">{t('common:indices_all')}</option>
             </select>
           </label>
 
@@ -652,7 +768,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onChange={(e) => onUpdateSettings({ showChangelogOnUpdate: e.target.checked })}
                 className="rounded accent-emerald-500"
               />
-              <span>Show &ldquo;What&apos;s New&rdquo; Changelog popup when app updates</span>
+              <span>{t('common:settings_changelog_auto')}</span>
             </label>
             <button
               type="button"
@@ -660,7 +776,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             >
               <History className="h-3.5 w-3.5 text-emerald-300" />
-              View Changelog (v{APP_VERSION})
+              {t('common:settings_changelog_view', { version: APP_VERSION })}
             </button>
           </div>
         </section>
@@ -668,11 +784,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <section className="futari-panel p-5 space-y-3 text-xs">
           <div className="flex items-center gap-2">
             <User className="h-4 w-4 text-emerald-400" />
-            <h2 className="text-base font-bold">Multi-User Profiles</h2>
+            <h2 className="text-base font-bold">{t('common:settings_profiles_title')}</h2>
           </div>
-          <p className="opacity-70">
-            Separate your statistics and hand logs across different profiles (e.g., Main, Speed Drills, Classic HMR).
-          </p>
+          <p className="opacity-70">{t('common:settings_profiles_hint')}</p>
 
           <label className="block">
             <span className="mb-1 block opacity-75">{t('common:profile_label')}</span>
@@ -711,18 +825,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="border-t border-white/10 pt-4">
             <div className="mb-1.5 flex items-center gap-1.5 font-bold">
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              <span>Site Owner Tools</span>
+              <span>{t('common:settings_admin_title')}</span>
             </div>
-            <p className="mb-2 opacity-70">
-              Review submitted bug reports and screenshots (requires FUTARI_ADMIN_TOKEN configured on the server).
-            </p>
+            <p className="mb-2 opacity-70">{t('common:settings_admin_hint')}</p>
             <button
               type="button"
               onClick={onOpenAdminInbox}
               className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              Open Feedback Inbox (Admin)
+              {t('common:settings_admin_open')}
             </button>
           </div>
         </section>

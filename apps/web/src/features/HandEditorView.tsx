@@ -225,7 +225,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
           <div className="flex flex-wrap gap-2">
             <label className="futari-btn-secondary inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs">
               <Upload className="h-3.5 w-3.5" />
-              Import .hmr / .txt
+              {t('mahjong:editor_import_file')}
               <input
                 type="file"
                 accept=".hmr,.txt"
@@ -267,7 +267,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
             onClick={() => void handleParseText()}
             className="futari-btn-secondary px-4 py-2 text-xs font-semibold"
           >
-            Load MPSZ / .hmr
+            {t('mahjong:editor_load_mpsz')}
           </button>
         </div>
 
@@ -290,7 +290,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 
           <div className="flex items-center gap-3 text-xs">
             <label className="inline-flex items-center gap-2">
-              <span className="opacity-75">Turn:</span>
+              <span className="opacity-75">{t('mahjong:editor_turn_label')}:</span>
               <input
                 type="number"
                 min={1}
@@ -315,14 +315,14 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         <div className="futari-table mb-5 space-y-4 rounded-xl border border-white/10 p-4" dir="ltr">
           <div className="w-full">
             <div className="mb-1 flex items-center gap-2 text-xs font-semibold opacity-75">
-              <span>Hand ({hand.length} / 14 — click tile to remove; 14th added is Draw)</span>
+              <span>{t('mahjong:editor_hand_header', { count: hand.length })}</span>
               {hand.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setHand([])}
                   className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-white/20 cursor-pointer"
                 >
-                  Clear
+                  {t('common:btn_clear')}
                 </button>
               )}
             </div>
@@ -341,7 +341,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                     >
                       {isDrawSlot && (
                         <span className="pointer-events-none absolute -top-4.5 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded border border-emerald-400/60 bg-emerald-500/30 px-1.5 py-0.5 text-[9px] font-extrabold leading-none uppercase tracking-wider text-emerald-100 shadow">
-                          Draw
+                          {t('mahjong:editor_draw_badge')}
                         </span>
                       )}
                       <div className="w-full">
@@ -349,6 +349,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                           tile={tile}
                           size="fill"
                           theme={settings.theme}
+                          tileSet={settings.tileSet}
                           indicesMode={settings.tileIndices}
                           colorblindMarkers={settings.colorblindMarkers}
                           interactive
@@ -373,6 +374,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                 tile={doraIndicator}
                 size="sm"
                 theme={settings.theme}
+                tileSet={settings.tileSet}
                 indicesMode={settings.tileIndices}
                 colorblindMarkers={settings.colorblindMarkers}
               />
@@ -380,7 +382,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 
             <div className="min-w-0 flex-1">
               <div className="mb-1 text-xs font-semibold opacity-75">
-                Visible Discards ({discards.length} — click tile to remove)
+                {t('mahjong:editor_discards_header', { count: discards.length })}
               </div>
               <div className="flex min-h-[48px] flex-wrap items-center gap-1">
                 {discards.map((tile, idx) => (
@@ -389,6 +391,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                     tile={tile}
                     size="sm"
                     theme={settings.theme}
+                    tileSet={settings.tileSet}
                     indicesMode={settings.tileIndices}
                     colorblindMarkers={settings.colorblindMarkers}
                     interactive
@@ -403,7 +406,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         {/* 37-Tile Visual Picker Palette */}
         <div className="space-y-2 rounded-xl bg-black/20 p-3" dir="ltr">
           <div className="text-xs font-semibold opacity-75">
-            Click tiles below to add to {target.toUpperCase()}
+            {t('mahjong:editor_palette_hint', { target: t(`mahjong:editor_target_${target}`) })}
           </div>
           {PALETTE_ROWS.map((row, rIdx) => (
             <div key={rIdx} className="flex flex-wrap items-center gap-1.5">
@@ -418,6 +421,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                       tile={tile}
                       size="sm"
                       theme={settings.theme}
+                      tileSet={settings.tileSet}
                       indicesMode={settings.tileIndices}
                       colorblindMarkers={settings.colorblindMarkers}
                       interactive={!disabled}

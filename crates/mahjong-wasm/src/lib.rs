@@ -1,10 +1,10 @@
 use mahjong_core::{
-    analyze_discards, compute_detailed_analysis, count_dora, deal_hand, evaluate_riichi_decision,
-    find_isolated_non_dora_honor, init_tables, parse_mpsz_tiles, parse_scenario_text,
-    run_batch_simulation, score_hand, shanten, simulate_single_hand, ukeire_from_hand,
-    AnalysisFilter, EvOptions, HandCounts, HandRecord, Rules, SimulationConfig, Tile, WinContext,
-    DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA,
-    DEFAULT_REALISTIC_K_RIICHI, NUM_TILES,
+    analyze_discards, compute_detailed_analysis, count_dora, deal_hand, estimate_yaku_odds,
+    evaluate_riichi_decision, find_isolated_non_dora_honor, init_tables, parse_mpsz_tiles,
+    parse_scenario_text, run_batch_simulation, score_hand, shanten, simulate_single_hand,
+    ukeire_from_hand, AnalysisFilter, EvOptions, HandCounts, HandRecord, Rules, SimulationConfig,
+    Tile, WinContext, YakuOddsRequest, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP,
+    DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI, NUM_TILES,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -330,4 +330,14 @@ pub fn compute_detailed_analysis_js(
     let filter: AnalysisFilter = from_js(filter_js)?;
     let report = compute_detailed_analysis(&records, &filter);
     to_js(&report)
+}
+
+#[wasm_bindgen]
+pub fn estimate_yaku_odds_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: YakuOddsRequest = from_js(req_js)?;
+    validate_indicators(&req.dora_indicators)?;
+    req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
+    sanitize_ev_options(&mut req.options);
+    let res = estimate_yaku_odds(&req).map_err(|e| JsValue::from_str(&e))?;
+    to_js(&res)
 }

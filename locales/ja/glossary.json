@@ -1,0 +1,80 @@
+{
+  "shanten": {
+    "romaji": "Shanten",
+    "english": "Tiles Away from Ready",
+    "kanji": "向聴",
+    "definition": "聴牌までに必要な最小の有効牌交換数。0向聴が聴牌、-1が和了形を表します。"
+  },
+  "tenpai": {
+    "romaji": "Tenpai",
+    "english": "Ready Hand",
+    "kanji": "聴牌",
+    "definition": "あと1枚で和了形が完成する13枚の手牌状態（0向聴）です。"
+  },
+  "ukeire": {
+    "romaji": "Ukeire",
+    "english": "Tile Acceptance",
+    "kanji": "受け入れ",
+    "definition": "山に残っている牌のうち、手牌の向聴数を進める（和了に近づける）有効牌の枚数と種類です。"
+  },
+  "riichi": {
+    "romaji": "Riichi",
+    "english": "Ready Declaration",
+    "kanji": "立直",
+    "definition": "門前聴牌の宣言。手牌の変更ができなくなる（自動ツモ切り）代わりに、+1翻・一発・裏ドラの権利を得ます。"
+  },
+  "dama": {
+    "romaji": "Dama",
+    "english": "Silent Ready",
+    "kanji": "ダマ",
+    "definition": "立直を宣言せずに聴牌を維持すること。待ち替えや打点アップの手変わりを狙えます。"
+  },
+  "tegawari": {
+    "romaji": "Tegawari",
+    "english": "Hand Improvement",
+    "kanji": "手変わり",
+    "definition": "同じ向聴数のまま牌を入れ替え、より良い待ち・高い役・ドラ増加を狙うこと。"
+  },
+  "tsumogiri": {
+    "romaji": "Tsumogiri",
+    "english": "Discard Drawn Tile",
+    "kanji": "ツモ切り",
+    "definition": "ツモってきた牌を手牌に入れず、そのまま切ること。"
+  },
+  "dora": {
+    "romaji": "Dora",
+    "english": "Bonus Tile",
+    "kanji": "ドラ",
+    "definition": "ドラ表示牌の次の牌。和了時に1枚につき+1翻のボーナスが付きます。"
+  },
+  "uradora": {
+    "romaji": "Uradora",
+    "english": "Hidden Bonus Tile",
+    "kanji": "裏ドラ",
+    "definition": "立直して和了した際にめくられる、ドラ表示牌の下の追加ドラです。"
+  },
+  "akadora": {
+    "romaji": "Akadora",
+    "english": "Red Five",
+    "kanji": "赤ドラ",
+    "definition": "赤く塗られた5の牌（0m・0p・0s）。和了時に1枚につき+1翻になります。"
+  },
+  "pinfu": {
+    "romaji": "Pinfu",
+    "english": "All Sequences (No Fu)",
+    "kanji": "平和",
+    "definition": "門前で4順子・非役牌の雀頭・両面待ちの条件を満たす1翻役。門前ツモ時は20符になります。"
+  },
+  "tanyao": {
+    "romaji": "Tanyao",
+    "english": "All Simples",
+    "kanji": "断么九",
+    "definition": "2〜8の数牌（中張牌）のみで構成された1翻役（1・9・字牌を含まない）。"
+  },
+  "ev": {
+    "romaji": "Expected Value (EV)",
+    "english": "Expected Score",
+    "kanji": "期待値",
+    "definition": "この局面から最善に打ち進めた場合に得られる1局あたりの平均獲得点数の理論値です。"
+  }
+}

@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import {
   kindToMpsz,
   type ThemeId,
   type Tile,
   type TileIndicesMode,
+  type TileSetId,
 } from '../engine/types';
 import { TileView } from './TileView';
 
@@ -18,6 +20,7 @@ export interface UkeirePopoverProps {
   remainingByKind?: number[];
   maxInline?: number;
   theme: ThemeId;
+  tileSet?: TileSetId;
   indicesMode: TileIndicesMode;
   colorblindMarkers: boolean;
 }
@@ -31,9 +34,11 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
   remainingByKind,
   maxInline = 6,
   theme,
+  tileSet,
   indicesMode,
   colorblindMarkers,
 }) => {
+  const { t } = useTranslation(['mahjong']);
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
     top: 0,
@@ -172,6 +177,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
           tile={{ kind: ukKind, is_red: false }}
           size="xs"
           theme={theme}
+          tileSet={tileSet}
         />
       ))}
       {truncatedCount > 0 && (
@@ -219,11 +225,16 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
           >
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-current/10 pb-2">
               <div className="flex items-center gap-1.5 font-bold">
-                <span>{shantenAfter === 0 ? 'Waits after' : 'Ukeire after'}</span>
+                <span>
+                  {shantenAfter === 0
+                    ? t('mahjong:ukeire_after_wait')
+                    : t('mahjong:ukeire_after_draw')}
+                </span>
                 <TileView
                   tile={discard}
                   size="xs"
                   theme={theme}
+                  tileSet={tileSet}
                   indicesMode={indicesMode}
                   colorblindMarkers={colorblindMarkers}
                 />
@@ -232,7 +243,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
                 </span>
                 {isFuriten && (
                   <span className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none text-slate-950">
-                    FURITEN
+                    {t('mahjong:furiten_badge')}
                   </span>
                 )}
               </div>
@@ -241,8 +252,10 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
                   isLight ? 'text-emerald-700' : 'text-emerald-300'
                 }`}
               >
-                {ukeireCount} tiles · {ukeireTiles.length}{' '}
-                {ukeireTiles.length === 1 ? 'kind' : 'kinds'}
+                {t('mahjong:ukeire_tiles_kinds', {
+                  count: ukeireCount,
+                  kinds: ukeireTiles.length,
+                })}
               </span>
             </div>
 
@@ -255,7 +268,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
                     className="flex flex-col items-center gap-0.5"
                     title={
                       rem !== undefined
-                        ? `${kindToMpsz(ukKind)} — ${rem} left`
+                        ? t('mahjong:ukeire_left_hint', { tile: kindToMpsz(ukKind), rem })
                         : kindToMpsz(ukKind)
                     }
                   >
@@ -263,6 +276,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
                       tile={{ kind: ukKind, is_red: false }}
                       size="sm"
                       theme={theme}
+                      tileSet={tileSet}
                       indicesMode={indicesMode}
                       colorblindMarkers={colorblindMarkers}
                     />

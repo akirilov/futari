@@ -7,6 +7,7 @@ import {
   pickRandomWinds,
   type ThemeId,
   type TileIndicesMode,
+  type TileSetId,
   type Wind,
   type WindProgressionMode,
 } from '../engine/types';
@@ -74,7 +75,11 @@ export const TableWindBadge: React.FC<TableWindBadgeProps> = ({
                 : `Hanchan (East-South): ${kyokuSlot.fullLabel} (${windKyokuIndex + 1}/${seq.length})`
             }
           >
-            <span>{windMode === 'tonpuu' ? 'Tonpuu' : 'Hanchan'}</span>
+            <span>
+              {windMode === 'tonpuu'
+                ? t('mahjong:wind_tonpuu_short')
+                : t('mahjong:wind_hanchan_short')}
+            </span>
             <span>·</span>
             <span>{kyokuSlot.shortLabel}</span>
             {isAllLast && <span className="opacity-90">(AL)</span>}
@@ -176,6 +181,7 @@ export interface TableWindModalProps {
   windMode: WindProgressionMode;
   windKyokuIndex: number;
   theme: ThemeId;
+  tileSet?: TileSetId;
   indicesMode: TileIndicesMode;
   colorblindMarkers: boolean;
   onChange: (next: {
@@ -194,6 +200,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
   windMode,
   windKyokuIndex,
   theme,
+  tileSet,
   indicesMode,
   colorblindMarkers,
   onChange,
@@ -261,9 +268,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
             <h3 id="futari-wind-modal-title" className="text-base font-bold">
               {t('mahjong:wind_modal_title')}
             </h3>
-            <p className="text-xs opacity-70">
-              Updates EV &amp; scoring immediately without resetting your hand.
-            </p>
+            <p className="text-xs opacity-70">{t('mahjong:wind_modal_sub')}</p>
           </div>
           <button
             type="button"
@@ -279,7 +284,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider opacity-75">
-              Progression Mode
+              {t('mahjong:wind_progression_label')}
             </span>
             {windMode === 'random' && (
               <button
@@ -288,7 +293,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                 className="inline-flex items-center gap-1 rounded-md border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-200 hover:bg-violet-500/25 cursor-pointer"
               >
                 <Shuffle className="h-3 w-3" />
-                Re-roll
+                {t('mahjong:wind_reroll')}
               </button>
             )}
             {activeSeq && windKyokuIndex > 0 && (
@@ -298,17 +303,17 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                 className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/10 px-2 py-0.5 text-[11px] font-semibold hover:bg-white/20 cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
-                Restart E1
+                {t('mahjong:wind_restart_e1')}
               </button>
             )}
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs">
             {(
               [
-                { id: 'fixed' as const, label: t('mahjong:wind_mode_fixed'), sub: 'Static winds' },
-                { id: 'random' as const, label: t('mahjong:wind_mode_random'), sub: 'New wind every hand' },
-                { id: 'tonpuu' as const, label: t('mahjong:wind_mode_tonpuu'), sub: '4 hands · East round' },
-                { id: 'hanchan' as const, label: t('mahjong:wind_mode_hanchan'), sub: '8 hands · East + South' },
+                { id: 'fixed' as const, label: t('mahjong:wind_mode_fixed'), sub: t('mahjong:wind_mode_fixed_sub') },
+                { id: 'random' as const, label: t('mahjong:wind_mode_random'), sub: t('mahjong:wind_mode_random_sub') },
+                { id: 'tonpuu' as const, label: t('mahjong:wind_mode_tonpuu'), sub: t('mahjong:wind_mode_tonpuu_sub') },
+                { id: 'hanchan' as const, label: t('mahjong:wind_mode_hanchan'), sub: t('mahjong:wind_mode_hanchan_sub') },
               ] as const
             ).map((opt) => {
               const active = windMode === opt.id;
@@ -376,7 +381,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
             <span className="text-xs font-bold uppercase tracking-wider opacity-75">
               {t('mahjong:rule_round_wind')}
             </span>
-            <span className="text-[11px] opacity-60">Prevalent / Table Wind (+1 Han)</span>
+            <span className="text-[11px] opacity-60">{t('mahjong:wind_round_hint')}</span>
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             {ROUND_WIND_OPTIONS.map((w) => {
@@ -398,6 +403,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                     tile={{ kind: meta.tileKind, is_red: false }}
                     size="sm"
                     theme={theme}
+                    tileSet={tileSet}
                     indicesMode={indicesMode}
                     colorblindMarkers={colorblindMarkers}
                   />
@@ -419,7 +425,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
             <span className="text-xs font-bold uppercase tracking-wider opacity-75">
               {t('mahjong:rule_seat_wind')}
             </span>
-            <span className="text-[11px] opacity-60">Your Wind (+1 Han)</span>
+            <span className="text-[11px] opacity-60">{t('mahjong:wind_seat_hint')}</span>
           </div>
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             {SEAT_WIND_OPTIONS.map((w) => {
@@ -444,6 +450,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                     tile={{ kind: meta.tileKind, is_red: false }}
                     size="sm"
                     theme={theme}
+                    tileSet={tileSet}
                     indicesMode={indicesMode}
                     colorblindMarkers={colorblindMarkers}
                   />
@@ -478,8 +485,16 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
           </div>
           <div className="text-[11px] opacity-75">
             {isDoubleWind
-              ? `${t('mahjong:wind_double_badge')}: ${roundName} (${WIND_META[roundWind].kanji}) triplet scores 2 Han.`
-              : `Yakuhai winds: ${roundName} (${WIND_META[roundWind].kanji}) and ${seatName} (${WIND_META[seatWind].kanji}) each score 1 Han.`}
+              ? t('mahjong:wind_double_summary', {
+                  wind: roundName,
+                  kanji: WIND_META[roundWind].kanji,
+                })
+              : t('mahjong:wind_single_summary', {
+                  round: roundName,
+                  rKanji: WIND_META[roundWind].kanji,
+                  seat: seatName,
+                  sKanji: WIND_META[seatWind].kanji,
+                })}
           </div>
         </div>
 

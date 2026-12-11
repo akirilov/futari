@@ -51,6 +51,15 @@ export type AssistGrade = 'optimal' | 'excellent' | 'good' | 'fair' | 'poor' | '
 export type YakuFilterLogic = 'and' | 'or';
 export type TerminologyPreset = 'romaji' | 'translated' | 'jp_kanji';
 export type ThemeId = 'felt' | 'dark' | 'light' | 'high_contrast';
+export type TileSetId =
+  | 'classic'
+  | 'black'
+  | 'black_gold'
+  | 'vintage_bone'
+  | 'midnight_jade'
+  | 'sakura'
+  | 'colorblind';
+export type TileBackId = 'auto' | 'red' | 'emerald' | 'blue' | 'gold' | 'obsidian' | 'sakura';
 export type TileIndicesMode = 'off' | 'manzu_honors' | 'all';
 export type AssistBadgeStyle = 'classic' | 'ev_loss';
 
@@ -511,6 +520,75 @@ export function parseQuizHash(hash: string): QuizUrlParams | null {
   }
   return result;
 }
+
+export interface YakuDiscardCandidate {
+  discard: Tile;
+  target_win_prob: number;
+  total_ev: number;
+  strict_ev: number;
+}
+
+export interface YakuOddsResult {
+  incompatible: boolean;
+  incompatible_reason: string | null;
+  simulations: number;
+  target_win_prob: number;
+  target_tenpai_prob: number;
+  target_avg_score: number;
+  target_avg_han: number;
+  strict_ev: number;
+  total_win_prob: number;
+  total_ev: number;
+  best_discard: Tile | null;
+  best_discard_target_prob: number;
+  candidate_discards: YakuDiscardCandidate[];
+}
+
+export interface ChaseableYakuGroup {
+  id: 'common' | 'two_three_han' | 'flush' | 'yakuman';
+  yaku: readonly string[];
+}
+
+export const CHASEABLE_YAKU_GROUPS: readonly ChaseableYakuGroup[] = [
+  {
+    id: 'common',
+    yaku: ['tanyao', 'pinfu', 'iipeikou', 'round_wind', 'seat_wind', 'haku', 'hatsu', 'chun'],
+  },
+  {
+    id: 'two_three_han',
+    yaku: [
+      'chiitoitsu',
+      'sanshoku_doujun',
+      'ittsu',
+      'chanta',
+      'junchan',
+      'toitoi',
+      'sanankou',
+      'sanshoku_doukou',
+      'honroutou',
+      'shousangen',
+      'ryanpeikou',
+    ],
+  },
+  {
+    id: 'flush',
+    yaku: ['honitsu', 'chinitsu'],
+  },
+  {
+    id: 'yakuman',
+    yaku: [
+      'kokushi_musou',
+      'suuankou',
+      'daisangen',
+      'shousuushii',
+      'daisuushii',
+      'tsuuiisou',
+      'chinroutou',
+      'ryuuiisou',
+      'chuuren_poutou',
+    ],
+  },
+] as const;
 
 export const ALL_YAKU_KEYS = [
   'menzen_tsumo',
