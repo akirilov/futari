@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.4';
+export const APP_VERSION = '0.6.5';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,16 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.5',
+    date: '2026-12-12',
+    title: 'Matching Favicon & PWA App Icons',
+    major: [],
+    minor: [
+      'Updated the browser favicon (`favicon.ico` / `favicon.svg`) and PWA app icons (`icon-192.png` / `icon-512.png`) to match the emerald 二 header logo.',
+    ],
+    bugfixes: [],
+  },
   {
     version: '0.6.4',
     date: '2026-12-12',
