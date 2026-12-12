@@ -70,6 +70,13 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({
                 {t('mahjong:col_avg_score')}:{' '}
                 {Math.round(decision.riichi_avg_win_score).toLocaleString()}
               </div>
+              {Math.round(decision.riichi_stick_cost ?? 0) >= 1 && (
+                <div className="text-rose-300">
+                  {t('mahjong:riichi_stick_cost_line', {
+                    cost: Math.round(decision.riichi_stick_cost ?? 0).toLocaleString(),
+                  })}
+                </div>
+              )}
             </div>
           </div>
 
@@ -94,6 +101,13 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({
                 {t('mahjong:col_avg_score')}:{' '}
                 {Math.round(decision.dama_avg_win_score).toLocaleString()}
               </div>
+              {Math.round(decision.dama_stick_cost ?? 0) >= 1 && (
+                <div title={t('mahjong:dama_future_stick_tooltip')} className="text-rose-300">
+                  {t('mahjong:riichi_stick_cost_line', {
+                    cost: Math.round(decision.dama_stick_cost ?? 0).toLocaleString(),
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.11';
+export const APP_VERSION = '0.6.12';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,18 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.12',
+    date: '2026-12-12',
+    title: 'Riichi vs. Dama Breakdown Clarity & Gross Dama Avg Win Fix',
+    major: [],
+    minor: [
+      'Upgraded the Play view "What to Discard?" Riichi vs. Dama comparison strip into side-by-side cards showing each stance\'s EV, Win %, gross Avg Win, and expected Riichi stick cost (also added expected Riichi stick cost to Hand Review and the Riichi? modal so `Win% × Avg − Stick = EV` is transparent at a glance).',
+    ],
+    bugfixes: [
+      'Fixed `dama_avg_win_score` in `evaluate_riichi_decision_full` dividing net EV instead of gross EV when a Dama line transitions into a future tegawari Riichi, aligning Dama and Riichi Avg Win on the same gross winning-score basis.',
+    ],
+  },
   {
     version: '0.6.11',
     date: '2026-12-12',

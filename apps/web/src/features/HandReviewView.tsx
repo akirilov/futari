@@ -2021,11 +2021,21 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             <div className="mt-0.5 text-sm font-black text-emerald-200">
                               {Math.round(rd.riichi_ev).toLocaleString()} pts
                             </div>
-                            <div className="text-[10px] opacity-75">
-                              {t('mahjong:riichi_win_avg_line', {
-                                win: (rd.riichi_win_prob * 100).toFixed(1),
-                                avg: Math.round(rd.riichi_avg_win_score).toLocaleString(),
-                              })}
+                            <div className="text-[10px] opacity-75 flex flex-wrap items-center gap-x-1.5">
+                              <span>
+                                {t('mahjong:riichi_win_avg_line', {
+                                  win: (rd.riichi_win_prob * 100).toFixed(1),
+                                  avg: Math.round(rd.riichi_avg_win_score).toLocaleString(),
+                                })}
+                              </span>
+                              {Math.round(rd.riichi_stick_cost ?? 0) >= 1 && (
+                                <span className="text-rose-300">
+                                  ·{' '}
+                                  {t('mahjong:riichi_stick_cost_short', {
+                                    cost: Math.round(rd.riichi_stick_cost ?? 0).toLocaleString(),
+                                  })}
+                                </span>
+                              )}
                             </div>
                           </div>
 
@@ -2047,11 +2057,24 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             <div className="mt-0.5 text-sm font-black text-sky-200">
                               {Math.round(rd.dama_ev).toLocaleString()} pts
                             </div>
-                            <div className="text-[10px] opacity-75">
-                              {t('mahjong:riichi_win_avg_line', {
-                                win: (rd.dama_win_prob * 100).toFixed(1),
-                                avg: Math.round(rd.dama_avg_win_score).toLocaleString(),
-                              })}
+                            <div className="text-[10px] opacity-75 flex flex-wrap items-center gap-x-1.5">
+                              <span>
+                                {t('mahjong:riichi_win_avg_line', {
+                                  win: (rd.dama_win_prob * 100).toFixed(1),
+                                  avg: Math.round(rd.dama_avg_win_score).toLocaleString(),
+                                })}
+                              </span>
+                              {Math.round(rd.dama_stick_cost ?? 0) >= 1 && (
+                                <span
+                                  title={t('mahjong:dama_future_stick_tooltip')}
+                                  className="text-rose-300"
+                                >
+                                  ·{' '}
+                                  {t('mahjong:riichi_stick_cost_short', {
+                                    cost: Math.round(rd.dama_stick_cost ?? 0).toLocaleString(),
+                                  })}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>

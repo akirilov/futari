@@ -656,9 +656,13 @@ pub struct RiichiDecisionResult {
     pub riichi_ev: f64,
     pub riichi_win_prob: f64,
     pub riichi_avg_win_score: f64,
+    #[serde(default)]
+    pub riichi_stick_cost: f64,
     pub dama_ev: f64,
     pub dama_win_prob: f64,
     pub dama_avg_win_score: f64,
+    #[serde(default)]
+    pub dama_stick_cost: f64,
     pub recommend_riichi: bool,
     pub ev_diff: f64,
 }
@@ -2783,9 +2787,11 @@ pub fn evaluate_riichi_decision_full(
             riichi_ev: 0.0,
             riichi_win_prob: 0.0,
             riichi_avg_win_score: 0.0,
+            riichi_stick_cost: 0.0,
             dama_ev: 0.0,
             dama_win_prob: 0.0,
             dama_avg_win_score: 0.0,
+            dama_stick_cost: 0.0,
             recommend_riichi: false,
             ev_diff: 0.0,
         };
@@ -2822,7 +2828,9 @@ pub fn evaluate_riichi_decision_full(
     let r_gross_eval = riichi_gross_vec[rem_draws];
 
     // Turn-layered DP for Dama (may win Dama Tsumo/Ron, or improve tenpai / escape furiten & choose Riichi vs Dama)
-    let mut dama_cache: FxHashMap<(u128, u64), (f64, f64)> = FxHashMap::default();
+    // Cache values are `(net_ev, gross_ev, win_prob)` so `dama_avg_win_score = gross_ev / win_prob`
+    // and `dama_stick_cost = gross_ev - net_ev` (capturing any future tegawari Riichi stick cost).
+    let mut dama_cache: FxHashMap<(u128, u64), (f64, f64, f64)> = FxHashMap::default();
     // Pre-cache riichi evals per (tenpai hand, discarded_mask) for speed
     let mut riichi_cache: FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]> =
         FxHashMap::default();
@@ -2833,11 +2841,11 @@ pub fn evaluate_riichi_decision_full(
         rem: usize,
         discarded_mask: u64,
         kita_dora: u8,
-        dama_cache: &mut FxHashMap<(u128, u64), (f64, f64)>,
+        dama_cache: &mut FxHashMap<(u128, u64), (f64, f64, f64)>,
         riichi_cache: &mut FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]>,
-    ) -> (f64, f64) {
+    ) -> (f64, f64, f64) {
         if rem == 0 {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0.0);
         }
         let track_fur = solver.tracks_furiten();
         let mask_key = if track_fur { discarded_mask } else { 0 };
@@ -2851,15 +2859,14 @@ pub fn evaluate_riichi_decision_full(
             let rvec = riichi_cache.entry(r_key).or_insert_with(|| {
                 solver.eval_tenpai_best(&hand, false, discarded_mask, kita_dora)
             });
-            return (
-                (rvec[rem].expected_score as f64).max(0.0),
-                rvec[rem].win_prob as f64,
-            );
+            let net = (rvec[rem].expected_score as f64).max(0.0);
+            let gross = net + (rvec[rem].riichi_stick_cost as f64);
+            return (net, gross, rvec[rem].win_prob as f64);
         }
 
         let (wall, total_unseen) = solver.wall_for_hand_with_kita(&hand, kita_dora);
         if total_unseen == 0 {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0.0);
         }
 
         let is_haitei = rem == 1;
@@ -2982,10 +2989,11 @@ pub fn evaluate_riichi_decision_full(
         };
 
         let mut draw_ev = 0.0f64;
+        let mut draw_gross_ev = 0.0f64;
         let mut draw_wp = 0.0f64;
 
         // Baseline tsumogiri staying dama
-        let (stay_ev, stay_wp) = eval_dama(
+        let (stay_ev, stay_gross_ev, stay_wp) = eval_dama(
             solver,
             hand,
             next_rem,
@@ -3056,7 +3064,9 @@ pub fn evaluate_riichi_decision_full(
                         solver.rules,
                         solver.unknown_dama_indicators(),
                     ) {
-                        draw_ev += (w as f64) * inv_r * pts * dama_win_scale;
+                        let ev_term = (w as f64) * inv_r * pts * dama_win_scale;
+                        draw_ev += ev_term;
+                        draw_gross_ev += ev_term;
                         draw_wp += (w as f64) * inv_r * dama_win_scale;
                     }
                     continue;
@@ -3064,6 +3074,7 @@ pub fn evaluate_riichi_decision_full(
 
                 // Non-winning draw: consider tsumogiri (stay dama or declare riichi) AND tegawari discards keeping tenpai
                 let mut best_ev = stay_ev;
+                let mut best_gross = stay_gross_ev;
                 let mut best_wp = stay_wp;
 
                 // Also check declaring riichi on the same hand (tsumogiri -> riichi)
@@ -3071,8 +3082,10 @@ pub fn evaluate_riichi_decision_full(
                 let r_self = riichi_cache.entry(self_r_key).or_insert_with(|| {
                     solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
                 });
-                if (r_self[next_rem].expected_score as f64) > best_ev {
-                    best_ev = r_self[next_rem].expected_score as f64;
+                let self_r_ev = r_self[next_rem].expected_score as f64;
+                if self_r_ev > best_ev {
+                    best_ev = self_r_ev;
+                    best_gross = self_r_ev + (r_self[next_rem].riichi_stick_cost as f64);
                     best_wp = r_self[next_rem].win_prob as f64;
                 }
 
@@ -3101,14 +3114,16 @@ pub fn evaluate_riichi_decision_full(
                                 solver.eval_tenpai_riichi(&h13, false, next_mask, kita_dora)
                             });
                             let r_ev = rv[next_rem].expected_score as f64;
+                            let r_gross = r_ev + (rv[next_rem].riichi_stick_cost as f64);
                             let r_wp = rv[next_rem].win_prob as f64;
                             if r_ev > best_ev {
                                 best_ev = r_ev;
+                                best_gross = r_gross;
                                 best_wp = r_wp;
                             }
                             // Option 2: Stay Dama after tegawari (allow up to 6 rem steps deep to keep instant)
                             if next_rem <= 6 {
-                                let (d_ev, d_wp) = eval_dama(
+                                let (d_ev, d_gross, d_wp) = eval_dama(
                                     solver,
                                     h13,
                                     next_rem,
@@ -3119,6 +3134,7 @@ pub fn evaluate_riichi_decision_full(
                                 );
                                 if d_ev > best_ev {
                                     best_ev = d_ev;
+                                    best_gross = d_gross;
                                     best_wp = d_wp;
                                 }
                             }
@@ -3127,18 +3143,20 @@ pub fn evaluate_riichi_decision_full(
                 }
 
                 draw_ev += (w as f64) * inv_r * best_ev * opp_surv;
+                draw_gross_ev += (w as f64) * inv_r * best_gross * opp_surv;
                 draw_wp += (w as f64) * inv_r * best_wp * opp_surv;
             }
         }
 
         let total_ev = ron_turn_ev + (1.0 - ron_turn_prob) * draw_ev;
+        let total_gross_ev = ron_turn_ev + (1.0 - ron_turn_prob) * draw_gross_ev;
         let total_wp = ron_turn_prob + (1.0 - ron_turn_prob) * draw_wp;
 
-        dama_cache.insert(key, (total_ev, total_wp));
-        (total_ev, total_wp)
+        dama_cache.insert(key, (total_ev, total_gross_ev, total_wp));
+        (total_ev, total_gross_ev, total_wp)
     }
 
-    let (dama_ev, dama_wp) = eval_dama(
+    let (dama_ev, dama_gross_ev, dama_wp) = eval_dama(
         &solver,
         *hand13,
         rem_draws,
@@ -3150,6 +3168,8 @@ pub fn evaluate_riichi_decision_full(
     let riichi_ev = r_eval.expected_score as f64;
     let riichi_wp = r_eval.win_prob as f64;
     let riichi_gross_ev = r_gross_eval.expected_score as f64;
+    let riichi_stick_cost = (riichi_gross_ev - riichi_ev).max(0.0);
+    let dama_stick_cost = (dama_gross_ev - dama_ev).max(0.0);
 
     RiichiDecisionResult {
         is_tenpai: true,
@@ -3161,13 +3181,15 @@ pub fn evaluate_riichi_decision_full(
         } else {
             0.0
         },
+        riichi_stick_cost,
         dama_ev,
         dama_win_prob: dama_wp,
         dama_avg_win_score: if dama_wp > 1e-9 {
-            dama_ev / dama_wp
+            dama_gross_ev / dama_wp
         } else {
             0.0
         },
+        dama_stick_cost,
         recommend_riichi: riichi_ev >= dama_ev,
         ev_diff: riichi_ev - dama_ev,
     }
@@ -5225,6 +5247,45 @@ mod tests {
         assert!(res.dama_ev > 0.0);
         // With 12 draws left and no yakuman/haneman already locked in, Riichi should beat Dama
         assert!(res.recommend_riichi);
+        // Classic solo mode has 0 Riichi stick cost
+        assert!(res.riichi_stick_cost.abs() < 1e-6);
+        assert!(res.dama_stick_cost.abs() < 1e-6);
+
+        // Realistic 4P Turn-13 shanpon hand: verify exact identity
+        // `win_prob * avg_win_score - stick_cost == ev` for BOTH Riichi and Dama (including tegawari Riichi)
+        let h13_late = HandCounts::from_mpsz("66m067p12333789s").unwrap();
+        let mut rules_s = Rules::mahjong_soul();
+        rules_s.round_wind = crate::rules::Wind::South;
+        let opts_r = EvOptions {
+            ev_model: EvModel::Realistic4p,
+            ..EvOptions::default()
+        };
+        let res_r = evaluate_riichi_decision(
+            &h13_late,
+            &[17], // 9p
+            &[0; NUM_TILES],
+            0,
+            0,
+            13,
+            &rules_s,
+            &opts_r,
+        );
+        assert!(res_r.is_tenpai);
+        assert!(res_r.riichi_stick_cost > 500.0);
+        let r_recon = res_r.riichi_win_prob * res_r.riichi_avg_win_score - res_r.riichi_stick_cost;
+        let d_recon = res_r.dama_win_prob * res_r.dama_avg_win_score - res_r.dama_stick_cost;
+        assert!(
+            (r_recon - res_r.riichi_ev).abs() < 1.0,
+            "Riichi identity mismatch: recon={:.2} vs ev={:.2}",
+            r_recon,
+            res_r.riichi_ev
+        );
+        assert!(
+            (d_recon - res_r.dama_ev).abs() < 1.0,
+            "Dama identity mismatch: recon={:.2} vs ev={:.2}",
+            d_recon,
+            res_r.dama_ev
+        );
     }
 
     #[test]
