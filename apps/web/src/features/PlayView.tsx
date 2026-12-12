@@ -816,6 +816,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
       uradora: game.scoreResult?.uradora ?? 0,
       final_hand_counts: counts,
       winning_tile: game.finished === 'win' ? (game.drawn?.kind ?? null) : null,
+      winning_tile_obj: game.finished === 'win' ? (game.drawn ?? undefined) : undefined,
+      final_hand13: [...game.hand13],
+      final_discards: [...game.discards],
+      final_ankans: game.ankans.length > 0 ? game.ankans : undefined,
+      final_dora_indicators:
+        activeDoraIndicators.length > 0 ? [...activeDoraIndicators] : undefined,
+      final_uradora_indicators:
+        activeUradoraIndicators.length > 0 ? [...activeUradoraIndicators] : undefined,
       dora_indicator: dealt.dora_indicator.kind,
       total_ev_loss: game.totalEvLoss,
       initial_mpsz: initialMpsz,
@@ -884,6 +892,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
       });
     }
   }, [
+    activeDoraIndicators,
+    activeUradoraIndicators,
     dealt,
     game,
     hand14,

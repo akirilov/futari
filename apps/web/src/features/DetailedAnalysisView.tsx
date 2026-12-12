@@ -920,7 +920,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                   </p>
                 ) : (
                   savedRunList.map((rec, idx) => {
-                    const hasLog = Boolean(rec.turn_log && rec.turn_log.length > 0);
+                    const hasLog = Boolean((rec.turn_log && rec.turn_log.length > 0) || rec.won);
                     const analyzedTurns =
                       rec.turn_log?.filter((tr) => !tr.was_riichi_locked && tr.ev_computed)
                         .length ?? 0;

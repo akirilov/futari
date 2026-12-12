@@ -305,11 +305,17 @@ export interface ScoreResult {
 
 export type TurnActionKind = 'discard' | 'riichi' | 'dama' | 'ankan' | 'kita';
 
+export interface DiscardEntry {
+  tile: Tile;
+  isRiichi: boolean;
+  turn: number;
+}
+
 export interface TurnLogEntry {
   turn: number;
   hand13: Tile[];
   drawn: Tile;
-  discards_before: { tile: Tile; isRiichi: boolean; turn: number }[];
+  discards_before: DiscardEntry[];
   chosen_discard: Tile;
   declared_riichi: boolean;
   called_kita?: boolean;
@@ -374,6 +380,12 @@ export interface HandRecord {
   dora_indicator_tile?: Tile;
   uradora_indicator_tile?: Tile;
   turn_log?: TurnLogEntry[];
+  winning_tile_obj?: Tile;
+  final_hand13?: Tile[];
+  final_discards?: DiscardEntry[];
+  final_ankans?: Tile[][];
+  final_dora_indicators?: Tile[];
+  final_uradora_indicators?: Tile[];
   seed?: number;
   round_wind?: Wind;
   seat_wind?: Wind;

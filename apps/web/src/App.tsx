@@ -168,7 +168,9 @@ export const App: React.FC = () => {
     let active = true;
     void loadProfileHands(settings.activeProfileId).then((hands) => {
       if (!active) return;
-      const latestWithLog = [...hands].reverse().find((h) => h.turn_log && h.turn_log.length > 0);
+      const latestWithLog = [...hands]
+        .reverse()
+        .find((h) => (h.turn_log && h.turn_log.length > 0) || h.won);
       setLastSavedRecord(latestWithLog ?? null);
     });
     return () => {

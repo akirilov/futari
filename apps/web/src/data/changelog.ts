@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.10';
+export const APP_VERSION = '0.6.11';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,19 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.11',
+    date: '2026-12-12',
+    title: 'Hand Review Outcome Step & Hand Editor Polish',
+    major: [],
+    minor: [
+      'Added a final Outcome (`WIN` / `DRAW`) step at the end of the Turn-by-Turn Hand Review timeline (also reachable by clicking the header win/draw pill) displaying the completed winning hand with highlighted `TSUMO` tile, revealed Uradora indicators, full discard river, scored Yaku/Dora breakdown, and decision review recap (plus multi-dora, Ankan, and Kita display on regular review turns).',
+      'Hand Editor now lets you click to remove the last remaining Dora Indicator (leaving a dashed required `+` slot and automatically switching the tile palette to Dora Indicators) so replacing a single dora is 2 clicks instead of adding a second dora first.',
+    ],
+    bugfixes: [
+      'Fixed Hand Editor blocking Ankan additions when the standing hand was full (14 tiles) or already held 1–3 copies of that tile: locking an Ankan now succeeds immediately (pulling any matching copies out of the hand into the quad), displays an amber `Remove N tile(s)` badge when the hand temporarily exceeds `14 − 3 × Ankans`, and enforces the exact hand size at launch/share.',
+    ],
+  },
   {
     version: '0.6.10',
     date: '2026-12-12',

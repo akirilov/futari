@@ -23,10 +23,12 @@ import {
   GRADE_SYMBOLS,
   gradeFromEvRatio,
   kindToMpsz,
+  sortTiles,
   tileKey,
   type AnkanAnalysis,
   type AssistGrade,
   type CustomScenario,
+  type DiscardEntry,
   type DiscardYakuBreakdown,
   type EvModel,
   type ExplainActionKind,
@@ -40,6 +42,7 @@ import {
 } from '../engine/types';
 import {
   ankanAkadoraMask,
+  buildAnkanQuad,
   buildVisibleStats,
   encodeAnkansMpsz,
   isMistakeTurn,
@@ -189,6 +192,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   }, [evSettingsKey]);
 
   const currentTurn = turns[turnIdx] ?? null;
+  const isResultStep = turnIdx === turns.length;
   const doraTile: Tile = useMemo(
     () =>
       localRecord.dora_indicator_tile ?? {
@@ -692,7 +696,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         setTurnIdx((i) => Math.max(0, i - 1));
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        setTurnIdx((i) => Math.min(turns.length - 1, i + 1));
+        setTurnIdx((i) => Math.min(turns.length, i + 1));
       } else if (e.key === '[') {
         e.preventDefault();
         jumpPrevMistake();
@@ -819,7 +823,129 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     return computeRemainingCounts(hand14, vis);
   }, [currentTurn, doraTile, hand14, reviewRules.sanma]);
 
-  if (turns.length === 0) {
+  const finalOutcome = useMemo(() => {
+    const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+    let standing: Tile[] = [];
+    let discards: DiscardEntry[] = [];
+    let ankans: Tile[][] = [];
+    let doraIndicators: Tile[] = [];
+    let uradoraIndicators: Tile[] = [];
+    let winTile: Tile | null = null;
+    const kitaCount = reviewRules.sanma ? (localRecord.kita_count ?? 0) : 0;
+
+    if (localRecord.final_hand13) {
+      standing = sortTiles(localRecord.final_hand13);
+      discards = localRecord.final_discards ?? [];
+      ankans = localRecord.final_ankans ?? [];
+      doraIndicators =
+        localRecord.final_dora_indicators && localRecord.final_dora_indicators.length > 0
+          ? localRecord.final_dora_indicators
+          : [doraTile];
+      uradoraIndicators =
+        localRecord.final_uradora_indicators && localRecord.final_uradora_indicators.length > 0
+          ? localRecord.final_uradora_indicators
+          : uradoraTile
+            ? [uradoraTile]
+            : [];
+      winTile = localRecord.won
+        ? (localRecord.winning_tile_obj ??
+          (localRecord.winning_tile !== null
+            ? { kind: localRecord.winning_tile, is_red: false }
+            : null))
+        : null;
+    } else if (lastTurn) {
+      const prevAll = [...lastTurn.hand13, lastTurn.drawn];
+      ankans = [...(lastTurn.ankans_before ?? [])];
+      if (lastTurn.called_kita) {
+        let removed = false;
+        standing = sortTiles(
+          prevAll.filter((t) => {
+            if (!removed && t.kind === TILE_NORTH) {
+              removed = true;
+              return false;
+            }
+            return true;
+          }),
+        );
+        discards = [...lastTurn.discards_before];
+      } else if (lastTurn.called_ankan) {
+        const k = lastTurn.chosen_discard.kind;
+        const matching = prevAll.filter((t) => t.kind === k);
+        const hasRed = matching.some((t) => t.is_red);
+        standing = sortTiles(prevAll.filter((t) => t.kind !== k));
+        ankans.push(buildAnkanQuad({ kind: k, is_red: hasRed }));
+        discards = [...lastTurn.discards_before];
+      } else {
+        let removed = false;
+        standing = sortTiles(
+          prevAll.filter((t) => {
+            if (
+              !removed &&
+              t.kind === lastTurn.chosen_discard.kind &&
+              t.is_red === lastTurn.chosen_discard.is_red
+            ) {
+              removed = true;
+              return false;
+            }
+            return true;
+          }),
+        );
+        discards = [
+          ...lastTurn.discards_before,
+          {
+            tile: lastTurn.chosen_discard,
+            isRiichi: lastTurn.declared_riichi,
+            turn: lastTurn.turn,
+          },
+        ];
+      }
+      doraIndicators =
+        lastTurn.dora_indicators_before && lastTurn.dora_indicators_before.length > 0
+          ? lastTurn.dora_indicators_before
+          : [doraTile];
+      uradoraIndicators = uradoraTile ? [uradoraTile] : [];
+      winTile =
+        localRecord.won && localRecord.winning_tile !== null
+          ? { kind: localRecord.winning_tile, is_red: false }
+          : null;
+    } else {
+      const expanded: Tile[] = [];
+      for (let k = 0; k < localRecord.final_hand_counts.length; k++) {
+        const cnt = localRecord.final_hand_counts[k] ?? 0;
+        for (let i = 0; i < cnt; i++) {
+          expanded.push({ kind: k, is_red: false });
+        }
+      }
+      if (localRecord.won && localRecord.winning_tile !== null) {
+        let pulled = false;
+        standing = expanded.filter((t) => {
+          if (!pulled && t.kind === localRecord.winning_tile) {
+            pulled = true;
+            return false;
+          }
+          return true;
+        });
+        winTile = { kind: localRecord.winning_tile, is_red: false };
+      } else {
+        standing = expanded;
+      }
+      doraIndicators = [doraTile];
+      uradoraIndicators = uradoraTile ? [uradoraTile] : [];
+    }
+
+    return {
+      standing,
+      winTile,
+      discards,
+      ankans,
+      kitaCount,
+      doraIndicators,
+      uradoraIndicators,
+      finalTurn: localRecord.win_turn ?? (lastTurn ? lastTurn.turn : 1),
+    };
+  }, [doraTile, localRecord, reviewRules.sanma, turns, uradoraTile]);
+
+  if (turns.length === 0 && !localRecord.won) {
     return (
       <div className="futari-panel mx-auto max-w-3xl p-6 text-center space-y-4">
         <p className="text-sm opacity-80">{t('mahjong:review_legacy_no_log')}</p>
@@ -917,16 +1043,31 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                     : t('mahjong:review_engine_realistic_4p')}
               </span>
               {localRecord.won ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 tabular-nums">
+                <button
+                  type="button"
+                  onClick={() => setTurnIdx(turns.length)}
+                  title={t('mahjong:review_result_jump_hint')}
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 tabular-nums transition hover:bg-emerald-500/30 cursor-pointer"
+                >
                   <Trophy className="h-3 w-3" />
                   {localRecord.score.toLocaleString()} pts ({localRecord.han}h {localRecord.fu}f)
-                </span>
+                  {finalOutcome.winTile && (
+                    <span className="ms-0.5 font-mono text-[10px] opacity-90">
+                      · {kindToMpsz(finalOutcome.winTile.kind, finalOutcome.winTile.is_red)}
+                    </span>
+                  )}
+                </button>
               ) : (
-                <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setTurnIdx(turns.length)}
+                  title={t('mahjong:review_result_jump_hint')}
+                  className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold transition hover:bg-white/20 cursor-pointer"
+                >
                   {localRecord.tenpai
                     ? t('mahjong:review_draw_tenpai')
                     : t('mahjong:review_draw_shanten', { shanten: localRecord.ending_shanten })}
-                </span>
+                </button>
               )}
               {analyzedTurnsCount === 0 ? (
                 <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-slate-300">
@@ -1053,8 +1194,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             </button>
             <button
               type="button"
-              disabled={turnIdx >= turns.length - 1}
-              onClick={() => setTurnIdx((i) => Math.min(turns.length - 1, i + 1))}
+              disabled={turnIdx >= turns.length}
+              onClick={() => setTurnIdx((i) => Math.min(turns.length, i + 1))}
               className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs disabled:opacity-35"
             >
               {t('mahjong:review_next_turn')}
@@ -1151,6 +1292,33 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
               </button>
             );
           })}
+          {/* Final Outcome Pill (Tsumo Win or Exhaustive Draw) */}
+          <button
+            type="button"
+            onClick={() => setTurnIdx(turns.length)}
+            className={`flex flex-col items-center rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+              localRecord.won
+                ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-100'
+                : 'border-white/20 bg-white/10 text-slate-200'
+            } ${isResultStep ? 'ring-2 ring-white scale-105 shadow-lg' : 'hover:brightness-125'}`}
+          >
+            <span className="inline-flex items-center gap-0.5">
+              {localRecord.won ? (
+                <>
+                  <Trophy className="h-2.5 w-2.5 text-emerald-300" />T{finalOutcome.finalTurn}
+                </>
+              ) : (
+                t('mahjong:review_result_draw_pill')
+              )}
+            </span>
+            <span className="text-[10px] leading-tight">
+              {localRecord.won
+                ? t('mahjong:review_result_win_pill')
+                : localRecord.tenpai
+                  ? t('mahjong:review_tenpai_short')
+                  : `S${localRecord.ending_shanten}`}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -1202,14 +1370,21 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                   />
                   :
                 </span>
-                <TileView
-                  tile={doraTile}
-                  size="xs"
-                  theme={settings.theme}
-                  tileSet={settings.tileSet}
-                  indicesMode={settings.tileIndices}
-                  colorblindMarkers={settings.colorblindMarkers}
-                />
+                {(currentTurn.dora_indicators_before &&
+                currentTurn.dora_indicators_before.length > 0
+                  ? currentTurn.dora_indicators_before
+                  : [doraTile]
+                ).map((dInd, dIdx) => (
+                  <TileView
+                    key={`rev-dora-${dIdx}-${dInd.kind}-${dInd.is_red}`}
+                    tile={dInd}
+                    size="xs"
+                    theme={settings.theme}
+                    tileSet={settings.tileSet}
+                    indicesMode={settings.tileIndices}
+                    colorblindMarkers={settings.colorblindMarkers}
+                  />
+                ))}
                 {uradoraTile && (
                   <>
                     <span className="text-[11px] opacity-75">
@@ -1557,6 +1732,56 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                   });
                 })()}
               </div>
+              {((currentTurn.ankans_before && currentTurn.ankans_before.length > 0) ||
+                (reviewRules.sanma && (currentTurn.kita_count_before ?? 0) > 0)) && (
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-3 border-t border-white/10 pt-2.5">
+                  {currentTurn.ankans_before && currentTurn.ankans_before.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                        {t('mahjong:ankan_badge')}:
+                      </span>
+                      {currentTurn.ankans_before.map((quad, qIdx) => (
+                        <div
+                          key={`rev-ak-${qIdx}-${quad[0].kind}`}
+                          className="inline-flex items-center gap-0.5 rounded-md border border-violet-400/35 bg-black/25 px-1.5 py-0.5"
+                        >
+                          {quad.map((qt, tIdx) => (
+                            <TileView
+                              key={`rev-ak-t-${qIdx}-${tIdx}-${qt.is_red}`}
+                              tile={qt}
+                              faceDown={tIdx === 0 || tIdx === 3}
+                              size="xs"
+                              theme={settings.theme}
+                              tileSet={settings.tileSet}
+                              tileBack={settings.tileBack}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                            />
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {reviewRules.sanma && (currentTurn.kita_count_before ?? 0) > 0 && (
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                        {t('mahjong:kita_zone_label')}:
+                      </span>
+                      {Array.from({ length: currentTurn.kita_count_before ?? 0 }).map((_, kIdx) => (
+                        <TileView
+                          key={`rev-kita-${kIdx}`}
+                          tile={{ kind: TILE_NORTH, is_red: false }}
+                          size="xs"
+                          theme={settings.theme}
+                          tileSet={settings.tileSet}
+                          indicesMode={settings.tileIndices}
+                          colorblindMarkers={settings.colorblindMarkers}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -2379,6 +2604,343 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Final Outcome View (Tsumo Win or Exhaustive Draw) */}
+      {isResultStep && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          {/* Left: Winning / Final Hand Snapshot */}
+          <div className="futari-table rounded-2xl border border-white/15 p-3 sm:p-5 shadow-2xl xl:col-span-7 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {localRecord.won ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/25 px-3 py-1 text-xs font-extrabold text-emerald-100 tabular-nums">
+                    <Trophy className="h-3.5 w-3.5 text-emerald-300" />
+                    {t('mahjong:review_result_tsumo_banner', { turn: finalOutcome.finalTurn })}
+                  </span>
+                ) : (
+                  <span className="rounded-full border border-white/20 bg-black/40 px-3 py-1 text-xs font-bold tabular-nums">
+                    {t('mahjong:review_result_draw_banner', { turn: finalOutcome.finalTurn })}
+                  </span>
+                )}
+                {!localRecord.won && (
+                  <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-xs font-semibold">
+                    {localRecord.tenpai
+                      ? t('mahjong:review_tenpai_short')
+                      : t('mahjong:review_result_noten_label', {
+                          shanten: localRecord.ending_shanten,
+                        })}
+                  </span>
+                )}
+                {localRecord.riichi && (
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                      handDeclaredDoubleRiichi
+                        ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                        : 'bg-rose-500/30 border-rose-400/40 text-rose-200'
+                    }`}
+                  >
+                    {handDeclaredDoubleRiichi
+                      ? t('mahjong:ev_double_riichi_badge')
+                      : t('mahjong:ev_riichi_badge')}
+                  </span>
+                )}
+                <TableWindBadge
+                  roundWind={reviewRules.round_wind}
+                  seatWind={reviewRules.seat_wind}
+                />
+              </div>
+
+              <div
+                className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl bg-black/30 px-3 py-1.5"
+                dir="ltr"
+              >
+                <span className="text-[11px] opacity-75">
+                  <Term
+                    id="dora"
+                    label={t('mahjong:dora_indicator')}
+                    showTooltip={settings.glossaryTooltips}
+                  />
+                  :
+                </span>
+                {finalOutcome.doraIndicators.map((dInd, dIdx) => (
+                  <TileView
+                    key={`res-dora-${dIdx}-${dInd.kind}-${dInd.is_red}`}
+                    tile={dInd}
+                    size="xs"
+                    theme={settings.theme}
+                    tileSet={settings.tileSet}
+                    indicesMode={settings.tileIndices}
+                    colorblindMarkers={settings.colorblindMarkers}
+                  />
+                ))}
+                {finalOutcome.uradoraIndicators.length > 0 && (
+                  <>
+                    <span className="text-[11px] opacity-75">
+                      <Term
+                        id="uradora"
+                        label={t('mahjong:uradora_indicator')}
+                        showTooltip={settings.glossaryTooltips}
+                      />
+                      :
+                    </span>
+                    {finalOutcome.uradoraIndicators.map((uInd, uIdx) => (
+                      <TileView
+                        key={`res-ura-${uIdx}-${uInd.kind}-${uInd.is_red}`}
+                        tile={uInd}
+                        faceDown={!(localRecord.won && localRecord.riichi)}
+                        size="xs"
+                        theme={settings.theme}
+                        tileSet={settings.tileSet}
+                        tileBack={settings.tileBack}
+                        indicesMode={settings.tileIndices}
+                        colorblindMarkers={settings.colorblindMarkers}
+                      />
+                    ))}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Full Discard River */}
+            <div className="min-h-[96px] rounded-xl bg-black/20 p-3" dir="ltr">
+              <div className="mb-1 text-[11px] opacity-60">
+                {t('mahjong:review_result_final_discards', {
+                  count: finalOutcome.discards.length,
+                })}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {[0, 6, 12, 18].map((start) => {
+                  const row = finalOutcome.discards.slice(start, start + 6);
+                  if (row.length === 0 && start > 0) return null;
+                  return (
+                    <div key={start} className="flex flex-wrap items-center gap-1">
+                      {row.map((d, idx) => (
+                        <TileView
+                          key={`res-r-${start}-${idx}-${d.tile.kind}`}
+                          tile={d.tile}
+                          size="xs"
+                          theme={settings.theme}
+                          tileSet={settings.tileSet}
+                          indicesMode={settings.tileIndices}
+                          colorblindMarkers={settings.colorblindMarkers}
+                          rotated={d.isRiichi}
+                        />
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Final Hand + Highlighted Winning Tile */}
+            <div className="pb-2 pt-5" dir="ltr">
+              <div className="mx-auto flex w-full flex-nowrap items-end justify-center gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-6">
+                {finalOutcome.standing.map((tile, idx) => (
+                  <div
+                    key={`res-h-${idx}-${tile.kind}-${tile.is_red}`}
+                    className="relative inline-flex flex-1 min-w-0 max-w-[3.4rem] max-[460px]:flex-none max-[460px]:w-[calc((100%-20px)/7)]"
+                  >
+                    <div className="w-full">
+                      <TileView
+                        tile={tile}
+                        size="fill"
+                        theme={settings.theme}
+                        tileSet={settings.tileSet}
+                        indicesMode={settings.tileIndices}
+                        colorblindMarkers={settings.colorblindMarkers}
+                      />
+                    </div>
+                  </div>
+                ))}
+                {finalOutcome.winTile && (
+                  <div className="relative inline-flex flex-1 min-w-0 max-w-[3.4rem] ms-2 sm:ms-3.5 max-[460px]:ms-0 max-[460px]:flex-none max-[460px]:w-[calc((100%-20px)/7)]">
+                    <span className="pointer-events-none absolute -top-5 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded bg-emerald-500 px-1.5 py-0.5 text-[9px] font-black leading-none text-slate-950 shadow">
+                      {t('mahjong:review_result_win_tile_badge')}
+                    </span>
+                    <div className="w-full rounded-lg ring-2 ring-emerald-400 shadow-lg shadow-emerald-500/30">
+                      <TileView
+                        tile={finalOutcome.winTile}
+                        size="fill"
+                        theme={settings.theme}
+                        tileSet={settings.tileSet}
+                        indicesMode={settings.tileIndices}
+                        colorblindMarkers={settings.colorblindMarkers}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {(finalOutcome.ankans.length > 0 || finalOutcome.kitaCount > 0) && (
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-3 border-t border-white/10 pt-2.5">
+                  {finalOutcome.ankans.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                        {t('mahjong:ankan_badge')}:
+                      </span>
+                      {finalOutcome.ankans.map((quad, qIdx) => (
+                        <div
+                          key={`res-ak-${qIdx}-${quad[0].kind}`}
+                          className="inline-flex items-center gap-0.5 rounded-md border border-violet-400/35 bg-black/25 px-1.5 py-0.5"
+                        >
+                          {quad.map((qt, tIdx) => (
+                            <TileView
+                              key={`res-ak-t-${qIdx}-${tIdx}-${qt.is_red}`}
+                              tile={qt}
+                              faceDown={tIdx === 0 || tIdx === 3}
+                              size="xs"
+                              theme={settings.theme}
+                              tileSet={settings.tileSet}
+                              tileBack={settings.tileBack}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                            />
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {finalOutcome.kitaCount > 0 && (
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                        {t('mahjong:kita_zone_label')}:
+                      </span>
+                      {Array.from({ length: finalOutcome.kitaCount }).map((_, kIdx) => (
+                        <TileView
+                          key={`res-kita-${kIdx}`}
+                          tile={{ kind: TILE_NORTH, is_red: false }}
+                          size="xs"
+                          theme={settings.theme}
+                          tileSet={settings.tileSet}
+                          indicesMode={settings.tileIndices}
+                          colorblindMarkers={settings.colorblindMarkers}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Win / Draw Summary Card */}
+          <div className="futari-panel flex flex-col gap-4 p-4 xl:col-span-5">
+            <div>
+              <h3 className="text-sm font-bold">{t('mahjong:review_result_summary_title')}</h3>
+              <p className="text-[11px] opacity-70">
+                {localRecord.won
+                  ? t('mahjong:review_result_tsumo_banner', { turn: finalOutcome.finalTurn })
+                  : t('mahjong:review_result_draw_banner', { turn: finalOutcome.finalTurn })}
+              </p>
+            </div>
+
+            {localRecord.won ? (
+              <div className="space-y-3 rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-4">
+                <div className="flex items-baseline justify-between gap-3 tabular-nums">
+                  <div className="text-2xl font-extrabold text-emerald-300">
+                    {localRecord.score.toLocaleString()}{' '}
+                    <span className="text-sm font-semibold opacity-80">pts</span>
+                  </div>
+                  <div className="text-xs font-bold opacity-85">
+                    {localRecord.han} Han · {localRecord.fu} Fu
+                  </div>
+                </div>
+
+                {/* Yaku list */}
+                {localRecord.yaku.length > 0 && (
+                  <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                      {t('mahjong:review_result_yaku_heading')}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {localRecord.yaku.map((y) => (
+                        <span
+                          key={y}
+                          className="rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-100"
+                        >
+                          {t(`yaku:${y}`, { defaultValue: y })}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Dora / Red 5 / Uradora / Kita badges */}
+                {(localRecord.dora > 0 ||
+                  localRecord.akadora > 0 ||
+                  localRecord.uradora > 0 ||
+                  finalOutcome.kitaCount > 0) && (
+                  <div className="flex flex-wrap gap-1.5 border-t border-white/10 pt-2.5 text-[11px] font-semibold tabular-nums">
+                    {localRecord.dora > 0 && (
+                      <span className="rounded-md border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-amber-200">
+                        {t('yaku:dora')} ×{localRecord.dora}
+                      </span>
+                    )}
+                    {localRecord.akadora > 0 && (
+                      <span className="rounded-md border border-rose-400/35 bg-rose-500/15 px-2 py-0.5 text-rose-200">
+                        {t('yaku:akadora')} ×{localRecord.akadora}
+                      </span>
+                    )}
+                    {localRecord.uradora > 0 && (
+                      <span className="rounded-md border border-violet-400/35 bg-violet-500/15 px-2 py-0.5 text-violet-200">
+                        {t('yaku:uradora')} ×{localRecord.uradora}
+                      </span>
+                    )}
+                    {finalOutcome.kitaCount > 0 && (
+                      <span className="rounded-md border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-sky-200">
+                        {t('mahjong:kita_short')} ×{finalOutcome.kitaCount}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-white/15 bg-black/25 p-4 space-y-1">
+                <div className="text-base font-extrabold">
+                  {localRecord.tenpai
+                    ? t('mahjong:review_draw_tenpai')
+                    : t('mahjong:review_draw_shanten', { shanten: localRecord.ending_shanten })}
+                </div>
+                <p className="text-xs opacity-70">
+                  {t('mahjong:review_meta_summary', { shanten: localRecord.starting_shanten })}
+                </p>
+              </div>
+            )}
+
+            {/* Decision Review Recap */}
+            <div className="rounded-xl border border-white/10 bg-black/20 p-3.5 space-y-2.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                {t('mahjong:review_result_ev_heading')}
+              </div>
+              <div className="text-xs tabular-nums">
+                {analyzedTurnsCount === 0
+                  ? analyzableTurnsCount === 0
+                    ? t('mahjong:review_no_3sh_turns')
+                    : t('mahjong:review_not_analyzed')
+                  : t('mahjong:review_mistakes_summary', {
+                      count: mistakeIndices.length,
+                      loss: Math.round(totalEvLoss),
+                    })}
+                {analyzedTurnsCount > 0 && analyzedTurnsCount < analyzableTurnsCount && (
+                  <span className="ms-1 opacity-70">
+                    ({analyzedTurnsCount}/{analyzableTurnsCount})
+                  </span>
+                )}
+              </div>
+              {mistakeIndices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setTurnIdx(mistakeIndices[0])}
+                  className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-amber-200"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  {t('mahjong:review_result_jump_first_mistake')}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

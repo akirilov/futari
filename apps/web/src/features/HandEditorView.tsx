@@ -134,6 +134,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   const maxHandTiles = Math.max(2, 14 - 3 * ankans.length);
   const minHandTiles = Math.max(1, maxHandTiles - 1);
   const drawSlotIdx = maxHandTiles - 1;
+  const excessHandTiles = Math.max(0, hand.length - maxHandTiles);
   const minDoraIndicators = Math.min(5, 1 + ankans.length);
   const missingDoraCount = Math.max(0, minDoraIndicators - doraIndicators.length);
 
@@ -184,7 +185,11 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   const effectiveKitaCount = isSanma ? kitaCount : 0;
   const usedCounts = useMemo(() => {
     const counts = new Array<number>(34).fill(0);
+    const handCounts = new Array<number>(34).fill(0);
     let redUsed = 0;
+    for (const tile of hand) {
+      handCounts[tile.kind] += 1;
+    }
     for (const tile of [...hand, ...ankans.flat(), ...doraIndicators, ...discards]) {
       counts[tile.kind] += 1;
       if (tile.is_red) {
@@ -194,7 +199,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       }
     }
     counts[30] += effectiveKitaCount;
-    return { counts, redUsed };
+    return { counts, handCounts, redUsed };
   }, [ankans, discards, doraIndicators, effectiveKitaCount, hand]);
 
   // 4-of-a-kind groups currently in standing hand that can be promoted directly into a locked Ankan
@@ -255,8 +260,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 
   const canAddAnkanTile = (tile: Tile): boolean => {
     if (ankans.length >= 4) return false;
-    if (promotableHandQuads.includes(tile.kind)) return true;
-    return usedCounts.counts[tile.kind] === 0;
+    return usedCounts.counts[tile.kind] - usedCounts.handCounts[tile.kind] === 0;
   };
 
   const addPaletteTile = (tile: Tile) => {
@@ -265,24 +269,17 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         onNotify(t('mahjong:editor_ankan_max_error'));
         return;
       }
-      if (promotableHandQuads.includes(tile.kind)) {
-        promoteHandQuadToAnkan(tile.kind);
-        return;
-      }
-      if (usedCounts.counts[tile.kind] > 0) {
+      const outsideCount = usedCounts.counts[tile.kind] - usedCounts.handCounts[tile.kind];
+      if (outsideCount > 0) {
         onNotify(t('mahjong:editor_ankan_used_error'));
         return;
       }
-      const nextMaxHand = Math.max(2, 14 - 3 * (ankans.length + 1));
-      if (hand.length > nextMaxHand) {
-        onNotify(
-          t('mahjong:editor_ankan_hand_full_error', {
-            excess: hand.length - nextMaxHand,
-          }),
-        );
-        return;
+      const matching = hand.filter((t) => t.kind === tile.kind);
+      const hasRed = tile.is_red || matching.some((t) => t.is_red);
+      if (matching.length > 0) {
+        setHand((prev) => sortTiles(prev.filter((t) => t.kind !== tile.kind)));
       }
-      setAnkans((prev) => [...prev, buildAnkanQuad(tile)]);
+      setAnkans((prev) => [...prev, buildAnkanQuad({ kind: tile.kind, is_red: hasRed })]);
       return;
     }
     if (target === 'dora') {
@@ -375,17 +372,27 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 
   const handleLaunch = (quizMode: boolean) => {
     if (hand.length < minHandTiles || hand.length > maxHandTiles) {
-      onNotify(`Please place ${minHandTiles} or ${maxHandTiles} tiles in the hand.`);
+      setTarget('hand');
+      onNotify(
+        hand.length > maxHandTiles
+          ? t('mahjong:editor_hand_excess_error', {
+              excess: hand.length - maxHandTiles,
+              max: maxHandTiles,
+            })
+          : `Please place ${minHandTiles} or ${maxHandTiles} tiles in the hand.`,
+      );
       return;
     }
     if (doraIndicators.length < minDoraIndicators) {
       setTarget('dora');
       onNotify(
-        t('mahjong:editor_dora_missing_error', {
-          ankans: ankans.length,
-          min: minDoraIndicators,
-          missing: missingDoraCount,
-        }),
+        ankans.length === 0
+          ? t('mahjong:editor_dora_required_error')
+          : t('mahjong:editor_dora_missing_error', {
+              ankans: ankans.length,
+              min: minDoraIndicators,
+              missing: missingDoraCount,
+            }),
       );
       return;
     }
@@ -414,17 +421,27 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 
   const handleCopyShareUrl = async (quizMode: boolean) => {
     if (hand.length !== maxHandTiles) {
-      onNotify(`Place ${maxHandTiles} tiles in hand to generate a shareable position link.`);
+      setTarget('hand');
+      onNotify(
+        hand.length > maxHandTiles
+          ? t('mahjong:editor_hand_excess_error', {
+              excess: hand.length - maxHandTiles,
+              max: maxHandTiles,
+            })
+          : `Place ${maxHandTiles} tiles in hand to generate a shareable position link.`,
+      );
       return;
     }
     if (doraIndicators.length < minDoraIndicators) {
       setTarget('dora');
       onNotify(
-        t('mahjong:editor_dora_missing_error', {
-          ankans: ankans.length,
-          min: minDoraIndicators,
-          missing: missingDoraCount,
-        }),
+        ankans.length === 0
+          ? t('mahjong:editor_dora_required_error')
+          : t('mahjong:editor_dora_missing_error', {
+              ankans: ankans.length,
+              min: minDoraIndicators,
+              missing: missingDoraCount,
+            }),
       );
       return;
     }
@@ -625,7 +642,8 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                     ? tg === 'ankan'
                       ? 'bg-violet-400 text-slate-950'
                       : 'bg-emerald-500 text-slate-950'
-                    : tg === 'dora' && missingDoraCount > 0
+                    : (tg === 'dora' && missingDoraCount > 0) ||
+                        (tg === 'hand' && excessHandTiles > 0)
                       ? settings.theme === 'light'
                         ? 'border border-amber-600/70 bg-amber-500/20 text-amber-950 hover:bg-amber-500/30'
                         : 'border border-amber-400/70 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
@@ -635,6 +653,19 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                 {tg === 'hand'
                   ? t('mahjong:editor_target_hand_dynamic', { max: maxHandTiles })
                   : t(`mahjong:editor_target_${tg}`)}
+                {tg === 'hand' && excessHandTiles > 0 && (
+                  <span
+                    className={`rounded px-1 py-0.5 text-[10px] font-bold leading-none ${
+                      target === 'hand'
+                        ? 'bg-slate-950/20 text-slate-950'
+                        : settings.theme === 'light'
+                          ? 'bg-amber-600/20 text-amber-950'
+                          : 'bg-amber-400/30 text-amber-100'
+                    }`}
+                  >
+                    -{excessHandTiles}
+                  </span>
+                )}
                 {tg === 'dora' && missingDoraCount > 0 && (
                   <span
                     className={`rounded px-1 py-0.5 text-[10px] font-bold leading-none ${
@@ -712,13 +743,24 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
           dir="ltr"
         >
           <div className="w-full">
-            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs font-semibold opacity-75">
-              <span>
+            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs font-semibold">
+              <span className="opacity-75">
                 {t('mahjong:editor_hand_header_dynamic', {
                   count: hand.length,
                   max: maxHandTiles,
                 })}
               </span>
+              {excessHandTiles > 0 && (
+                <span
+                  className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                    settings.theme === 'light'
+                      ? 'border-amber-600/60 bg-amber-500/20 text-amber-950'
+                      : 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                  }`}
+                >
+                  {t('mahjong:editor_hand_excess_badge', { excess: excessHandTiles })}
+                </span>
+              )}
               {promotableHandQuads.map((qk) => (
                 <button
                   key={`promote-${qk}`}
@@ -745,7 +787,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
             <div className="min-h-[82px] pt-5">
               <div className="flex w-full flex-nowrap items-end justify-start gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-6">
                 {hand.map((tile, idx) => {
-                  const isDrawSlot = idx === drawSlotIdx;
+                  const isDrawSlot = hand.length === maxHandTiles && idx === drawSlotIdx;
                   return (
                     <div
                       key={`h-${idx}-${tile.kind}-${tile.is_red}`}
@@ -836,7 +878,9 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                         : 'border-amber-400/60 bg-amber-500/20 text-amber-200 hover:bg-amber-400/30'
                     }`}
                   >
-                    {t('mahjong:editor_dora_missing_badge', { missing: missingDoraCount })}
+                    {ankans.length === 0
+                      ? t('mahjong:editor_dora_required_badge')
+                      : t('mahjong:editor_dora_missing_badge', { missing: missingDoraCount })}
                   </button>
                 )}
               </div>
@@ -850,32 +894,38 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                     tileSet={settings.tileSet}
                     indicesMode={settings.tileIndices}
                     colorblindMarkers={settings.colorblindMarkers}
-                    interactive={doraIndicators.length > 1}
+                    interactive
                     onClick={() => {
-                      if (doraIndicators.length > 1) {
-                        setDoraIndicators((prev) => prev.filter((_, i) => i !== idx));
-                      } else {
+                      const nextLen = doraIndicators.length - 1;
+                      setDoraIndicators((prev) => prev.filter((_, i) => i !== idx));
+                      if (nextLen < minDoraIndicators) {
                         setTarget('dora');
                       }
                     }}
                   />
                 ))}
-                {Array.from({ length: missingDoraCount }).map((_, idx) => (
-                  <button
-                    key={`ed-dora-missing-${idx}`}
-                    type="button"
-                    onClick={() => setTarget('dora')}
-                    title={t('mahjong:editor_dora_slot_hint')}
-                    aria-label={t('mahjong:editor_dora_slot_hint')}
-                    className={`flex h-12 w-9 items-center justify-center rounded-md border-2 border-dashed text-sm font-bold transition cursor-pointer ${
-                      settings.theme === 'light'
-                        ? 'border-amber-600/80 bg-amber-500/15 text-amber-950 hover:border-amber-700 hover:bg-amber-500/25'
-                        : 'border-amber-400/80 bg-amber-500/15 text-amber-200 hover:border-amber-300 hover:bg-amber-400/30'
-                    }`}
-                  >
-                    +
-                  </button>
-                ))}
+                {Array.from({ length: missingDoraCount }).map((_, idx) => {
+                  const slotHint =
+                    ankans.length === 0
+                      ? t('mahjong:editor_dora_required_slot_hint')
+                      : t('mahjong:editor_dora_slot_hint');
+                  return (
+                    <button
+                      key={`ed-dora-missing-${idx}`}
+                      type="button"
+                      onClick={() => setTarget('dora')}
+                      title={slotHint}
+                      aria-label={slotHint}
+                      className={`flex h-12 w-9 items-center justify-center rounded-md border-2 border-dashed text-sm font-bold transition cursor-pointer ${
+                        settings.theme === 'light'
+                          ? 'border-amber-600/80 bg-amber-500/15 text-amber-950 hover:border-amber-700 hover:bg-amber-500/25'
+                          : 'border-amber-400/80 bg-amber-500/15 text-amber-200 hover:border-amber-300 hover:bg-amber-400/30'
+                      }`}
+                    >
+                      +
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
