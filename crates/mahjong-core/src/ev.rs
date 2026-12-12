@@ -3421,6 +3421,18 @@ pub struct YakuBreakdownItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaitBreakdownItem {
+    /// Sorted tile kinds (0..34) comprising this tenpai wait shape (e.g., `[2, 5]` for `3m-6m`).
+    pub waits: Vec<u8>,
+    /// Conditional probability `P(wait shape | tenpai)` in `0.0..=1.0`, ordered descending.
+    pub prob: f64,
+    /// Average remaining unseen wait tiles (outs) when this wait shape is reached.
+    pub avg_remaining: f64,
+    /// Conditional probability `P(furiten | this wait shape)` in `0.0..=1.0`.
+    pub furiten_prob: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscardYakuBreakdown {
     pub win_prob: f64,
     pub avg_win_score: f64,
@@ -3431,6 +3443,12 @@ pub struct DiscardYakuBreakdown {
     pub avg_kita_dora: f64,
     /// Likely winning yaku ordered by descending conditional probability `P(yaku | win)`.
     pub yaku: Vec<YakuBreakdownItem>,
+    /// Exact DP probability of reaching tenpai under the optimal policy.
+    pub tenpai_prob: f64,
+    /// Expected number of remaining unseen wait tiles (outs) conditional on reaching tenpai.
+    pub avg_wait_outs: f64,
+    /// Top likely tenpai wait shapes ordered by descending conditional probability `P(wait | tenpai)`.
+    pub waits: Vec<WaitBreakdownItem>,
 }
 
 struct YakuAccum {
@@ -3442,6 +3460,10 @@ struct YakuAccum {
     ura_sum: f64,
     kita_sum: f64,
     yaku_mass: [f64; NUM_YAKU],
+    tenpai_prob: f64,
+    wait_outs_sum: f64,
+    /// Map from canonical wait bitmask (`u64`) to `(tenpai_mass, outs_weighted_sum, furiten_mass)`.
+    wait_mass: FxHashMap<u64, (f64, f64, f64)>,
 }
 
 impl Default for YakuAccum {
@@ -3455,6 +3477,9 @@ impl Default for YakuAccum {
             ura_sum: 0.0,
             kita_sum: 0.0,
             yaku_mass: [0.0; NUM_YAKU],
+            tenpai_prob: 0.0,
+            wait_outs_sum: 0.0,
+            wait_mass: FxHashMap::default(),
         }
     }
 }
@@ -3551,7 +3576,74 @@ impl YakuAccum {
         }
     }
 
+    fn record_tenpai(&mut self, weight: f64, wait_mask: u64, outs: u8, is_furiten: bool) {
+        if weight <= 1e-12 {
+            return;
+        }
+        self.tenpai_prob += weight;
+        let outs_f = outs as f64;
+        self.wait_outs_sum += weight * outs_f;
+        let fur_w = if is_furiten { weight } else { 0.0 };
+        self.wait_mass
+            .entry(wait_mask)
+            .and_modify(|e| {
+                e.0 += weight;
+                e.1 += weight * outs_f;
+                e.2 += fur_w;
+            })
+            .or_insert((weight, weight * outs_f, fur_w));
+    }
+
     fn into_result(self) -> DiscardYakuBreakdown {
+        let (avg_wait_outs, waits) = if self.tenpai_prob <= 1e-12 {
+            (0.0, Vec::new())
+        } else {
+            let inv_t = 1.0 / self.tenpai_prob;
+            let mut wait_entries: Vec<(u64, f64, f64, f64)> = self
+                .wait_mass
+                .into_iter()
+                .filter_map(|(mask, (mass, outs_sum, fur_mass))| {
+                    let p = (mass * inv_t).clamp(0.0, 1.0);
+                    if mask != 0 && p >= 0.005 {
+                        let avg_rem = if mass > 1e-12 { outs_sum / mass } else { 0.0 };
+                        let fur_p = if mass > 1e-12 {
+                            (fur_mass / mass).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        Some((mask, p, avg_rem, fur_p))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            wait_entries.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            wait_entries.truncate(12);
+            let waits: Vec<WaitBreakdownItem> = wait_entries
+                .into_iter()
+                .map(|(mut mask, prob, avg_remaining, furiten_prob)| {
+                    let mut tiles = Vec::new();
+                    while mask != 0 {
+                        let k = mask.trailing_zeros() as u8;
+                        tiles.push(k);
+                        mask &= mask - 1;
+                    }
+                    WaitBreakdownItem {
+                        waits: tiles,
+                        prob,
+                        avg_remaining,
+                        furiten_prob,
+                    }
+                })
+                .collect();
+            (self.wait_outs_sum * inv_t, waits)
+        };
+
         if self.win_prob <= 1e-12 {
             return DiscardYakuBreakdown {
                 win_prob: 0.0,
@@ -3562,6 +3654,9 @@ impl YakuAccum {
                 avg_uradora: 0.0,
                 avg_kita_dora: 0.0,
                 yaku: Vec::new(),
+                tenpai_prob: self.tenpai_prob,
+                avg_wait_outs,
+                waits,
             };
         }
         let inv = 1.0 / self.win_prob;
@@ -3591,8 +3686,46 @@ impl YakuAccum {
             avg_uradora: self.ura_sum * inv,
             avg_kita_dora: self.kita_sum * inv,
             yaku,
+            tenpai_prob: self.tenpai_prob,
+            avg_wait_outs,
+            waits,
         }
     }
+}
+
+/// Records the tenpai wait shape (live wait tile bitmask, unseen outs, and furiten flag) for a
+/// 13-tile tenpai hand reached with probability `branch_weight`.
+fn record_tenpai_hand(
+    solver: &EvSolver<'_>,
+    hand: &HandCounts,
+    discarded_mask: u64,
+    kita_dora: u8,
+    branch_weight: f64,
+    acc: &mut YakuAccum,
+) {
+    if branch_weight <= 1e-12 {
+        return;
+    }
+    let (wall, _) = solver.wall_for_hand_with_kita(hand, kita_dora);
+    let uk = ukeire_with_melds(&hand.counts, &wall, solver.ankan_count);
+    let mut wait_mask = 0u64;
+    for ut in &uk.tiles {
+        wait_mask |= 1u64 << ut.kind;
+    }
+    if wait_mask == 0 {
+        let mut full_wall = [4u8; NUM_TILES];
+        for (i, w) in full_wall.iter_mut().enumerate() {
+            *w = 4u8.saturating_sub(hand.counts[i]);
+        }
+        let shape_uk = ukeire_with_melds(&hand.counts, &full_wall, solver.ankan_count);
+        for ut in &shape_uk.tiles {
+            wait_mask |= 1u64 << ut.kind;
+        }
+    }
+    let is_furiten = solver.tracks_furiten()
+        && ((wait_mask & discarded_mask) != 0
+            || is_tenpai_furiten_with_melds(&hand.counts, discarded_mask, solver.ankan_count));
+    acc.record_tenpai(branch_weight, wait_mask, uk.total_count, is_furiten);
 }
 
 /// Accumulates exact winning yaku probabilities for a 13-tile tenpai hand over `rem` remaining draws,
@@ -4303,6 +4436,9 @@ fn propagate_dp_yaku(
 
                         if let Some((child_h13, child_mask)) = best_child {
                             if target_sh <= 0 {
+                                record_tenpai_hand(
+                                    solver, &child_h13, child_mask, ent.kita, draw_mass, acc,
+                                );
                                 if prev_rem > 0 {
                                     accumulate_tenpai_yaku(
                                         solver, &child_h13, false, child_mask, ent.kita, prev_rem,
@@ -4648,6 +4784,7 @@ pub fn explain_discard_yaku(
             );
             if sh13 <= 0 {
                 let is_daburi_eligible = turn == 1 && clamped_kita == 0 && locked_ankans.is_empty();
+                record_tenpai_hand(&solver, &h13, cand_mask, clamped_kita, 1.0, &mut acc);
                 accumulate_tenpai_yaku(
                     &solver,
                     &h13,
@@ -4706,6 +4843,7 @@ pub fn explain_discard_yaku(
                 return acc.into_result();
             }
             if sh_kita <= 0 {
+                record_tenpai_hand(&k_solver, &h13_kita, river_mask, next_kita, 1.0, &mut acc);
                 let uk_k = ukeire_with_melds(&h13_kita.counts, &k_wall, ankan_cnt);
                 let inv_r = 1.0 / (k_total_unseen as f64);
                 let mut rin_wp = 0.0f64;
@@ -4821,6 +4959,7 @@ pub fn explain_discard_yaku(
                 return acc.into_result();
             }
             if sh_kan <= 0 {
+                record_tenpai_hand(&a_solver, &h_after, river_mask, clamped_kita, 1.0, &mut acc);
                 let uk_a = ukeire_with_melds(&h_after.counts, &a_wall, next_ankan_cnt);
                 let inv_r = 1.0 / (a_total_unseen as f64);
                 let mut rin_wp = 0.0f64;
@@ -5933,6 +6072,59 @@ mod tests {
                 .any(|y| y.yaku == Yaku::Tanyao && y.prob > 0.99),
             "Tenpai Tanyao+Pinfu hand should show ~100% Tanyao in Dama: {:?}",
             exp_dama.yaku
+        );
+
+        // 3. Wait breakdown checks:
+        // Direct tenpai (234m345p456s67m55s) waits 100% on 5m-8m (kinds 4 and 7) with 8 outs
+        assert!((exp_dama.tenpai_prob - 1.0).abs() < 1e-9);
+        assert_eq!(exp_dama.waits.len(), 1);
+        assert_eq!(exp_dama.waits[0].waits, vec![4, 7]);
+        assert!((exp_dama.waits[0].prob - 1.0).abs() < 1e-9);
+        assert!((exp_dama.waits[0].avg_remaining - 8.0).abs() < 1e-9);
+        assert!((exp_dama.avg_wait_outs - 8.0).abs() < 1e-9);
+
+        // 1-shanten / tegawari hand (1123456p2405789s cutting 5s): tenpai_prob matches analyzer
+        // and wait list is sorted descending by conditional probability
+        assert!(
+            (exp_5s.tenpai_prob - c_5s.tenpai_prob).abs() < 0.015,
+            "5s tenpai_prob mismatch: explain={:.4} vs ana={:.4}",
+            exp_5s.tenpai_prob,
+            c_5s.tenpai_prob
+        );
+        assert!(
+            !exp_5s.waits.is_empty(),
+            "5s breakdown should report likely tenpai waits"
+        );
+        assert!(exp_5s.avg_wait_outs > 2.0);
+        for pair in exp_5s.waits.windows(2) {
+            assert!(
+                pair[0].prob >= pair[1].prob - 1e-9,
+                "waits not sorted descending: {:?} vs {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        // Last-turn tenpai reach (turn 17 -> prev_rem == 0, 0 draws left to win): still reports tenpai waits
+        let exp_last_turn = explain_discard_yaku(
+            &h14,
+            ExplainActionKind::Discard,
+            Tile::normal(22), // 5s
+            &[31],
+            &[0; NUM_TILES],
+            0,
+            0,
+            17,
+            0,
+            &[],
+            None,
+            &rules,
+            &opts,
+        );
+        assert!(
+            exp_last_turn.tenpai_prob > 0.0 && !exp_last_turn.waits.is_empty(),
+            "Turn-17 tenpai reach should still populate tenpai waits even with 0 win draws left: {:?}",
+            exp_last_turn
         );
     }
 

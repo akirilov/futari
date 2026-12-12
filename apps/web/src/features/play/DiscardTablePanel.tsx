@@ -18,6 +18,7 @@ import { effectiveEvModel, type AppSettings } from '../../storage/db';
 import { TileView } from '../../components/TileView';
 import { UkeirePopover } from '../../components/UkeirePopover';
 import { AvgWinPopover } from '../../components/AvgWinPopover';
+import { TenpaiWaitPopover } from '../../components/TenpaiWaitPopover';
 import { Term } from '../../i18n/Term';
 
 interface DiscardTablePanelProps {
@@ -346,7 +347,27 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           {ankan.ev_computed ? `${(ankan.win_prob * 100).toFixed(1)}%` : '—'}
                         </td>
                         <td className="py-1.5 pe-2 text-right">
-                          {ankan.ev_computed ? `${(ankan.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                          {ankan.ev_computed && ankan.tenpai_prob > 0 ? (
+                            onExplainYaku ? (
+                              <TenpaiWaitPopover
+                                tenpaiProb={ankan.tenpai_prob}
+                                action="ankan"
+                                tile={ankan.tile}
+                                cacheKey={`${explainContextKey}:ankan:${ankan.tile.kind}`}
+                                loadBreakdown={() => onExplainYaku('ankan', ankan.tile, null)}
+                                theme={settings.theme}
+                                tileSet={settings.tileSet}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                            ) : (
+                              `${(ankan.tenpai_prob * 100).toFixed(1)}%`
+                            )
+                          ) : ankan.ev_computed ? (
+                            '0.0%'
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-1.5 pe-2 text-right">
                           {ankan.ev_computed && ankan.avg_win_score > 0 ? (
@@ -435,7 +456,29 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           {kita.ev_computed ? `${(kita.win_prob * 100).toFixed(1)}%` : '—'}
                         </td>
                         <td className="py-1.5 pe-2 text-right">
-                          {kita.ev_computed ? `${(kita.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                          {kita.ev_computed && kita.tenpai_prob > 0 ? (
+                            onExplainYaku ? (
+                              <TenpaiWaitPopover
+                                tenpaiProb={kita.tenpai_prob}
+                                action="kita"
+                                tile={{ kind: 30, is_red: false }}
+                                cacheKey={`${explainContextKey}:kita:30`}
+                                loadBreakdown={() =>
+                                  onExplainYaku('kita', { kind: 30, is_red: false }, null)
+                                }
+                                theme={settings.theme}
+                                tileSet={settings.tileSet}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                            ) : (
+                              `${(kita.tenpai_prob * 100).toFixed(1)}%`
+                            )
+                          ) : kita.ev_computed ? (
+                            '0.0%'
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-1.5 pe-2 text-right">
                           {kita.ev_computed && kita.avg_win_score > 0 ? (
@@ -573,7 +616,35 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                         {cand.ev_computed ? `${(item.effectiveWinProb * 100).toFixed(1)}%` : '—'}
                       </td>
                       <td className="py-1.5 pe-2 text-right">
-                        {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                        {cand.ev_computed && cand.tenpai_prob > 0 ? (
+                          onExplainYaku ? (
+                            <TenpaiWaitPopover
+                              tenpaiProb={cand.tenpai_prob}
+                              action="discard"
+                              tile={cand.discard}
+                              cacheKey={`${explainContextKey}:discard:${tileKey(cand.discard)}:${
+                                rd ? (rd.recommend_riichi ? 'r' : 'd') : 'auto'
+                              }`}
+                              loadBreakdown={() =>
+                                onExplainYaku(
+                                  'discard',
+                                  cand.discard,
+                                  rd ? !rd.recommend_riichi : null,
+                                )
+                              }
+                              theme={settings.theme}
+                              tileSet={settings.tileSet}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                            />
+                          ) : (
+                            `${(cand.tenpai_prob * 100).toFixed(1)}%`
+                          )
+                        ) : cand.ev_computed ? (
+                          '0.0%'
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="py-1.5 pe-2 text-right">
                         {cand.ev_computed && item.effectiveAvgWinScore > 0 ? (

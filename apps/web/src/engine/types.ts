@@ -684,6 +684,13 @@ export interface YakuBreakdownItem {
   prob: number;
 }
 
+export interface WaitBreakdownItem {
+  waits: number[];
+  prob: number;
+  avg_remaining: number;
+  furiten_prob: number;
+}
+
 export interface DiscardYakuBreakdown {
   win_prob: number;
   avg_win_score: number;
@@ -693,6 +700,9 @@ export interface DiscardYakuBreakdown {
   avg_uradora: number;
   avg_kita_dora: number;
   yaku: YakuBreakdownItem[];
+  tenpai_prob: number;
+  avg_wait_outs: number;
+  waits: WaitBreakdownItem[];
 }
 
 export interface ChaseableYakuGroup {

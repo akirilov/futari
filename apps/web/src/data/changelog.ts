@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.9';
+export const APP_VERSION = '0.6.10';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,16 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.10',
+    date: '2026-12-12',
+    title: 'Hoverable Tenpai % Likely Waits Popover',
+    major: [],
+    minor: [
+      'Made the "Tenpai %" column hoverable/tappable across both Play ("What to Discard?") and Turn-by-Turn Hand Review (for Discards, 3P Kita, and Ankan rows): opens a popover showing the exact likely tenpai wait shapes in probability order (P(wait | tenpai)), average remaining unseen outs, and furiten indicators — making tegawari and wait-quality trade-offs immediately visible.',
+    ],
+    bugfixes: [],
+  },
   {
     version: '0.6.9',
     date: '2026-12-12',

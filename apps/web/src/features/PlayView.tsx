@@ -1986,6 +1986,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
           avg_uradora: 0,
           avg_kita_dora: 0,
           yaku: [],
+          tenpai_prob: 0,
+          avg_wait_outs: 0,
+          waits: [],
         };
       }
       const all14 = [...game.hand13, game.drawn];

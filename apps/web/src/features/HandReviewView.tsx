@@ -55,6 +55,7 @@ import { buildEvOptions, updateHandRecord, type AppSettings } from '../storage/d
 import { TileView } from '../components/TileView';
 import { UkeirePopover } from '../components/UkeirePopover';
 import { AvgWinPopover } from '../components/AvgWinPopover';
+import { TenpaiWaitPopover } from '../components/TenpaiWaitPopover';
 import { TableWindBadge } from '../components/TableWindBadge';
 import { Term } from '../i18n/Term';
 
@@ -444,6 +445,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
           avg_uradora: 0,
           avg_kita_dora: 0,
           yaku: [],
+          tenpai_prob: 0,
+          avg_wait_outs: 0,
+          waits: [],
         };
       }
       const hand14 = [...currentTurn.hand13, currentTurn.drawn];
@@ -1994,9 +1998,29 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                   {kita.ev_computed ? `${(kita.win_prob * 100).toFixed(1)}%` : '—'}
                                 </td>
                                 <td className="py-1.5 pe-2 text-right">
-                                  {kita.ev_computed
-                                    ? `${(kita.tenpai_prob * 100).toFixed(1)}%`
-                                    : '—'}
+                                  {kita.ev_computed && kita.tenpai_prob > 0 ? (
+                                    <TenpaiWaitPopover
+                                      tenpaiProb={kita.tenpai_prob}
+                                      action="kita"
+                                      tile={{ kind: TILE_NORTH, is_red: false }}
+                                      cacheKey={`${reviewExplainContextKey}:kita:30`}
+                                      loadBreakdown={() =>
+                                        explainReviewTurnYaku(
+                                          'kita',
+                                          { kind: TILE_NORTH, is_red: false },
+                                          null,
+                                        )
+                                      }
+                                      theme={settings.theme}
+                                      tileSet={settings.tileSet}
+                                      indicesMode={settings.tileIndices}
+                                      colorblindMarkers={settings.colorblindMarkers}
+                                    />
+                                  ) : kita.ev_computed ? (
+                                    '0.0%'
+                                  ) : (
+                                    '—'
+                                  )}
                                 </td>
                                 <td className="py-1.5 pe-2 text-right">
                                   {kita.ev_computed && kita.avg_win_score > 0 ? (
@@ -2088,9 +2112,25 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                     : '—'}
                                 </td>
                                 <td className="py-1.5 pe-2 text-right">
-                                  {ankan.ev_computed
-                                    ? `${(ankan.tenpai_prob * 100).toFixed(1)}%`
-                                    : '—'}
+                                  {ankan.ev_computed && ankan.tenpai_prob > 0 ? (
+                                    <TenpaiWaitPopover
+                                      tenpaiProb={ankan.tenpai_prob}
+                                      action="ankan"
+                                      tile={ankan.tile}
+                                      cacheKey={`${reviewExplainContextKey}:ankan:${ankan.tile.kind}`}
+                                      loadBreakdown={() =>
+                                        explainReviewTurnYaku('ankan', ankan.tile, null)
+                                      }
+                                      theme={settings.theme}
+                                      tileSet={settings.tileSet}
+                                      indicesMode={settings.tileIndices}
+                                      colorblindMarkers={settings.colorblindMarkers}
+                                    />
+                                  ) : ankan.ev_computed ? (
+                                    '0.0%'
+                                  ) : (
+                                    '—'
+                                  )}
                                 </td>
                                 <td className="py-1.5 pe-2 text-right">
                                   {ankan.ev_computed && ankan.avg_win_score > 0 ? (
@@ -2264,7 +2304,31 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                   : '—'}
                               </td>
                               <td className="py-1.5 pe-2 text-right">
-                                {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                                {cand.ev_computed && cand.tenpai_prob > 0 ? (
+                                  <TenpaiWaitPopover
+                                    tenpaiProb={cand.tenpai_prob}
+                                    action="discard"
+                                    tile={cand.discard}
+                                    cacheKey={`${reviewExplainContextKey}:discard:${tileKey(cand.discard)}:${
+                                      rd ? (rd.recommend_riichi ? 'r' : 'd') : 'auto'
+                                    }`}
+                                    loadBreakdown={() =>
+                                      explainReviewTurnYaku(
+                                        'discard',
+                                        cand.discard,
+                                        rd ? !rd.recommend_riichi : null,
+                                      )
+                                    }
+                                    theme={settings.theme}
+                                    tileSet={settings.tileSet}
+                                    indicesMode={settings.tileIndices}
+                                    colorblindMarkers={settings.colorblindMarkers}
+                                  />
+                                ) : cand.ev_computed ? (
+                                  '0.0%'
+                                ) : (
+                                  '—'
+                                )}
                               </td>
                               <td className="py-1.5 pe-2 text-right">
                                 {cand.ev_computed && item.effectiveAvgWinScore > 0 ? (

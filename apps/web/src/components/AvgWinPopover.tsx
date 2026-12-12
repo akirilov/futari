@@ -12,21 +12,7 @@ import {
   type TileSetId,
 } from '../engine/types';
 import { TileView } from './TileView';
-
-const MAX_CACHE_ENTRIES = 128;
-const breakdownCache = new Map<string, DiscardYakuBreakdown>();
-
-function getCachedBreakdown(key: string): DiscardYakuBreakdown | undefined {
-  return breakdownCache.get(key);
-}
-
-function setCachedBreakdown(key: string, val: DiscardYakuBreakdown): void {
-  if (breakdownCache.size >= MAX_CACHE_ENTRIES) {
-    const oldest = breakdownCache.keys().next().value;
-    if (oldest !== undefined) breakdownCache.delete(oldest);
-  }
-  breakdownCache.set(key, val);
-}
+import { getCachedBreakdown, setCachedBreakdown } from './breakdownCache';
 
 export interface AvgWinPopoverProps {
   avgWinScore: number;
