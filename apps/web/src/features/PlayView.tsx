@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Dice5, Flame, HelpCircle, Sparkles, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Dice5, Flame, HelpCircle, Sparkles, X } from 'lucide-react';
 import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
 import {
   classifyFuritenRisk,
@@ -1753,6 +1753,23 @@ export const PlayView: React.FC<PlayViewProps> = ({
     settings,
   ]);
 
+  const syncShantenForSnapshot = useCallback(
+    (snap: GameSnapshot) => {
+      if (snap.finished === 'win') {
+        setCurrentShanten(-1);
+        return;
+      }
+      const allTiles = snap.drawn ? [...snap.hand13, snap.drawn] : [...snap.hand13];
+      const snapDealId = snap.dealId;
+      void engine.computeShanten(allTiles, snap.ankans.length).then((sh) => {
+        if (dealReqId.current === snapDealId) {
+          setCurrentShanten(sh);
+        }
+      });
+    },
+    [engine],
+  );
+
   const handleUndo = useCallback(() => {
     clearAutoTimer();
     if (undoStack.length === 0 || !game) return;
@@ -1766,8 +1783,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setAnkanPickerOpen(false);
     setRiichiAnkanPrompt(null);
     dismissedRiichiAnkanKeyRef.current = null;
+    setCursorIdx(prev.drawn ? prev.hand13.length : 0);
     setGame(prev);
-  }, [game, undoStack]);
+    syncShantenForSnapshot(prev);
+  }, [game, syncShantenForSnapshot, undoStack]);
 
   const handleRedo = useCallback(() => {
     clearAutoTimer();
@@ -1780,8 +1799,48 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setAnkanPickerOpen(false);
     setRiichiAnkanPrompt(null);
     dismissedRiichiAnkanKeyRef.current = null;
+    setCursorIdx(next.drawn ? next.hand13.length : 0);
     setGame(next);
-  }, [game, redoStack]);
+    syncShantenForSnapshot(next);
+  }, [game, redoStack, syncShantenForSnapshot]);
+
+  const jumpableDiscardIndices = useMemo(() => {
+    const set = new Set<number>();
+    for (const snap of undoStack) {
+      set.add(snap.discards.length);
+    }
+    return set;
+  }, [undoStack]);
+
+  const handleJumpToDiscard = useCallback(
+    (discardIdx: number) => {
+      if (!game) return;
+      let targetIdx = -1;
+      for (let i = undoStack.length - 1; i >= 0; i--) {
+        if (undoStack[i].discards.length === discardIdx) {
+          targetIdx = i;
+          break;
+        }
+      }
+      if (targetIdx < 0) return;
+      clearAutoTimer();
+      const targetSnap = undoStack[targetIdx];
+      const skippedAfterTarget = undoStack.slice(targetIdx + 1);
+      setUndoStack(undoStack.slice(0, targetIdx));
+      setRedoStack((r) => [...r, game, ...skippedAfterTarget.reverse()]);
+      savedDealIdRef.current = null;
+      setFinishedRecord(null);
+      setManualEvTurn(null);
+      setRiichiArmed(false);
+      setAnkanPickerOpen(false);
+      setRiichiAnkanPrompt(null);
+      dismissedRiichiAnkanKeyRef.current = null;
+      setCursorIdx(targetSnap.drawn ? targetSnap.hand13.length : 0);
+      setGame(targetSnap);
+      syncShantenForSnapshot(targetSnap);
+    },
+    [game, syncShantenForSnapshot, undoStack],
+  );
 
   const handleRiichiJudgment = useCallback(async () => {
     if (!game || !dealt || !game.drawn) return;
@@ -2470,24 +2529,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
         {quizFeedback && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-2.5 text-sm">
             <div>
-              <span className="font-bold">Your pick: </span>
+              <span className="font-bold">{t('mahjong:quiz_your_pick')}: </span>
               <span className="font-mono font-bold">{quizFeedback.label}</span>
               {quizFeedback.actionBadge && (
                 <span className="ms-1 text-xs font-bold opacity-90">
                   ({quizFeedback.actionBadge})
                 </span>
               )}{' '}
-              — Grade <span className="font-bold">{GRADE_SYMBOLS[quizFeedback.grade]}</span> (EV{' '}
-              {Math.round(quizFeedback.ev).toLocaleString()} pts, Loss{' '}
-              <span className="tabular-nums font-semibold">-{Math.round(quizFeedback.evLoss)}</span>
-              )
+              —{' '}
+              {t('mahjong:quiz_grade_summary', {
+                grade: GRADE_SYMBOLS[quizFeedback.grade],
+                ev: Math.round(quizFeedback.ev).toLocaleString(),
+                loss: Math.round(quizFeedback.evLoss),
+              })}
             </div>
             <button
               type="button"
               onClick={() => setQuizPick(null)}
               className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer"
             >
-              Dismiss
+              {t('common:btn_dismiss')}
             </button>
           </div>
         )}
@@ -2497,12 +2558,34 @@ export const PlayView: React.FC<PlayViewProps> = ({
           {/* Status Header: Turn, Shanten, Dora / Uradora */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className="rounded-full bg-black/35 px-3 py-1 text-xs font-bold tracking-wide tabular-nums">
-                {t('mahjong:turn_counter', {
-                  turn: game?.turn ?? 1,
-                  max: dealt?.draws.length ?? settings.rules.max_turns,
-                })}
-              </span>
+              <div className="inline-flex items-center rounded-full border border-white/10 bg-black/35 p-0.5 text-xs font-bold tracking-wide tabular-nums">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={undoStack.length === 0}
+                  title={t('mahjong:play_prev_turn_tooltip')}
+                  aria-label={t('mahjong:play_prev_turn_tooltip')}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full transition hover:bg-white/15 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="px-2">
+                  {t('mahjong:turn_counter', {
+                    turn: game?.turn ?? 1,
+                    max: dealt?.draws.length ?? settings.rules.max_turns,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={redoStack.length === 0}
+                  title={t('mahjong:play_next_turn_tooltip')}
+                  aria-label={t('mahjong:play_next_turn_tooltip')}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full transition hover:bg-white/15 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
               <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-3 py-1 text-xs font-semibold text-emerald-200">
                 {currentShanten === -1
                   ? t('mahjong:status_agari')
@@ -2638,18 +2721,44 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 if (slice.length === 0 && rowStart > 0) return null;
                 return (
                   <div key={rowStart} className="flex flex-wrap items-center gap-1">
-                    {slice.map((entry, idx) => (
-                      <TileView
-                        key={`${rowStart}-${idx}-${entry.tile.kind}`}
-                        tile={entry.tile}
-                        size="sm"
-                        theme={settings.theme}
-                        tileSet={settings.tileSet}
-                        indicesMode={settings.tileIndices}
-                        colorblindMarkers={settings.colorblindMarkers}
-                        rotated={entry.isRiichi}
-                      />
-                    ))}
+                    {slice.map((entry, idx) => {
+                      const globalIdx = rowStart + idx;
+                      const canJump = jumpableDiscardIndices.has(globalIdx);
+                      if (canJump) {
+                        return (
+                          <button
+                            key={`${rowStart}-${idx}-${entry.tile.kind}`}
+                            type="button"
+                            onClick={() => handleJumpToDiscard(globalIdx)}
+                            title={t('mahjong:river_jump_tooltip', { turn: entry.turn })}
+                            aria-label={t('mahjong:river_jump_tooltip', { turn: entry.turn })}
+                            className="inline-flex rounded transition hover:-translate-y-0.5 hover:ring-2 hover:ring-emerald-300/80 focus:outline-none focus:ring-2 focus:ring-emerald-300 cursor-pointer"
+                          >
+                            <TileView
+                              tile={entry.tile}
+                              size="sm"
+                              theme={settings.theme}
+                              tileSet={settings.tileSet}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                              rotated={entry.isRiichi}
+                            />
+                          </button>
+                        );
+                      }
+                      return (
+                        <TileView
+                          key={`${rowStart}-${idx}-${entry.tile.kind}`}
+                          tile={entry.tile}
+                          size="sm"
+                          theme={settings.theme}
+                          tileSet={settings.tileSet}
+                          indicesMode={settings.tileIndices}
+                          colorblindMarkers={settings.colorblindMarkers}
+                          rotated={entry.isRiichi}
+                        />
+                      );
+                    })}
                   </div>
                 );
               })}
@@ -2989,7 +3098,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2.5">
                     <label
                       className="inline-flex cursor-pointer items-center gap-1.5"
-                      title="Furiten tenpai waits become Tsumo-only (no opponent Ron)"
+                      title={t('mahjong:realistic_opt_furiten_hint')}
                     >
                       <input
                         type="checkbox"
@@ -3002,7 +3111,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
                     <label
                       className="inline-flex cursor-pointer items-center gap-1.5"
-                      title="Model opponent Ron discards with exact closed-Ron scoring (no free Menzen Tsumo)"
+                      title={t('mahjong:realistic_opt_ron_hint')}
                     >
                       <input
                         type="checkbox"
@@ -3015,7 +3124,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
                     <label
                       className="inline-flex cursor-pointer items-center gap-1.5"
-                      title="Apply Tenhou Houou per-turn opponent-win cutoff hazard (rounds ending around Turn 11–12 avg)"
+                      title={t('mahjong:realistic_opt_cutoff_hint')}
                     >
                       <input
                         type="checkbox"

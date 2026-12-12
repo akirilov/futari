@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.6';
+export const APP_VERSION = '0.6.7';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,19 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.7',
+    date: '2026-12-12',
+    title: 'River Turn Jump, Back/Forward Controls & Japanese i18n Polish',
+    major: [],
+    minor: [
+      'Play mode now lets you click any played discard in the river to jump straight back to that turn, and adds Back / Forward turn buttons flanking the Turn counter (plus a labeled Redo button) with Forward automatically disabled when at the latest turn.',
+    ],
+    bugfixes: [
+      'Fixed untranslated English labels across Japanese UI mode — including Hand Review ("Turn X — EV Breakdown", optimal/mistake verdicts, Riichi vs. Dama cards, and discard river headers), Play EV & completion banners, Detailed Analysis tables/filters, Settings calibration options, and COM Simulation thresholds.',
+      'Fixed stale shanten display when undoing or redoing across Riichi-locked or completed turns in Play mode.',
+    ],
+  },
   {
     version: '0.6.6',
     date: '2026-12-12',

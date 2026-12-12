@@ -63,8 +63,13 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({
               {Math.round(decision.riichi_ev).toLocaleString()} pts
             </div>
             <div className="mt-2 space-y-1 text-xs opacity-85">
-              <div>Win %: {(decision.riichi_win_prob * 100).toFixed(2)}%</div>
-              <div>Avg Win: {Math.round(decision.riichi_avg_win_score).toLocaleString()}</div>
+              <div>
+                {t('mahjong:col_win_prob')}: {(decision.riichi_win_prob * 100).toFixed(2)}%
+              </div>
+              <div>
+                {t('mahjong:col_avg_score')}:{' '}
+                {Math.round(decision.riichi_avg_win_score).toLocaleString()}
+              </div>
             </div>
           </div>
 
@@ -82,8 +87,13 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({
               {Math.round(decision.dama_ev).toLocaleString()} pts
             </div>
             <div className="mt-2 space-y-1 text-xs opacity-85">
-              <div>Win %: {(decision.dama_win_prob * 100).toFixed(2)}%</div>
-              <div>Avg Win: {Math.round(decision.dama_avg_win_score).toLocaleString()}</div>
+              <div>
+                {t('mahjong:col_win_prob')}: {(decision.dama_win_prob * 100).toFixed(2)}%
+              </div>
+              <div>
+                {t('mahjong:col_avg_score')}:{' '}
+                {Math.round(decision.dama_avg_win_score).toLocaleString()}
+              </div>
             </div>
           </div>
         </div>

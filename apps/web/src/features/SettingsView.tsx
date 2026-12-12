@@ -408,11 +408,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onChange={(e) => onUpdateSettings({ furitenK: Number(e.target.value) })}
                 className="futari-select text-xs tabular-nums disabled:opacity-45"
               >
-                <option value={2.0}>2.0 — Heavy Riichi folding</option>
-                <option value={2.5}>2.5 — Moderate-heavy defense</option>
-                <option value={3.0}>3.0 — Typical defense (Default)</option>
-                <option value={3.5}>3.5 — Light defense</option>
-                <option value={4.0}>4.0 — Naive 4-player (no folding)</option>
+                <option value={2.0}>{t('mahjong:settings_furiten_k_20')}</option>
+                <option value={2.5}>{t('mahjong:settings_furiten_k_25')}</option>
+                <option value={3.0}>{t('mahjong:settings_furiten_k_30')}</option>
+                <option value={3.5}>{t('mahjong:settings_furiten_k_35')}</option>
+                <option value={4.0}>{t('mahjong:settings_furiten_k_40')}</option>
               </select>
             </label>
           </div>
@@ -568,12 +568,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     {(
                       [
-                        [1.8, 'Very Tight'],
-                        [2.0, 'Heavy Folding'],
-                        [2.2, 'Houou (Default)'],
-                        [2.5, 'Moderate'],
-                        [3.0, 'Light'],
-                        [4.0, 'No Folding'],
+                        [1.8, t('mahjong:settings_def_very_tight')],
+                        [2.0, t('mahjong:settings_def_heavy')],
+                        [2.2, t('mahjong:settings_def_houou')],
+                        [2.5, t('mahjong:settings_def_moderate')],
+                        [3.0, t('mahjong:settings_def_light')],
+                        [4.0, t('mahjong:settings_def_none')],
                       ] as const
                     ).map(([v, label]) => {
                       const kOya = effectiveRealisticKRiichi(
@@ -614,11 +614,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     {(
                       [
-                        [2.2, 'Cautious'],
-                        [2.5, 'Alert'],
-                        [3.0, 'Houou (Default)'],
-                        [3.5, 'Loose'],
-                        [4.0, 'No Folding'],
+                        [2.2, t('mahjong:settings_dama_cautious')],
+                        [2.5, t('mahjong:settings_dama_alert')],
+                        [3.0, t('mahjong:settings_def_houou')],
+                        [3.5, t('mahjong:settings_dama_loose')],
+                        [4.0, t('mahjong:settings_def_none')],
                       ] as const
                     ).map(([v, label]) => (
                       <option key={v} value={v}>
@@ -633,7 +633,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </label>
 
                 <label className="block">
-                  <span className="mb-1 block opacity-75">Ippatsu Unbroken Rate</span>
+                  <span className="mb-1 block opacity-75">
+                    {t('mahjong:settings_ippatsu_label')}
+                  </span>
                   <select
                     value={settings.realisticIppatsuKeep}
                     onChange={(e) =>
@@ -641,11 +643,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }
                     className="futari-select w-full tabular-nums"
                   >
-                    <option value={0.75}>75% — Heavy calling table</option>
-                    <option value={0.8}>80% — Active calling</option>
-                    <option value={0.85}>85% — Houou avg (Default)</option>
-                    <option value={0.9}>90% — Quiet table</option>
-                    <option value={1.0}>100% — Never broken</option>
+                    <option value={0.75}>{t('mahjong:settings_ippatsu_75')}</option>
+                    <option value={0.8}>{t('mahjong:settings_ippatsu_80')}</option>
+                    <option value={0.85}>{t('mahjong:settings_ippatsu_85')}</option>
+                    <option value={0.9}>{t('mahjong:settings_ippatsu_90')}</option>
+                    <option value={1.0}>{t('mahjong:settings_ippatsu_100')}</option>
                   </select>
                 </label>
               </div>

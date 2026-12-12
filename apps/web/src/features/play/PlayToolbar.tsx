@@ -342,7 +342,7 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
           type="button"
           onClick={onUndo}
           disabled={!canUndo}
-          title="Undo (Ctrl+Z)"
+          title={t('mahjong:play_prev_turn_tooltip')}
           className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs disabled:opacity-40"
         >
           <RotateCcw className="h-3.5 w-3.5" />
@@ -352,10 +352,11 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
           type="button"
           onClick={onRedo}
           disabled={!canRedo}
-          title="Redo (Ctrl+Shift+Z)"
+          title={t('mahjong:play_next_turn_tooltip')}
           className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs disabled:opacity-40"
         >
           <RotateCw className="h-3.5 w-3.5" />
+          {t('common:btn_redo')}
         </button>
         <button
           type="button"

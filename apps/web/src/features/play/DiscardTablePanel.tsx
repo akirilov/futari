@@ -139,11 +139,14 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                 : analyzing
                   ? t('mahjong:engine_computing')
                   : currentEnriched && currentAnalysis
-                    ? `${currentAnalysis.states_visited.toLocaleString()} DP states · ${
+                    ? `${
                         currentEnriched.candidates.some((c) => c.cand.ev_computed) ||
                         currentEnriched.kitaCandidate?.ev_computed ||
                         currentEnriched.ankanCandidates.some((a) => a.ev_computed)
-                          ? `Best EV: ${Math.round(currentEnriched.bestEv).toLocaleString()} pts${
+                          ? `${t('mahjong:ev_states_best_summary', {
+                              states: currentAnalysis.states_visited.toLocaleString(),
+                              ev: Math.round(currentEnriched.bestEv).toLocaleString(),
+                            })}${
                               currentEnriched.bestIsKita
                                 ? ` (${t('mahjong:kita_short')})`
                                 : currentEnriched.bestAnkan
@@ -154,11 +157,13 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                                       ? ` (${t('mahjong:ev_dama_badge')})`
                                       : ''
                             }`
-                          : !settings.assistEnabled
-                            ? t('mahjong:ev_panel_assist_off')
-                            : t('mahjong:ev_panel_above_shanten', {
-                                shanten: settings.assistShantenThreshold,
-                              })
+                          : `${currentAnalysis.states_visited.toLocaleString()} DP · ${
+                              !settings.assistEnabled
+                                ? t('mahjong:ev_panel_assist_off')
+                                : t('mahjong:ev_panel_above_shanten', {
+                                    shanten: settings.assistShantenThreshold,
+                                  })
+                            }`
                       }${
                         effectiveEvModel(settings) === 'realistic_4p'
                           ? ` · ${
@@ -168,7 +173,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                             } (${[
                               settings.realisticRon
                                 ? `Ron k=${effKRiichi.toFixed(1)}`
-                                : 'Tsumo-only',
+                                : t('mahjong:ev_tsumo_only'),
                               settings.realisticFuriten ? t('mahjong:realistic_opt_furiten') : null,
                               settings.realisticCutoff ? t('mahjong:realistic_opt_cutoff') : null,
                             ]
@@ -525,7 +530,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                               return (
                                 <span
                                   className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none tracking-wide text-slate-950"
-                                  title="Guaranteed furiten wait — Tsumo-only (cannot win by Ron)"
+                                  title={t('mahjong:furiten_guaranteed_tooltip')}
                                 >
                                   F · {t('mahjong:furiten_badge')}
                                 </span>
@@ -536,7 +541,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                               return (
                                 <span
                                   className="rounded border border-amber-500/80 bg-amber-200 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-amber-950 tabular-nums"
-                                  title={`Likely furiten: ~${pct}% of optimal tenpai paths from this discard end in a furiten wait`}
+                                  title={t('mahjong:furiten_likely_tooltip', { pct })}
                                 >
                                   F {pct}%
                                 </span>

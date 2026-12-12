@@ -147,9 +147,9 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
               onChange={(e) => setEvThreshold(Number(e.target.value))}
               className="futari-select w-full"
             >
-              <option value={0}>0-shanten (Fastest — Tenpai EV only)</option>
-              <option value={1}>1-shanten (Classic HMR Default / SimShan=2)</option>
-              <option value={2}>2-shanten (Deep AI — Slower)</option>
+              <option value={0}>{t('mahjong:sim_thresh_0')}</option>
+              <option value={1}>{t('mahjong:sim_thresh_1')}</option>
+              <option value={2}>{t('mahjong:sim_thresh_2')}</option>
             </select>
           </label>
 

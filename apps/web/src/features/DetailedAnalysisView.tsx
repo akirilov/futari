@@ -360,7 +360,9 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <label className="block">
-              <span className="mb-1 block opacity-75">{t('mahjong:filter_start_shanten')} Min</span>
+              <span className="mb-1 block opacity-75">
+                {t('mahjong:filter_start_shanten')} ({t('mahjong:filter_min')})
+              </span>
               <select
                 value={filter.min_start_shanten ?? ''}
                 onChange={(e) =>
@@ -371,7 +373,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                 }
                 className="futari-select w-full py-1"
               >
-                <option value="">Any</option>
+                <option value="">{t('mahjong:filter_any')}</option>
                 {[-1, 0, 1, 2, 3, 4, 5, 6].map((s) => (
                   <option key={s} value={s}>
                     {s}
@@ -380,7 +382,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               </select>
             </label>
             <label className="block">
-              <span className="mb-1 block opacity-75">Max</span>
+              <span className="mb-1 block opacity-75">{t('mahjong:filter_max')}</span>
               <select
                 value={filter.max_start_shanten ?? ''}
                 onChange={(e) =>
@@ -391,7 +393,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                 }
                 className="futari-select w-full py-1"
               >
-                <option value="">Any</option>
+                <option value="">{t('mahjong:filter_any')}</option>
                 {[-1, 0, 1, 2, 3, 4, 5, 6].map((s) => (
                   <option key={s} value={s}>
                     {s}
@@ -403,7 +405,9 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <label className="block">
-              <span className="mb-1 block opacity-75">{t('mahjong:filter_end_shanten')} Min</span>
+              <span className="mb-1 block opacity-75">
+                {t('mahjong:filter_end_shanten')} ({t('mahjong:filter_min')})
+              </span>
               <select
                 value={filter.min_end_shanten ?? ''}
                 onChange={(e) =>
@@ -414,7 +418,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                 }
                 className="futari-select w-full py-1"
               >
-                <option value="">Any</option>
+                <option value="">{t('mahjong:filter_any')}</option>
                 {[-1, 0, 1, 2, 3, 4, 5, 6].map((s) => (
                   <option key={s} value={s}>
                     {s}
@@ -423,7 +427,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               </select>
             </label>
             <label className="block">
-              <span className="mb-1 block opacity-75">Max</span>
+              <span className="mb-1 block opacity-75">{t('mahjong:filter_max')}</span>
               <select
                 value={filter.max_end_shanten ?? ''}
                 onChange={(e) =>
@@ -434,7 +438,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                 }
                 className="futari-select w-full py-1"
               >
-                <option value="">Any</option>
+                <option value="">{t('mahjong:filter_any')}</option>
                 {[-1, 0, 1, 2, 3, 4, 5, 6].map((s) => (
                   <option key={s} value={s}>
                     {s}
@@ -740,7 +744,11 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                           return (
                             <div key={sh} className="flex items-center gap-2">
                               <span className="w-16 font-semibold">
-                                {sh === '-1' ? 'Win (-1)' : sh === '0' ? 'Tenpai' : `${sh}-sh`}
+                                {sh === '-1'
+                                  ? t('mahjong:analysis_shanten_win')
+                                  : sh === '0'
+                                    ? t('mahjong:review_tenpai_short')
+                                    : t('mahjong:status_shanten', { count: Number(sh) })}
                               </span>
                               <div className="h-2.5 flex-1 overflow-hidden rounded bg-white/10">
                                 <div
@@ -765,7 +773,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
             {tab === 'win_yaku' && (
               <div className="space-y-2 text-xs">
                 {report.yaku_stats.length === 0 ? (
-                  <p className="opacity-60">No wins in filtered sample.</p>
+                  <p className="opacity-60">{t('mahjong:analysis_no_wins')}</p>
                 ) : (
                   report.yaku_stats.map((row) => (
                     <div key={row.yaku} className="flex items-center gap-3">
@@ -813,11 +821,13 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-white/10 opacity-70">
-                      <th className="py-1.5">Tile</th>
-                      <th className="py-1.5">Code</th>
-                      <th className="py-1.5 text-right">In Tenpai</th>
-                      <th className="py-1.5 text-right">In Wins</th>
-                      <th className="py-1.5 text-right">Winning Tile</th>
+                      <th className="py-1.5">{t('mahjong:analysis_col_tile')}</th>
+                      <th className="py-1.5">{t('mahjong:analysis_col_code')}</th>
+                      <th className="py-1.5 text-right">{t('mahjong:analysis_col_in_tenpai')}</th>
+                      <th className="py-1.5 text-right">{t('mahjong:analysis_col_in_wins')}</th>
+                      <th className="py-1.5 text-right">
+                        {t('mahjong:analysis_col_winning_tile')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5">
@@ -850,10 +860,10 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-white/10 opacity-70">
-                      <th className="py-1.5">Yaku</th>
-                      <th className="py-1.5 text-right">Count</th>
-                      <th className="py-1.5 text-right">% of Wins</th>
-                      <th className="py-1.5 text-right">% of All Hands</th>
+                      <th className="py-1.5">{t('mahjong:analysis_col_yaku')}</th>
+                      <th className="py-1.5 text-right">{t('mahjong:analysis_col_count')}</th>
+                      <th className="py-1.5 text-right">{t('mahjong:analysis_col_pct_wins')}</th>
+                      <th className="py-1.5 text-right">{t('mahjong:analysis_col_pct_all')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5">
@@ -905,8 +915,8 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                 {savedRunList.length === 0 ? (
                   <p className="text-sm opacity-65">
                     {historyFilter === 'mistakes'
-                      ? 'No mistakes recorded yet (or play with Assist Mode / click Analyze All Turns in Review).'
-                      : 'No saved runs yet. Finish a hand in Play to review it turn-by-turn!'}
+                      ? t('mahjong:analysis_empty_mistakes')
+                      : t('mahjong:analysis_empty_runs')}
                   </p>
                 ) : (
                   savedRunList.map((rec, idx) => {
@@ -939,14 +949,24 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                             </span>
                           </div>
                           <div className="opacity-75">
-                            {t(`mahjong:mode_${rec.mode}`, { defaultValue: rec.mode })} · Start{' '}
-                            {rec.starting_shanten}-sh →{' '}
+                            {t(`mahjong:mode_${rec.mode}`, { defaultValue: rec.mode })} ·{' '}
                             {rec.won
-                              ? `Win ${rec.score.toLocaleString()} pts (${rec.han}h ${rec.fu}f)`
+                              ? t('mahjong:analysis_run_summary_win', {
+                                  start: rec.starting_shanten,
+                                  score: rec.score.toLocaleString(),
+                                  han: rec.han,
+                                  fu: rec.fu,
+                                })
                               : rec.tenpai
-                                ? 'Draw (Tenpai)'
-                                : `Draw (${rec.ending_shanten}-sh)`}{' '}
-                            {hasLog && `· ${rec.turn_log!.length} turns`}
+                                ? t('mahjong:analysis_run_summary_draw_tenpai', {
+                                    start: rec.starting_shanten,
+                                  })
+                                : t('mahjong:analysis_run_summary_draw', {
+                                    start: rec.starting_shanten,
+                                    end: rec.ending_shanten,
+                                  })}{' '}
+                            {hasLog &&
+                              `· ${t('mahjong:analysis_run_turns', { count: rec.turn_log!.length })}`}
                           </div>
                         </div>
 
@@ -954,7 +974,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                           {hasLog && analyzedTurns === 0 ? (
                             <span className="font-semibold opacity-60">
                               {analyzableTurns === 0
-                                ? 'No ≤3-sh turns'
+                                ? t('mahjong:review_no_3sh_turns')
                                 : t('mahjong:review_not_analyzed')}
                             </span>
                           ) : (

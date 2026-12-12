@@ -817,10 +817,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   if (turns.length === 0) {
     return (
       <div className="futari-panel mx-auto max-w-3xl p-6 text-center space-y-4">
-        <p className="text-sm opacity-80">
-          This legacy hand record does not include a saved turn-by-turn log. You can still replay
-          its starting hand.
-        </p>
+        <p className="text-sm opacity-80">{t('mahjong:review_legacy_no_log')}</p>
         <div className="flex justify-center gap-2">
           <button
             type="button"
@@ -916,14 +913,14 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
               ) : (
                 <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold">
                   {localRecord.tenpai
-                    ? 'Draw (Tenpai)'
-                    : `Draw (${localRecord.ending_shanten}-shanten)`}
+                    ? t('mahjong:review_draw_tenpai')
+                    : t('mahjong:review_draw_shanten', { shanten: localRecord.ending_shanten })}
                 </span>
               )}
               {analyzedTurnsCount === 0 ? (
                 <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-slate-300">
                   {analyzableTurnsCount === 0
-                    ? 'No ≤3-shanten turns'
+                    ? t('mahjong:review_no_3sh_turns')
                     : t('mahjong:review_not_analyzed')}
                 </span>
               ) : (
@@ -947,8 +944,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
               )}
             </div>
             <p className="mt-0.5 text-[11px] opacity-65">
-              {new Date(localRecord.timestamp_ms).toLocaleString()} · Start{' '}
-              {localRecord.starting_shanten}-shanten · Use ← / → for turns, [ / ] for mistakes
+              {new Date(localRecord.timestamp_ms).toLocaleString()} ·{' '}
+              {t('mahjong:review_meta_summary', { shanten: localRecord.starting_shanten })}
             </p>
           </div>
         </div>
@@ -964,9 +961,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             {analyzingAll && analyzeProgress
               ? `${t('mahjong:review_analyzing_all')} (${analyzeProgress.done}/${analyzeProgress.total})`
               : unanalyzedCount === 0
-                ? 'All Turns Analyzed'
+                ? t('mahjong:review_all_analyzed')
                 : settingsChangedInReview
-                  ? `Re-analyze All (${unanalyzedCount})`
+                  ? t('mahjong:review_reanalyze_all', { count: unanalyzedCount })
                   : `${t('mahjong:review_analyze_all')} (${unanalyzedCount})`}
           </button>
 
@@ -991,7 +988,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
               <button
                 type="button"
                 onClick={() => void handleShareTurnUrl(false)}
-                title="Copy link to this exact turn with EV unlocked"
+                title={t('mahjong:review_share_turn_tooltip')}
                 className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs"
               >
                 <Link2 className="h-3.5 w-3.5" />
@@ -1155,12 +1152,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-full bg-black/40 px-3 py-1 text-xs font-bold tabular-nums">
-                  Turn {currentTurn.turn} / {turns.length}
+                  {t('mahjong:review_turn_of_total', {
+                    turn: currentTurn.turn,
+                    total: turns.length,
+                  })}
                 </span>
                 <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
                   {currentTurn.shanten_before === 0
-                    ? 'Tenpai'
-                    : `${currentTurn.shanten_before}-shanten`}
+                    ? t('mahjong:review_tenpai_short')
+                    : t('mahjong:status_shanten', { count: currentTurn.shanten_before })}
                 </span>
                 {currentTurn.declared_riichi && (
                   <span
@@ -1170,7 +1170,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         : 'bg-rose-500/30 border-rose-400/40 text-rose-200'
                     }`}
                   >
-                    Declared {riichiLabel}
+                    {t('mahjong:review_declared_riichi', { riichi: riichiLabel })}
                   </span>
                 )}
                 <TableWindBadge
@@ -1225,11 +1225,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             {/* Side-by-Side Decision Comparison Card */}
             {currentTurn.was_riichi_locked ? (
               <div className="rounded-xl border border-white/15 bg-black/30 px-4 py-3 text-xs font-medium opacity-85">
-                {t('mahjong:review_riichi_auto')} — discarded{' '}
+                {t('mahjong:review_riichi_auto')} — {t('mahjong:review_discarded_tile')}{' '}
                 <strong className="font-mono">
                   {kindToMpsz(currentTurn.chosen_discard.kind, currentTurn.chosen_discard.is_red)}
                 </strong>
-                .
               </div>
             ) : (
               <div
@@ -1284,7 +1283,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                     )}
                     {yourAction === 'dama' && (
                       <span className="rounded bg-sky-500/25 border border-sky-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-200">
-                        Dama
+                        {t('mahjong:ev_dama_badge')}
                       </span>
                     )}
                     {yourAction === 'kita' && (
@@ -1351,7 +1350,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                       )}
                       {bestAction === 'dama' && (
                         <span className="rounded bg-sky-500/25 border border-sky-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-200">
-                          Dama
+                          {t('mahjong:ev_dama_badge')}
                         </span>
                       )}
                     </div>
@@ -1363,36 +1362,48 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                     chosenIsOptimal ? (
                       <span className="text-emerald-300">
                         {yourAction === 'kita'
-                          ? '☆ Optimal (Kita)!'
+                          ? t('mahjong:review_optimal_action', { action: t('mahjong:kita_short') })
                           : yourAction === 'ankan'
-                            ? '☆ Optimal (Ankan)!'
+                            ? t('mahjong:review_optimal_action', {
+                                action: t('mahjong:ankan_badge'),
+                              })
                             : yourAction === 'riichi'
-                              ? `☆ Optimal (${riichiLabel})!`
+                              ? t('mahjong:review_optimal_action', { action: riichiLabel })
                               : yourAction === 'dama'
-                                ? '☆ Optimal (Dama)!'
-                                : '☆ Optimal!'}
+                                ? t('mahjong:review_optimal_action', {
+                                    action: t('mahjong:ev_dama_badge'),
+                                  })
+                                : t('mahjong:review_optimal_plain')}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-rose-200">
                         <AlertTriangle className="h-3.5 w-3.5 text-amber-300" />
                         {stanceMismatchOnBestTile && (
                           <span className="text-amber-200">
-                            {bestAction === 'kita'
-                              ? 'Kita better'
-                              : bestAction === 'ankan'
-                                ? 'Ankan better'
-                                : bestAction === 'riichi'
-                                  ? `${riichiLabel} better`
-                                  : 'Dama better'}{' '}
+                            {t('mahjong:review_action_better', {
+                              action:
+                                bestAction === 'kita'
+                                  ? t('mahjong:kita_short')
+                                  : bestAction === 'ankan'
+                                    ? t('mahjong:ankan_badge')
+                                    : bestAction === 'riichi'
+                                      ? riichiLabel
+                                      : t('mahjong:ev_dama_badge'),
+                            })}{' '}
                             ·
                           </span>
                         )}
-                        Grade {GRADE_SYMBOLS[displayGrade]} · -{Math.round(displayEvLoss)} EV
+                        {t('mahjong:review_grade_loss', {
+                          grade: GRADE_SYMBOLS[displayGrade],
+                          loss: Math.round(displayEvLoss),
+                        })}
                       </span>
                     )
                   ) : (
                     <span className="opacity-65">
-                      {analyzingTurn ? t('mahjong:engine_computing') : 'Ukeire only (4+ shanten)'}
+                      {analyzingTurn
+                        ? t('mahjong:engine_computing')
+                        : t('mahjong:review_ukeire_only_4sh')}
                     </span>
                   )}
                 </div>
@@ -1402,7 +1413,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             {/* Discard River up to this turn */}
             <div className="min-h-[96px] rounded-xl bg-black/20 p-3" dir="ltr">
               <div className="mb-1 text-[11px] opacity-60">
-                Discards before Turn {currentTurn.turn} ({currentTurn.discards_before.length})
+                {t('mahjong:review_discards_before', {
+                  turn: currentTurn.turn,
+                  count: currentTurn.discards_before.length,
+                })}
               </div>
               <div className="flex flex-col gap-1.5">
                 {[0, 6, 12].map((start) => {
@@ -1541,18 +1555,24 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold">
-                    Turn {currentTurn.turn} —{' '}
-                    <Term id="ev" showTooltip={settings.glossaryTooltips} /> Breakdown
+                    {t('mahjong:review_turn_breakdown_prefix', { turn: currentTurn.turn })}{' '}
+                    <Term id="ev" showTooltip={settings.glossaryTooltips} />{' '}
+                    {t('mahjong:review_turn_breakdown_suffix')}
                   </h3>
                   <p className="text-[11px] opacity-70">
                     {currentTurn.was_riichi_locked
-                      ? handDeclaredDoubleRiichi
-                        ? `Hand locked by ${t('mahjong:ev_double_riichi_badge')}`
-                        : 'Hand locked by Riichi'
+                      ? t('mahjong:review_hand_locked_by', {
+                          riichi: handDeclaredDoubleRiichi
+                            ? t('mahjong:ev_double_riichi_badge')
+                            : t('mahjong:ev_riichi_badge'),
+                        })
                       : analyzingTurn
                         ? t('mahjong:engine_computing')
                         : currentEnriched && currentAnalysis
-                          ? `${currentAnalysis.states_visited.toLocaleString()} DP states · Best EV: ${Math.round(currentEnriched.bestEv).toLocaleString()} pts${
+                          ? `${t('mahjong:ev_states_best_summary', {
+                              states: currentAnalysis.states_visited.toLocaleString(),
+                              ev: Math.round(currentEnriched.bestEv).toLocaleString(),
+                            })}${
                               bestAction === 'kita'
                                 ? ` (${t('mahjong:kita_short')})`
                                 : bestAction === 'ankan' && currentEnriched.bestAnkan
@@ -1563,7 +1583,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                       ? ` (${t('mahjong:ev_dama_badge')})`
                                       : ''
                             }`
-                          : 'Select a turn to analyze'}
+                          : t('mahjong:review_select_turn_prompt')}
                   </p>
                 </div>
                 <div className="inline-flex rounded-lg bg-white/5 p-0.5 text-[11px] font-semibold">
@@ -1735,8 +1755,14 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             }`}
                           >
                             {rd.recommend_riichi
-                              ? `Recommend ${riichiLabel} (+${diffPts.toLocaleString()} EV)`
-                              : `Recommend Dama (+${diffPts.toLocaleString()} EV)`}
+                              ? t('mahjong:review_recommend_action', {
+                                  action: riichiLabel,
+                                  diff: diffPts.toLocaleString(),
+                                })
+                              : t('mahjong:review_recommend_action', {
+                                  action: t('mahjong:ev_dama_badge'),
+                                  diff: diffPts.toLocaleString(),
+                                })}
                           </span>
                         </div>
 
@@ -1760,8 +1786,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                               {Math.round(rd.riichi_ev).toLocaleString()} pts
                             </div>
                             <div className="text-[10px] opacity-75">
-                              Win {(rd.riichi_win_prob * 100).toFixed(1)}% · Avg{' '}
-                              {Math.round(rd.riichi_avg_win_score).toLocaleString()}
+                              {t('mahjong:riichi_win_avg_line', {
+                                win: (rd.riichi_win_prob * 100).toFixed(1),
+                                avg: Math.round(rd.riichi_avg_win_score).toLocaleString(),
+                              })}
                             </div>
                           </div>
 
@@ -1773,7 +1801,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             }`}
                           >
                             <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase opacity-80">
-                              <span>Dama</span>
+                              <span>{t('mahjong:ev_dama_badge')}</span>
                               {isChosenTarget && !currentTurn.declared_riichi && (
                                 <span className="rounded bg-white/20 px-1 py-0.5 text-[9px] text-white">
                                   YOU
@@ -1784,28 +1812,32 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                               {Math.round(rd.dama_ev).toLocaleString()} pts
                             </div>
                             <div className="text-[10px] opacity-75">
-                              Win {(rd.dama_win_prob * 100).toFixed(1)}% · Avg{' '}
-                              {Math.round(rd.dama_avg_win_score).toLocaleString()}
+                              {t('mahjong:riichi_win_avg_line', {
+                                win: (rd.dama_win_prob * 100).toFixed(1),
+                                avg: Math.round(rd.dama_avg_win_score).toLocaleString(),
+                              })}
                             </div>
                           </div>
                         </div>
 
                         {secondaryChosenRiichiComp?.riichiDecision && (
                           <div className="border-t border-white/10 pt-1.5 text-[11px] opacity-80">
-                            Your{' '}
+                            {t('mahjong:review_your_short')}{' '}
                             <span className="font-mono font-bold">
                               {kindToMpsz(
                                 secondaryChosenRiichiComp.cand.discard.kind,
                                 secondaryChosenRiichiComp.cand.discard.is_red,
                               )}
                             </span>{' '}
-                            ({currentTurn.declared_riichi ? riichiLabel : 'Dama'}): {riichiLabel}{' '}
+                            (
+                            {currentTurn.declared_riichi ? riichiLabel : t('mahjong:ev_dama_badge')}
+                            ): {riichiLabel}{' '}
                             <span className="font-semibold">
                               {Math.round(
                                 secondaryChosenRiichiComp.riichiDecision.riichi_ev,
                               ).toLocaleString()}
                             </span>{' '}
-                            vs Dama{' '}
+                            vs {t('mahjong:ev_dama_badge')}{' '}
                             <span className="font-semibold">
                               {Math.round(
                                 secondaryChosenRiichiComp.riichiDecision.dama_ev,
@@ -2127,10 +2159,12 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                         }`}
                                         title={
                                           yourAction === 'riichi'
-                                            ? `Your play: Declared ${riichiLabel}`
+                                            ? t('mahjong:review_your_play_riichi', {
+                                                riichi: riichiLabel,
+                                              })
                                             : yourAction === 'dama'
-                                              ? 'Your play: Stayed Dama'
-                                              : 'Your discard'
+                                              ? t('mahjong:review_your_play_dama')
+                                              : t('mahjong:review_your_discard')
                                         }
                                       >
                                         {yourAction === 'riichi'
@@ -2151,9 +2185,11 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                               : 'border border-rose-400/50 bg-rose-500/20 text-rose-200'
                                             : 'border border-sky-400/50 bg-sky-500/20 text-sky-200'
                                         }`}
-                                        title={`${riichiLabel}: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs Dama: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
+                                        title={`${riichiLabel}: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs ${t('mahjong:ev_dama_badge')}: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
                                       >
-                                        {recommendedAction === 'riichi' ? riichiLabel : 'Dama'}
+                                        {recommendedAction === 'riichi'
+                                          ? riichiLabel
+                                          : t('mahjong:ev_dama_badge')}
                                       </span>
                                     )}
                                   </div>
@@ -2172,7 +2208,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                       return (
                                         <span
                                           className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none tracking-wide text-slate-950"
-                                          title="Guaranteed furiten wait — Tsumo-only (cannot win by Ron)"
+                                          title={t('mahjong:furiten_guaranteed_tooltip')}
                                         >
                                           F · {t('mahjong:furiten_badge')}
                                         </span>
@@ -2183,7 +2219,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                       return (
                                         <span
                                           className="rounded border border-amber-500/80 bg-amber-200 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-amber-950 tabular-nums"
-                                          title={`Likely furiten: ~${pct}% of optimal tenpai paths from this discard end in a furiten wait`}
+                                          title={t('mahjong:furiten_likely_tooltip', { pct })}
                                         >
                                           F {pct}%
                                         </span>
@@ -2204,8 +2240,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                     )}
                                     {chosenStanceDiffers && currentEnriched.chosenEv !== null && (
                                       <div className="text-[10px] text-amber-300">
-                                        {yourAction === 'riichi' ? riichiLabel : 'Dama'}:{' '}
-                                        {Math.round(currentEnriched.chosenEv).toLocaleString()}
+                                        {yourAction === 'riichi'
+                                          ? riichiLabel
+                                          : t('mahjong:ev_dama_badge')}
+                                        : {Math.round(currentEnriched.chosenEv).toLocaleString()}
                                       </div>
                                     )}
                                   </div>

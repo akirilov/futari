@@ -52,11 +52,11 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
   const roundedEvLoss = Math.round(totalEvLoss);
   const unanalyzedSummary = !settings.assistEnabled
     ? `${t('mahjong:review_analysis_disabled')}${
-        finishedRecord && turnLog.length > 0 ? ' · open Review to analyze' : ''
+        finishedRecord && turnLog.length > 0 ? ` · ${t('mahjong:banner_open_review_hint')}` : ''
       }`
     : analyzableTurns === 0
-      ? 'No ≤3-shanten turns to analyze'
-      : 'Not EV-analyzed (above Assist shanten threshold)';
+      ? t('mahjong:banner_no_analyzable_turns')
+      : t('mahjong:banner_not_ev_analyzed');
 
   const isSanma = Boolean(settings.rules.sanma);
   const activeSeq = getWindSequence(settings.windMode, isSanma);
@@ -97,8 +97,12 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
               )
             </span>
             <span className="font-semibold text-emerald-100 tabular-nums">
-              {matchWins}/{matchSummaryEntries.length || activeSeq.length} wins · {matchTenpai}{' '}
-              tenpai · {matchTotalScore.toLocaleString()} pts
+              {t('mahjong:banner_match_summary', {
+                wins: matchWins,
+                total: matchSummaryEntries.length || activeSeq.length,
+                tenpai: matchTenpai,
+                score: matchTotalScore.toLocaleString(),
+              })}
               {matchAnalyzedCount > 0 && ` · -${Math.round(matchTotalEvLoss)} EV`}
             </span>
           </div>
@@ -122,7 +126,7 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
                 {scoreResult.points.toLocaleString()} pts
               </div>
               <div className="text-xs text-slate-300 tabular-nums">
-                {scoreResult.han} Han {scoreResult.fu} Fu ·{' '}
+                {t('mahjong:banner_han_fu', { han: scoreResult.han, fu: scoreResult.fu })} ·{' '}
                 {scoreResult.tier.replace('_', ' ').toUpperCase()}
               </div>
             </div>
