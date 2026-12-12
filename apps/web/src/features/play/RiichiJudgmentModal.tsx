@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RiichiDecisionResult } from '../../engine/types';
+import { hasPureDamaDivergence } from '../../engine/riichiAnalysis';
 
 interface RiichiJudgmentModalProps {
   decision: RiichiDecisionResult;
@@ -14,6 +15,9 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({
   onClose,
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
+  const bestEv = Math.max(decision.riichi_ev, decision.dama_ev);
+  const diffPts = Math.round(Math.abs(decision.ev_diff));
+  const pureDamaLoss = Math.round(Math.max(0, bestEv - (decision.pure_dama_ev ?? 0)));
 
   return (
     <div
@@ -62,6 +66,11 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({
             <div className="mt-1 text-2xl font-black text-emerald-300">
               {Math.round(decision.riichi_ev).toLocaleString()} pts
             </div>
+            {!decision.recommend_riichi && diffPts >= 1 && (
+              <div className="text-xs font-semibold text-rose-400">
+                -{diffPts.toLocaleString()} EV
+              </div>
+            )}
             <div className="mt-2 space-y-1 text-xs opacity-85">
               <div>
                 {t('mahjong:col_win_prob')}: {(decision.riichi_win_prob * 100).toFixed(2)}%
@@ -93,6 +102,11 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({
             <div className="mt-1 text-2xl font-black text-sky-300">
               {Math.round(decision.dama_ev).toLocaleString()} pts
             </div>
+            {decision.recommend_riichi && diffPts >= 1 && (
+              <div className="text-xs font-semibold text-rose-400">
+                -{diffPts.toLocaleString()} EV
+              </div>
+            )}
             <div className="mt-2 space-y-1 text-xs opacity-85">
               <div>
                 {t('mahjong:col_win_prob')}: {(decision.dama_win_prob * 100).toFixed(2)}%
@@ -106,6 +120,39 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({
                   {t('mahjong:riichi_stick_cost_line', {
                     cost: Math.round(decision.dama_stick_cost ?? 0).toLocaleString(),
                   })}
+                </div>
+              )}
+              {hasPureDamaDivergence(decision) && (
+                <div className="mt-2 border-t border-white/10 pt-2 text-[11px] opacity-85">
+                  <div className="flex items-start justify-between gap-2">
+                    <span title={t('mahjong:pure_dama_tooltip')} className="font-semibold">
+                      {t('mahjong:pure_dama_label')}
+                    </span>
+                    <div className="text-right leading-tight">
+                      <div className="font-bold text-sky-200">
+                        {Math.round(decision.pure_dama_ev ?? 0).toLocaleString()} pts
+                      </div>
+                      {pureDamaLoss >= 1 ? (
+                        <div className="text-[10px] font-semibold text-rose-400">
+                          -{pureDamaLoss.toLocaleString()} EV
+                        </div>
+                      ) : (
+                        <div className="text-[10px] font-semibold opacity-65">±0 EV</div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-0.5 text-[10px] opacity-80">
+                    {t('mahjong:riichi_win_short', {
+                      win: ((decision.pure_dama_win_prob ?? 0) * 100).toFixed(1),
+                    })}{' '}
+                    ·{' '}
+                    {t('mahjong:riichi_avg_short', {
+                      avg:
+                        (decision.pure_dama_avg_win_score ?? 0) > 0
+                          ? Math.round(decision.pure_dama_avg_win_score ?? 0).toLocaleString()
+                          : '—',
+                    })}
+                  </div>
                 </div>
               )}
             </div>

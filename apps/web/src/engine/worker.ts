@@ -244,6 +244,7 @@ const workerApi = {
     ankans?: number[];
     ankan_akadora?: number;
     force_dama?: boolean | null;
+    pure_dama?: boolean;
     rules: Rules;
     options: EvOptions;
   }): Promise<DiscardYakuBreakdown> {

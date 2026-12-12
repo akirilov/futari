@@ -9,6 +9,7 @@ import {
   type TileSetId,
 } from '../engine/types';
 import { TileView } from './TileView';
+import { allocPopoverId, claimActivePopover, subscribeActivePopover } from './popoverState';
 
 export interface UkeirePopoverProps {
   discard: Tile;
@@ -40,6 +41,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
 }) => {
   const { t } = useTranslation(['mahjong']);
   const [open, setOpen] = useState(false);
+  const [popoverId] = useState(() => allocPopoverId());
   const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
     top: 0,
     left: 0,
@@ -64,8 +66,21 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
   const openNow = useCallback(() => {
     if (!hasPopoverContent) return;
     cancelClose();
+    claimActivePopover(popoverId);
     setOpen(true);
-  }, [cancelClose, hasPopoverContent]);
+  }, [cancelClose, hasPopoverContent, popoverId]);
+
+  useEffect(
+    () =>
+      subscribeActivePopover((activeId) => {
+        if (activeId !== popoverId) {
+          cancelClose();
+          pinnedRef.current = false;
+          setOpen(false);
+        }
+      }),
+    [cancelClose, popoverId],
+  );
 
   const scheduleClose = useCallback(() => {
     cancelClose();

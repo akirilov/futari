@@ -509,5 +509,10 @@
   "settings_ippatsu_100": "100% — 鳴きで消えない",
   "sim_thresh_0": "0向聴（最速・聴牌時のみEV計算）",
   "sim_thresh_1": "1向聴（クラシックHMR標準 / SimShan=2）",
-  "sim_thresh_2": "2向聴（高精度AI・低速）"
+  "sim_thresh_2": "2向聴（高精度AI・低速）",
+  "pure_dama_label": "完全ダマ",
+  "pure_dama_col_short": "完全",
+  "pure_dama_tooltip": "立直を一切せず、手変わり（待ち・打点改善）のみ受け入れる場合の期待値",
+  "dama_mode_optimal": "最適ダマ",
+  "dama_mode_pure": "完全ダマ"
 }

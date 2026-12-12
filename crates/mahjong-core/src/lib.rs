@@ -10,6 +10,7 @@ pub use ev::{
     analyze_discards, analyze_discards_full, analyze_discards_with_kita, effective_cutoff_hazard,
     effective_realistic_k_riichi, evaluate_riichi_ankan_decision, evaluate_riichi_decision,
     evaluate_riichi_decision_full, evaluate_riichi_decision_with_kita, explain_discard_yaku,
+    explain_discard_yaku_with_pure_dama,
     furiten_penalty_ratio, houou_opponent_cutoff_hazard, houou_sanma_opponent_cutoff_hazard,
     is_tenpai_furiten, is_tenpai_furiten_with_melds, wait_ron_weight, AnkanAnalysis, AssistGrade,
     DiscardAnalysis, DiscardYakuBreakdown, EvModel, EvOptions, ExplainActionKind, FuritenMode,

@@ -1985,6 +1985,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       action: ExplainActionKind,
       tile: Tile,
       forceDama: boolean | null = null,
+      pureDama = false,
     ): Promise<DiscardYakuBreakdown> => {
       if (!game || !dealt || !game.drawn) {
         return {
@@ -2024,6 +2025,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         ankans: lockedAnkanKinds,
         ankan_akadora: lockedAnkanAka,
         force_dama: forceDama,
+        pure_dama: pureDama,
         rules: settings.rules,
         options: evOptions,
       });

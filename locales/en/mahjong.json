@@ -509,5 +509,10 @@
   "settings_ippatsu_100": "100% — Never broken",
   "sim_thresh_0": "0-shanten (Fastest — Tenpai EV only)",
   "sim_thresh_1": "1-shanten (Classic HMR Default / SimShan=2)",
-  "sim_thresh_2": "2-shanten (Deep AI — Slower)"
+  "sim_thresh_2": "2-shanten (Deep AI — Slower)",
+  "pure_dama_label": "Pure Dama",
+  "pure_dama_col_short": "Pure",
+  "pure_dama_tooltip": "Never declare Riichi (still accepts free tenpai wait and yaku upgrades)",
+  "dama_mode_optimal": "Optimal",
+  "dama_mode_pure": "Pure Dama"
 }

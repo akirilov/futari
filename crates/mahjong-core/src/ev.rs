@@ -663,6 +663,12 @@ pub struct RiichiDecisionResult {
     pub dama_avg_win_score: f64,
     #[serde(default)]
     pub dama_stick_cost: f64,
+    #[serde(default)]
+    pub pure_dama_ev: f64,
+    #[serde(default)]
+    pub pure_dama_win_prob: f64,
+    #[serde(default)]
+    pub pure_dama_avg_win_score: f64,
     pub recommend_riichi: bool,
     pub ev_diff: f64,
 }
@@ -2763,6 +2769,12 @@ pub fn analyze_discards(
     )
 }
 
+/// Maximum number of tenpai-to-tenpai tegawari swaps modeled inside `eval_dama_dp`.
+/// Tsumogiri (staying on the same tenpai hand) does not consume depth, so depth=2 models
+/// waiting any number of turns, upgrading once (still able to wait or upgrade again), and
+/// upgrading a second time into static Dama or Riichi — bounded to ~600 states even on Turn-1 tankis.
+const MAX_DAMA_TEGAWARI_DEPTH: u8 = 2;
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn eval_dama_dp(
     solver: &EvSolver<'_>,
@@ -2770,27 +2782,45 @@ fn eval_dama_dp(
     rem: usize,
     discarded_mask: u64,
     kita_dora: u8,
+    allow_riichi: bool,
+    tegawari_depth: u8,
     dama_cache: &mut FxHashMap<(u128, u64), (f64, f64, f64)>,
     riichi_cache: &mut FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]>,
+    static_dama_cache: &mut FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]>,
 ) -> (f64, f64, f64) {
     if rem == 0 {
         return (0.0, 0.0, 0.0);
     }
     let track_fur = solver.tracks_furiten();
     let mask_key = if track_fur { discarded_mask } else { 0 };
-    let key = (hand.to_u128_key(rem as u8), mask_key);
+    let key = (
+        hand.to_u128_key((rem as u8) | ((tegawari_depth & 0x03) << 5)),
+        mask_key,
+    );
     if let Some(&res) = dama_cache.get(&key) {
         return res;
     }
     if dama_cache.len() >= 60_000 {
-        // Bound memory on extreme chinitsu tegawari trees
-        let r_key = (hand.to_u128_key(0), mask_key);
-        let rvec = riichi_cache
-            .entry(r_key)
-            .or_insert_with(|| solver.eval_tenpai_best(&hand, false, discarded_mask, kita_dora));
-        let net = (rvec[rem].expected_score as f64).max(0.0);
-        let gross = net + (rvec[rem].riichi_stick_cost as f64);
-        return (net, gross, rvec[rem].win_prob as f64);
+        // Safety bound: evaluate using dedicated static Dama & Riichi caches (never poisoning riichi_cache)
+        let s_key = (hand.to_u128_key(0), mask_key);
+        let svec = static_dama_cache
+            .entry(s_key)
+            .or_insert_with(|| solver.eval_tenpai_dama_static(&hand, discarded_mask, kita_dora));
+        let mut best_net = (svec[rem].expected_score as f64).max(0.0);
+        let mut best_gross = best_net;
+        let mut best_wp = svec[rem].win_prob as f64;
+        if allow_riichi {
+            let rvec = riichi_cache.entry(s_key).or_insert_with(|| {
+                solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
+            });
+            let r_net = (rvec[rem].expected_score as f64).max(0.0);
+            if r_net > best_net {
+                best_net = r_net;
+                best_gross = r_net + (rvec[rem].riichi_stick_cost as f64);
+                best_wp = rvec[rem].win_prob as f64;
+            }
+        }
+        return (best_net, best_gross, best_wp);
     }
 
     let (wall, total_unseen) = solver.wall_for_hand_with_kita(&hand, kita_dora);
@@ -2921,15 +2951,18 @@ fn eval_dama_dp(
     let mut draw_gross_ev = 0.0f64;
     let mut draw_wp = 0.0f64;
 
-    // Baseline tsumogiri staying dama
+    // Baseline tsumogiri staying dama (preserves tegawari_depth)
     let (stay_ev, stay_gross_ev, stay_wp) = eval_dama_dp(
         solver,
         hand,
         next_rem,
         discarded_mask,
         kita_dora,
+        allow_riichi,
+        tegawari_depth,
         dama_cache,
         riichi_cache,
+        static_dama_cache,
     );
 
     for c in 0..NUM_TILES {
@@ -3007,19 +3040,21 @@ fn eval_dama_dp(
             let mut best_wp = stay_wp;
 
             // Also check declaring riichi on the same hand (tsumogiri -> riichi)
-            let self_r_key = (hand.to_u128_key(0), mask_key);
-            let r_self = riichi_cache.entry(self_r_key).or_insert_with(|| {
-                solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
-            });
-            let self_r_ev = r_self[next_rem].expected_score as f64;
-            if self_r_ev > best_ev {
-                best_ev = self_r_ev;
-                best_gross = self_r_ev + (r_self[next_rem].riichi_stick_cost as f64);
-                best_wp = r_self[next_rem].win_prob as f64;
+            if allow_riichi {
+                let self_r_key = (hand.to_u128_key(0), mask_key);
+                let r_self = riichi_cache.entry(self_r_key).or_insert_with(|| {
+                    solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
+                });
+                let self_r_ev = r_self[next_rem].expected_score as f64;
+                if self_r_ev > best_ev {
+                    best_ev = self_r_ev;
+                    best_gross = self_r_ev + (r_self[next_rem].riichi_stick_cost as f64);
+                    best_wp = r_self[next_rem].win_prob as f64;
+                }
             }
 
             // Check tegawari discards (discard d != c keeping tenpai)
-            if next_rem > 0 {
+            if next_rem > 0 && tegawari_depth > 0 {
                 for d in 0..NUM_TILES {
                     if d == c || h14.counts[d] == 0 {
                         continue;
@@ -3038,33 +3073,50 @@ fn eval_dama_dp(
                         };
                         let next_mask_key = if track_fur { next_mask } else { 0 };
                         // Option 1: Riichi after tegawari
-                        let rk = (h13.to_u128_key(0), next_mask_key);
-                        let rv = riichi_cache.entry(rk).or_insert_with(|| {
-                            solver.eval_tenpai_riichi(&h13, false, next_mask, kita_dora)
-                        });
-                        let r_ev = rv[next_rem].expected_score as f64;
-                        let r_gross = r_ev + (rv[next_rem].riichi_stick_cost as f64);
-                        let r_wp = rv[next_rem].win_prob as f64;
-                        if r_ev > best_ev {
-                            best_ev = r_ev;
-                            best_gross = r_gross;
-                            best_wp = r_wp;
+                        if allow_riichi {
+                            let rk = (h13.to_u128_key(0), next_mask_key);
+                            let rv = riichi_cache.entry(rk).or_insert_with(|| {
+                                solver.eval_tenpai_riichi(&h13, false, next_mask, kita_dora)
+                            });
+                            let r_ev = rv[next_rem].expected_score as f64;
+                            let r_gross = r_ev + (rv[next_rem].riichi_stick_cost as f64);
+                            let r_wp = rv[next_rem].win_prob as f64;
+                            if r_ev > best_ev {
+                                best_ev = r_ev;
+                                best_gross = r_gross;
+                                best_wp = r_wp;
+                            }
                         }
-                        // Option 2: Stay Dama after tegawari (allow up to 6 rem steps deep to keep instant)
-                        if next_rem <= 6 {
+                        // Option 2: Stay Dama after tegawari (recurse while depth > 1; at leaf depth == 1,
+                        // evaluate O(1) static Dama on the upgraded wait)
+                        if tegawari_depth > 1 {
                             let (d_ev, d_gross, d_wp) = eval_dama_dp(
                                 solver,
                                 h13,
                                 next_rem,
                                 next_mask,
                                 kita_dora,
+                                allow_riichi,
+                                tegawari_depth - 1,
                                 dama_cache,
                                 riichi_cache,
+                                static_dama_cache,
                             );
                             if d_ev > best_ev {
                                 best_ev = d_ev;
                                 best_gross = d_gross;
                                 best_wp = d_wp;
+                            }
+                        } else {
+                            let sk = (h13.to_u128_key(0), next_mask_key);
+                            let sv = static_dama_cache.entry(sk).or_insert_with(|| {
+                                solver.eval_tenpai_dama_static(&h13, next_mask, kita_dora)
+                            });
+                            let s_ev = sv[next_rem].expected_score as f64;
+                            if s_ev > best_ev {
+                                best_ev = s_ev;
+                                best_gross = s_ev;
+                                best_wp = sv[next_rem].win_prob as f64;
                             }
                         }
                     }
@@ -3114,6 +3166,9 @@ pub fn evaluate_riichi_decision_full(
             dama_win_prob: 0.0,
             dama_avg_win_score: 0.0,
             dama_stick_cost: 0.0,
+            pure_dama_ev: 0.0,
+            pure_dama_win_prob: 0.0,
+            pure_dama_avg_win_score: 0.0,
             recommend_riichi: false,
             ev_diff: 0.0,
         };
@@ -3153,6 +3208,8 @@ pub fn evaluate_riichi_decision_full(
     let mut dama_cache: FxHashMap<(u128, u64), (f64, f64, f64)> = FxHashMap::default();
     let mut riichi_cache: FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]> =
         FxHashMap::default();
+    let mut static_dama_cache: FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]> =
+        FxHashMap::default();
 
     let (dama_ev, dama_gross_ev, dama_wp) = eval_dama_dp(
         &solver,
@@ -3160,9 +3217,28 @@ pub fn evaluate_riichi_decision_full(
         rem_draws,
         river_mask,
         clamped_kita,
+        true,
+        MAX_DAMA_TEGAWARI_DEPTH,
         &mut dama_cache,
         &mut riichi_cache,
+        &mut static_dama_cache,
     );
+
+    // Pure Dama (never declare Riichi, still accepts free wait/yaku tegawari upgrades)
+    let mut pure_dama_cache: FxHashMap<(u128, u64), (f64, f64, f64)> = FxHashMap::default();
+    let (pure_dama_ev, _pure_dama_gross_ev, pure_dama_wp) = eval_dama_dp(
+        &solver,
+        *hand13,
+        rem_draws,
+        river_mask,
+        clamped_kita,
+        false,
+        MAX_DAMA_TEGAWARI_DEPTH,
+        &mut pure_dama_cache,
+        &mut riichi_cache,
+        &mut static_dama_cache,
+    );
+
     let riichi_ev = r_eval.expected_score as f64;
     let riichi_wp = r_eval.win_prob as f64;
     let riichi_gross_ev = r_gross_eval.expected_score as f64;
@@ -3188,6 +3264,13 @@ pub fn evaluate_riichi_decision_full(
             0.0
         },
         dama_stick_cost,
+        pure_dama_ev,
+        pure_dama_win_prob: pure_dama_wp,
+        pure_dama_avg_win_score: if pure_dama_wp > 1e-9 {
+            pure_dama_ev / pure_dama_wp
+        } else {
+            0.0
+        },
         recommend_riichi: riichi_ev >= dama_ev,
         ev_diff: riichi_ev - dama_ev,
     }
@@ -4749,14 +4832,15 @@ fn propagate_dp_yaku(
 
 /// Propagates the exact dynamic `eval_dama_dp` tenpai-tegawari policy forward over `rem_draws`,
 /// accumulating both the true winning yaku breakdown (immediate Dama wins + post-tegawari upgrades
-/// and later Riichi declarations) and the final tenpai wait shape distribution.
-#[allow(clippy::type_complexity)]
+/// and, when `allow_riichi` is true, later Riichi declarations) and the final tenpai wait shape distribution.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn accumulate_dama_tegawari_yaku(
     solver: &EvSolver<'_>,
     hand13: HandCounts,
     river_mask: u64,
     kita_dora: u8,
     rem_draws: usize,
+    allow_riichi: bool,
     acc: &mut YakuAccum,
 ) {
     if rem_draws == 0 {
@@ -4767,14 +4851,19 @@ fn accumulate_dama_tegawari_yaku(
     let mut dama_cache: FxHashMap<(u128, u64), (f64, f64, f64)> = FxHashMap::default();
     let mut riichi_cache: FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]> =
         FxHashMap::default();
+    let mut static_dama_cache: FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]> =
+        FxHashMap::default();
     let _ = eval_dama_dp(
         solver,
         hand13,
         rem_draws,
         river_mask,
         kita_dora,
+        allow_riichi,
+        MAX_DAMA_TEGAWARI_DEPTH,
         &mut dama_cache,
         &mut riichi_cache,
+        &mut static_dama_cache,
     );
 
     let track_fur = solver.tracks_furiten();
@@ -4783,11 +4872,11 @@ fn accumulate_dama_tegawari_yaku(
     let use_wait_weights = solver.use_wait_weights();
     let unknown_d = solver.unknown_dama_indicators();
 
-    let mut frontier: FxHashMap<(u128, u64), (HandCounts, u64, f64)> = FxHashMap::default();
+    let mut frontier: FxHashMap<(u128, u64), (HandCounts, u64, u8, f64)> = FxHashMap::default();
     let init_mask_key = if track_fur { river_mask } else { 0 };
     frontier.insert(
-        (hand13.to_u128_key(0), init_mask_key),
-        (hand13, river_mask, 1.0),
+        (hand13.to_u128_key(MAX_DAMA_TEGAWARI_DEPTH), init_mask_key),
+        (hand13, river_mask, MAX_DAMA_TEGAWARI_DEPTH, 1.0),
     );
 
     for rem in (1..=rem_draws).rev() {
@@ -4799,10 +4888,10 @@ fn accumulate_dama_tegawari_yaku(
         } else {
             1.0
         };
-        let mut next_frontier: FxHashMap<(u128, u64), (HandCounts, u64, f64)> =
+        let mut next_frontier: FxHashMap<(u128, u64), (HandCounts, u64, u8, f64)> =
             FxHashMap::default();
 
-        for (_, (hand, discarded_mask, mass)) in frontier {
+        for (_, (hand, discarded_mask, depth, mass)) in frontier {
             if mass <= 1e-10 {
                 continue;
             }
@@ -4932,8 +5021,11 @@ fn accumulate_dama_tegawari_yaku(
                 next_rem,
                 discarded_mask,
                 kita_dora,
+                allow_riichi,
+                depth,
                 &mut dama_cache,
                 &mut riichi_cache,
+                &mut static_dama_cache,
             );
 
             // 2. Self-draw branches
@@ -5008,66 +5100,95 @@ fn accumulate_dama_tegawari_yaku(
                     }
 
                     // Determine optimal non-winning action matching `eval_dama_dp`
+                    #[derive(Clone, Copy, PartialEq, Eq)]
+                    enum DamaBranch {
+                        Recurse,
+                        Riichi,
+                        StaticDama,
+                    }
                     let mut best_ev = stay_ev;
-                    let mut chosen_riichi = false;
+                    let mut chosen_branch = DamaBranch::Recurse;
                     let mut chosen_hand = hand;
                     let mut chosen_mask = discarded_mask;
+                    let mut chosen_depth = depth;
 
-                    let self_r_key = (hand.to_u128_key(0), mask_key);
-                    let r_self = riichi_cache.entry(self_r_key).or_insert_with(|| {
-                        solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
-                    });
-                    let self_r_ev = r_self[next_rem].expected_score as f64;
-                    if self_r_ev > best_ev {
-                        best_ev = self_r_ev;
-                        chosen_riichi = true;
-                        chosen_hand = hand;
-                        chosen_mask = discarded_mask;
+                    if allow_riichi {
+                        let self_r_key = (hand.to_u128_key(0), mask_key);
+                        let r_self = riichi_cache.entry(self_r_key).or_insert_with(|| {
+                            solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
+                        });
+                        let self_r_ev = r_self[next_rem].expected_score as f64;
+                        if self_r_ev > best_ev {
+                            best_ev = self_r_ev;
+                            chosen_branch = DamaBranch::Riichi;
+                            chosen_hand = hand;
+                            chosen_mask = discarded_mask;
+                        }
                     }
 
-                    for d in 0..NUM_TILES {
-                        if d == c || h14.counts[d] == 0 {
-                            continue;
-                        }
-                        let mut h13 = h14;
-                        h13.counts[d] -= 1;
-                        let d_aka = kind_akadora_bit(d);
-                        if d_aka != 0 && (h13.akadora & d_aka) != 0 && h13.counts[d] == 0 {
-                            h13.akadora &= !d_aka;
-                        }
-                        if shanten_with_melds(&h13.counts, solver.ankan_count) == 0 {
-                            let next_mask = if track_fur {
-                                discarded_mask | (1u64 << d)
-                            } else {
-                                0
-                            };
-                            let next_mask_key = if track_fur { next_mask } else { 0 };
-                            let rk = (h13.to_u128_key(0), next_mask_key);
-                            let rv = riichi_cache.entry(rk).or_insert_with(|| {
-                                solver.eval_tenpai_riichi(&h13, false, next_mask, kita_dora)
-                            });
-                            let r_ev = rv[next_rem].expected_score as f64;
-                            if r_ev > best_ev {
-                                best_ev = r_ev;
-                                chosen_riichi = true;
-                                chosen_hand = h13;
-                                chosen_mask = next_mask;
+                    if depth > 0 {
+                        for d in 0..NUM_TILES {
+                            if d == c || h14.counts[d] == 0 {
+                                continue;
                             }
-                            if next_rem <= 6 {
-                                let (d_ev, _, _) = eval_dama_dp(
-                                    solver,
-                                    h13,
-                                    next_rem,
-                                    next_mask,
-                                    kita_dora,
-                                    &mut dama_cache,
-                                    &mut riichi_cache,
-                                );
-                                if d_ev > best_ev {
-                                    best_ev = d_ev;
-                                    chosen_riichi = false;
-                                    chosen_hand = h13;
-                                    chosen_mask = next_mask;
+                            let mut h13 = h14;
+                            h13.counts[d] -= 1;
+                            let d_aka = kind_akadora_bit(d);
+                            if d_aka != 0 && (h13.akadora & d_aka) != 0 && h13.counts[d] == 0 {
+                                h13.akadora &= !d_aka;
+                            }
+                            if shanten_with_melds(&h13.counts, solver.ankan_count) == 0 {
+                                let next_mask = if track_fur {
+                                    discarded_mask | (1u64 << d)
+                                } else {
+                                    0
+                                };
+                                let next_mask_key = if track_fur { next_mask } else { 0 };
+                                if allow_riichi {
+                                    let rk = (h13.to_u128_key(0), next_mask_key);
+                                    let rv = riichi_cache.entry(rk).or_insert_with(|| {
+                                        solver.eval_tenpai_riichi(&h13, false, next_mask, kita_dora)
+                                    });
+                                    let r_ev = rv[next_rem].expected_score as f64;
+                                    if r_ev > best_ev {
+                                        best_ev = r_ev;
+                                        chosen_branch = DamaBranch::Riichi;
+                                        chosen_hand = h13;
+                                        chosen_mask = next_mask;
+                                    }
+                                }
+                                if depth > 1 {
+                                    let (d_ev, _, _) = eval_dama_dp(
+                                        solver,
+                                        h13,
+                                        next_rem,
+                                        next_mask,
+                                        kita_dora,
+                                        allow_riichi,
+                                        depth - 1,
+                                        &mut dama_cache,
+                                        &mut riichi_cache,
+                                        &mut static_dama_cache,
+                                    );
+                                    if d_ev > best_ev {
+                                        best_ev = d_ev;
+                                        chosen_branch = DamaBranch::Recurse;
+                                        chosen_hand = h13;
+                                        chosen_mask = next_mask;
+                                        chosen_depth = depth - 1;
+                                    }
+                                } else {
+                                    let sk = (h13.to_u128_key(0), next_mask_key);
+                                    let sv = static_dama_cache.entry(sk).or_insert_with(|| {
+                                        solver.eval_tenpai_dama_static(&h13, next_mask, kita_dora)
+                                    });
+                                    let s_ev = sv[next_rem].expected_score as f64;
+                                    if s_ev > best_ev {
+                                        best_ev = s_ev;
+                                        chosen_branch = DamaBranch::StaticDama;
+                                        chosen_hand = h13;
+                                        chosen_mask = next_mask;
+                                    }
                                 }
                             }
                         }
@@ -5081,35 +5202,59 @@ fn accumulate_dama_tegawari_yaku(
                     if surv_p <= 1e-12 {
                         continue;
                     }
-                    if chosen_riichi {
-                        record_tenpai_hand(
-                            solver,
-                            &chosen_hand,
-                            chosen_mask,
-                            kita_dora,
-                            surv_p,
-                            acc,
-                        );
-                        accumulate_tenpai_yaku(
-                            solver,
-                            &chosen_hand,
-                            false,
-                            chosen_mask,
-                            kita_dora,
-                            next_rem,
-                            Some(false),
-                            surv_p,
-                            acc,
-                        );
-                    } else {
-                        let ck = (
-                            chosen_hand.to_u128_key(0),
-                            if track_fur { chosen_mask } else { 0 },
-                        );
-                        next_frontier
-                            .entry(ck)
-                            .and_modify(|e| e.2 += surv_p)
-                            .or_insert((chosen_hand, chosen_mask, surv_p));
+                    match chosen_branch {
+                        DamaBranch::Riichi => {
+                            record_tenpai_hand(
+                                solver,
+                                &chosen_hand,
+                                chosen_mask,
+                                kita_dora,
+                                surv_p,
+                                acc,
+                            );
+                            accumulate_tenpai_yaku(
+                                solver,
+                                &chosen_hand,
+                                false,
+                                chosen_mask,
+                                kita_dora,
+                                next_rem,
+                                Some(false),
+                                surv_p,
+                                acc,
+                            );
+                        }
+                        DamaBranch::StaticDama => {
+                            record_tenpai_hand(
+                                solver,
+                                &chosen_hand,
+                                chosen_mask,
+                                kita_dora,
+                                surv_p,
+                                acc,
+                            );
+                            accumulate_tenpai_yaku(
+                                solver,
+                                &chosen_hand,
+                                false,
+                                chosen_mask,
+                                kita_dora,
+                                next_rem,
+                                Some(true),
+                                surv_p,
+                                acc,
+                            );
+                        }
+                        DamaBranch::Recurse => {
+                            let ck = (
+                                chosen_hand.to_u128_key(chosen_depth),
+                                if track_fur { chosen_mask } else { 0 },
+                            );
+                            next_frontier
+                                .entry(ck)
+                                .and_modify(|e| e.3 += surv_p)
+                                .or_insert((chosen_hand, chosen_mask, chosen_depth, surv_p));
+                        }
                     }
                 }
             }
@@ -5135,6 +5280,43 @@ pub fn explain_discard_yaku(
     kita_dora: u8,
     ankans: &[u8],
     force_dama: Option<bool>,
+    rules: &Rules,
+    options: &EvOptions,
+) -> DiscardYakuBreakdown {
+    explain_discard_yaku_with_pure_dama(
+        hand14,
+        action,
+        tile,
+        dora_indicators,
+        visible_outside,
+        visible_akadora,
+        discarded_mask,
+        turn,
+        kita_dora,
+        ankans,
+        force_dama,
+        false,
+        rules,
+        options,
+    )
+}
+
+/// Same as `explain_discard_yaku`, with an additional `pure_dama` flag that (when `force_dama == Some(true)`
+/// on a tenpai discard) forbids declaring Riichi on future turns while still accepting free wait/yaku tegawari.
+#[allow(clippy::too_many_arguments)]
+pub fn explain_discard_yaku_with_pure_dama(
+    hand14: &HandCounts,
+    action: ExplainActionKind,
+    tile: Tile,
+    dora_indicators: &[u8],
+    visible_outside: &[u8; NUM_TILES],
+    visible_akadora: u8,
+    discarded_mask: u64,
+    turn: u8,
+    kita_dora: u8,
+    ankans: &[u8],
+    force_dama: Option<bool>,
+    pure_dama: bool,
     rules: &Rules,
     options: &EvOptions,
 ) -> DiscardYakuBreakdown {
@@ -5183,6 +5365,7 @@ pub fn explain_discard_yaku(
                         cand_mask,
                         clamped_kita,
                         rem_draws,
+                        !pure_dama,
                         &mut acc,
                     );
                 } else {
@@ -5983,10 +6166,16 @@ mod tests {
         );
         assert!(dec.recommend_riichi);
         assert!(
-            dec.riichi_ev > dec.dama_ev + 50.0,
+            dec.riichi_ev > dec.dama_ev + 30.0,
             "riichi={:.1}, dama={:.1}",
             dec.riichi_ev,
             dec.dama_ev
+        );
+        assert!(
+            dec.riichi_ev > dec.pure_dama_ev + 400.0,
+            "riichi={:.1}, pure_dama={:.1}",
+            dec.riichi_ev,
+            dec.pure_dama_ev
         );
         // On turn 17 (last draw, 4-out kanchan), forfeiting the 1,000-pt Riichi stick makes
         // immediate Riichi negative net EV, so staying Dama beats Riichi!
@@ -6575,6 +6764,257 @@ mod tests {
             "Dynamic Dama tegawari avg_wait_outs should exceed initial 3-out shanpon: {:.2}",
             exp_dama_teg.avg_wait_outs
         );
+
+        // Pure Dama (never Riichi, still allows free tegawari) on the same Turn-13 hand
+        let exp_pure_dama = explain_discard_yaku_with_pure_dama(
+            &h14_dama_teg,
+            ExplainActionKind::Discard,
+            Tile::normal(13), // normal 5p
+            &[17],
+            &[0; NUM_TILES],
+            0,
+            0,
+            13,
+            0,
+            &[],
+            Some(true),
+            true,
+            &rules_s,
+            &opts,
+        );
+        assert!(
+            rd_teg.pure_dama_ev <= rd_teg.dama_ev + 1e-6,
+            "Pure Dama EV must not exceed optimal Dama EV: pure={:.1} vs opt={:.1}",
+            rd_teg.pure_dama_ev,
+            rd_teg.dama_ev
+        );
+        assert!(
+            (exp_pure_dama.win_prob - rd_teg.pure_dama_win_prob).abs() < 0.005,
+            "Pure Dama win_prob mismatch: explain={:.4} vs rd={:.4}",
+            exp_pure_dama.win_prob,
+            rd_teg.pure_dama_win_prob
+        );
+        assert!(
+            (exp_pure_dama.avg_win_score - rd_teg.pure_dama_avg_win_score).abs() < 150.0,
+            "Pure Dama avg_win mismatch: explain={:.1} vs rd={:.1}",
+            exp_pure_dama.avg_win_score,
+            rd_teg.pure_dama_avg_win_score
+        );
+        assert!(
+            (exp_pure_dama.tenpai_prob - 1.0).abs() < 1e-6,
+            "Pure Dama tenpai_prob should conserve total mass = 1.0: {:.6}",
+            exp_pure_dama.tenpai_prob
+        );
+        assert!(
+            !exp_pure_dama
+                .yaku
+                .iter()
+                .any(|y| y.yaku == Yaku::Riichi || y.yaku == Yaku::Ippatsu),
+            "Pure Dama must never include Riichi or Ippatsu: {:?}",
+            exp_pure_dama.yaku
+        );
+        assert!(
+            exp_pure_dama.avg_uradora.abs() < 1e-9,
+            "Pure Dama must have 0 uradora: {}",
+            exp_pure_dama.avg_uradora
+        );
+        assert!(
+            exp_pure_dama.waits.len() > 1,
+            "Pure Dama should still capture free tegawari upgrades: {:?}",
+            exp_pure_dama.waits
+        );
+
+        // Early-turn (rem > 6) bad-Dama hand (yaku-less ryanmen with dealer East pair 11z):
+        // Immediate Riichi dominates, Pure Dama avoids next-turn tsumogiri-Riichi inflation,
+        // and matches `explain_discard_yaku_with_pure_dama`
+        let h14_early_bad = HandCounts::from_mpsz("123m456p789s56m112z").unwrap();
+        let h13_early_bad = HandCounts::from_mpsz("123m456p789s56m11z").unwrap();
+        let rd_early = evaluate_riichi_decision(
+            &h13_early_bad,
+            &[30],
+            &[0; NUM_TILES],
+            0,
+            1u64 << 28,
+            6,
+            &rules_s,
+            &opts,
+        );
+        let exp_early_pure = explain_discard_yaku_with_pure_dama(
+            &h14_early_bad,
+            ExplainActionKind::Discard,
+            Tile::normal(28), // 2z
+            &[30],
+            &[0; NUM_TILES],
+            0,
+            0,
+            6,
+            0,
+            &[],
+            Some(true),
+            true,
+            &rules_s,
+            &opts,
+        );
+        assert!(rd_early.recommend_riichi);
+        assert!(
+            rd_early.pure_dama_ev < rd_early.dama_ev - 500.0,
+            "Early yaku-less bad Dama: Pure Dama ({:.1}) should be far below optimal Dama ({:.1})",
+            rd_early.pure_dama_ev,
+            rd_early.dama_ev
+        );
+        assert!(
+            (exp_early_pure.win_prob - rd_early.pure_dama_win_prob).abs() < 0.005,
+            "Early Pure Dama win_prob mismatch: explain={:.4} vs rd={:.4}",
+            exp_early_pure.win_prob,
+            rd_early.pure_dama_win_prob
+        );
+        assert!(
+            (exp_early_pure.avg_win_score - rd_early.pure_dama_avg_win_score).abs() < 150.0,
+            "Early Pure Dama avg_win mismatch: explain={:.1} vs rd={:.1}",
+            exp_early_pure.avg_win_score,
+            rd_early.pure_dama_avg_win_score
+        );
+        assert!((exp_early_pure.tenpai_prob - 1.0).abs() < 1e-6);
+        assert!(!exp_early_pure.yaku.iter().any(|y| y.yaku == Yaku::Riichi));
+
+        // Early-turn (rem = 8 > 6) Haneman tanki (999m1406p340s5552z cutting 1p):
+        // Optimal Dama must ALWAYS dominate Pure Dama (dama_ev >= pure_dama_ev) and beat Riichi
+        let h14_haneman_dama = HandCounts::from_mpsz("999m1406p340s5552z").unwrap();
+        let h13_haneman_dama = HandCounts::from_mpsz("999m406p340s5552z").unwrap();
+        let rd_haneman = evaluate_riichi_decision(
+            &h13_haneman_dama,
+            &[7], // 8m -> 9m dora
+            &[0; NUM_TILES],
+            0,
+            1u64 << 9,
+            10,
+            &rules_s,
+            &opts,
+        );
+        assert!(
+            !rd_haneman.recommend_riichi,
+            "Turn-10 Haneman tanki should prefer Dama over Riichi: dama={:.1} vs riichi={:.1}",
+            rd_haneman.dama_ev,
+            rd_haneman.riichi_ev
+        );
+        assert!(
+            rd_haneman.dama_ev >= rd_haneman.pure_dama_ev - 1e-6,
+            "Optimal Dama must always dominate Pure Dama at rem > 6: opt={:.1} vs pure={:.1}",
+            rd_haneman.dama_ev,
+            rd_haneman.pure_dama_ev
+        );
+        assert!(
+            rd_haneman.pure_dama_ev > rd_haneman.riichi_ev + 1500.0,
+            "Pure Dama should crush Riichi on Turn-10 Haneman tanki: pure={:.1} vs riichi={:.1}",
+            rd_haneman.pure_dama_ev,
+            rd_haneman.riichi_ev
+        );
+        let exp_haneman_opt = explain_discard_yaku_with_pure_dama(
+            &h14_haneman_dama,
+            ExplainActionKind::Discard,
+            Tile::normal(9), // 1p
+            &[7],
+            &[0; NUM_TILES],
+            0,
+            0,
+            10,
+            0,
+            &[],
+            Some(true),
+            false,
+            &rules_s,
+            &opts,
+        );
+        assert!(
+            (exp_haneman_opt.win_prob - rd_haneman.dama_win_prob).abs() < 0.005,
+            "Haneman Optimal Dama win_prob mismatch: explain={:.4} vs rd={:.4}",
+            exp_haneman_opt.win_prob,
+            rd_haneman.dama_win_prob
+        );
+        assert!(
+            (exp_haneman_opt.avg_win_score - rd_haneman.dama_avg_win_score).abs() < 150.0,
+            "Haneman Optimal Dama avg_win mismatch: explain={:.1} vs rd={:.1}",
+            exp_haneman_opt.avg_win_score,
+            rd_haneman.dama_avg_win_score
+        );
+
+        // Late-turn (Turn 14) Haneman tanki (999m1406p340s5552z cutting 1p):
+        // True non-Yakuman Pure Dama: Optimal Dama never Riichis (0 stick cost, matches Pure Dama)
+        let rd_haneman_t14 = evaluate_riichi_decision(
+            &h13_haneman_dama,
+            &[7],
+            &[0; NUM_TILES],
+            0,
+            1u64 << 9,
+            14,
+            &rules_s,
+            &opts,
+        );
+        assert!(!rd_haneman_t14.recommend_riichi);
+        assert!(
+            rd_haneman_t14.dama_stick_cost < 1e-6,
+            "Turn-14 Haneman tanki should never Riichi in Dama: stick_cost={:.2}",
+            rd_haneman_t14.dama_stick_cost
+        );
+        assert!(
+            (rd_haneman_t14.dama_ev - rd_haneman_t14.pure_dama_ev).abs() < 1e-4,
+            "Turn-14 Haneman Optimal Dama should equal Pure Dama: opt={:.2} vs pure={:.2}",
+            rd_haneman_t14.dama_ev,
+            rd_haneman_t14.pure_dama_ev
+        );
+        let exp_haneman_t14 = explain_discard_yaku_with_pure_dama(
+            &h14_haneman_dama,
+            ExplainActionKind::Discard,
+            Tile::normal(9),
+            &[7],
+            &[0; NUM_TILES],
+            0,
+            0,
+            14,
+            0,
+            &[],
+            Some(true),
+            false,
+            &rules_s,
+            &opts,
+        );
+        assert!(!exp_haneman_t14.yaku.iter().any(|y| y.yaku == Yaku::Riichi));
+
+        // Turn-12 Suuankou Tanki Yakuman (222555m888p333s12z cutting 1z):
+        // Pure Dama strictly dominates Riichi with 0 stick cost and 0% Riichi
+        let h14_suuankou = HandCounts::from_mpsz("222555m888p333s12z").unwrap();
+        let h13_suuankou = HandCounts::from_mpsz("222555m888p333s2z").unwrap();
+        let rd_suuankou = evaluate_riichi_decision(
+            &h13_suuankou,
+            &[8], // 9m -> 1m dora
+            &[0; NUM_TILES],
+            0,
+            1u64 << 27,
+            12,
+            &rules_s,
+            &opts,
+        );
+        assert!(!rd_suuankou.recommend_riichi);
+        assert!(rd_suuankou.dama_stick_cost < 1e-6);
+        assert!((rd_suuankou.dama_ev - rd_suuankou.pure_dama_ev).abs() < 1e-4);
+        assert!(rd_suuankou.pure_dama_ev > rd_suuankou.riichi_ev + 5000.0);
+        let exp_suuankou = explain_discard_yaku_with_pure_dama(
+            &h14_suuankou,
+            ExplainActionKind::Discard,
+            Tile::normal(27), // 1z
+            &[8],
+            &[0; NUM_TILES],
+            0,
+            0,
+            12,
+            0,
+            &[],
+            Some(true),
+            false,
+            &rules_s,
+            &opts,
+        );
+        assert!(!exp_suuankou.yaku.iter().any(|y| y.yaku == Yaku::Riichi));
 
         // 1-shanten / tegawari hand (1123456p2405789s cutting 5s): tenpai_prob matches analyzer
         // and wait list is sorted descending by conditional probability

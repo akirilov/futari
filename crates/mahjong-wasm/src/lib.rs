@@ -1,7 +1,7 @@
 use mahjong_core::{
     analyze_discards_full, compute_detailed_analysis, count_dora_for_with_ankans, deal_hand,
     estimate_yaku_odds, evaluate_riichi_ankan_decision, evaluate_riichi_decision_full,
-    explain_discard_yaku, find_isolated_non_dora_honor_for, init_tables, is_valid_riichi_ankan,
+    explain_discard_yaku_with_pure_dama, find_isolated_non_dora_honor_for, init_tables, is_valid_riichi_ankan,
     pack_ankans, parse_mpsz_tiles, parse_scenario_text, run_batch_simulation, score_hand,
     shanten_with_melds, simulate_single_hand, ukeire_from_hand_with_melds, AnalysisFilter,
     EvOptions, ExplainActionKind, HandCounts, HandRecord, Rules, SimulationConfig, Tile,
@@ -537,6 +537,8 @@ pub struct ExplainDiscardYakuRequest {
     pub ankan_akadora: u8,
     #[serde(default)]
     pub force_dama: Option<bool>,
+    #[serde(default)]
+    pub pure_dama: bool,
     pub rules: Rules,
     pub options: EvOptions,
 }
@@ -562,7 +564,7 @@ pub fn explain_discard_yaku_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         vis[i] = v.min(4);
     }
     let discarded_mask = kinds_to_discarded_mask(&req.discarded_kinds);
-    let res = explain_discard_yaku(
+    let res = explain_discard_yaku_with_pure_dama(
         &hand,
         req.action,
         req.tile,
@@ -574,6 +576,7 @@ pub fn explain_discard_yaku_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         req.kita_dora.min(4),
         &req.ankans,
         req.force_dama,
+        req.pure_dama,
         &req.rules,
         &req.options,
     );

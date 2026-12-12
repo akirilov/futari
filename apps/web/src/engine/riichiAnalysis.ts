@@ -40,6 +40,12 @@ export interface EnrichedHandAnalysis {
   bestAnkan: AnkanAnalysis | null;
 }
 
+export function hasPureDamaDivergence(rd: RiichiDecisionResult | null | undefined): boolean {
+  if (!rd || typeof rd.pure_dama_ev !== 'number') return false;
+  const stickCost = rd.dama_stick_cost ?? 0;
+  return stickCost >= 10 || Math.abs(rd.dama_ev - rd.pure_dama_ev) >= 30;
+}
+
 export function removeOneTile(hand14: Tile[], target: Tile): Tile[] {
   let removed = false;
   const remaining: Tile[] = [];

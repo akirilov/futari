@@ -283,6 +283,9 @@ export interface RiichiDecisionResult {
   dama_win_prob: number;
   dama_avg_win_score: number;
   dama_stick_cost?: number;
+  pure_dama_ev?: number;
+  pure_dama_win_prob?: number;
+  pure_dama_avg_win_score?: number;
   recommend_riichi: boolean;
   ev_diff: number;
 }

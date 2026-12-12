@@ -52,6 +52,7 @@ import {
 import {
   computeRemainingCounts,
   enrichAnalysisWithRiichi,
+  hasPureDamaDivergence,
   type EnrichedDiscardCandidate,
 } from '../engine/riichiAnalysis';
 import { buildEvOptions, updateHandRecord, type AppSettings } from '../storage/db';
@@ -438,6 +439,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
       action: ExplainActionKind,
       tile: Tile,
       forceDama: boolean | null = null,
+      pureDama = false,
     ): Promise<DiscardYakuBreakdown> => {
       if (!currentTurn) {
         return {
@@ -490,6 +492,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         ankans: turnAnkanKinds,
         ankan_akadora: turnAnkanAka,
         force_dama: forceDama,
+        pure_dama: pureDama,
         rules: reviewRules,
         options: evOptions,
       });
@@ -2018,8 +2021,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="mt-0.5 text-sm font-black text-emerald-200">
-                              {Math.round(rd.riichi_ev).toLocaleString()} pts
+                            <div className="mt-0.5 flex items-baseline gap-1.5">
+                              <span className="text-sm font-black text-emerald-200">
+                                {Math.round(rd.riichi_ev).toLocaleString()} pts
+                              </span>
+                              {!rd.recommend_riichi && Math.round(Math.abs(rd.ev_diff)) >= 1 && (
+                                <span className="text-[10px] font-semibold text-rose-400">
+                                  -{Math.round(Math.abs(rd.ev_diff)).toLocaleString()} EV
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10px] opacity-75 flex flex-wrap items-center gap-x-1.5">
                               <span>
@@ -2082,8 +2092,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="mt-0.5 text-sm font-black text-sky-200">
-                              {Math.round(rd.dama_ev).toLocaleString()} pts
+                            <div className="mt-0.5 flex items-baseline gap-1.5">
+                              <span className="text-sm font-black text-sky-200">
+                                {Math.round(rd.dama_ev).toLocaleString()} pts
+                              </span>
+                              {rd.recommend_riichi && Math.round(Math.abs(rd.ev_diff)) >= 1 && (
+                                <span className="text-[10px] font-semibold text-rose-400">
+                                  -{Math.round(Math.abs(rd.ev_diff)).toLocaleString()} EV
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10px] opacity-75 flex flex-wrap items-center gap-x-1.5">
                               <span>
@@ -2132,6 +2149,84 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                 </span>
                               )}
                             </div>
+                            {hasPureDamaDivergence(rd) && (
+                              <div className="mt-1.5 border-t border-white/10 pt-1 text-[10px] opacity-80">
+                                <div className="flex items-start justify-between gap-1">
+                                  <span
+                                    title={t('mahjong:pure_dama_tooltip')}
+                                    className="font-semibold opacity-80"
+                                  >
+                                    {t('mahjong:pure_dama_label')}
+                                  </span>
+                                  <div className="text-right leading-tight">
+                                    <div className="font-bold text-sky-200">
+                                      {Math.round(rd.pure_dama_ev ?? 0).toLocaleString()} pts
+                                    </div>
+                                    {Math.round(
+                                      Math.max(
+                                        0,
+                                        Math.max(rd.riichi_ev, rd.dama_ev) - (rd.pure_dama_ev ?? 0),
+                                      ),
+                                    ) >= 1 ? (
+                                      <div className="text-[10px] font-semibold text-rose-400">
+                                        -
+                                        {Math.round(
+                                          Math.max(
+                                            0,
+                                            Math.max(rd.riichi_ev, rd.dama_ev) -
+                                              (rd.pure_dama_ev ?? 0),
+                                          ),
+                                        ).toLocaleString()}{' '}
+                                        EV
+                                      </div>
+                                    ) : (
+                                      <div className="text-[10px] font-semibold opacity-65">
+                                        ±0 EV
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 opacity-80">
+                                  <span>
+                                    {t('mahjong:riichi_win_short', {
+                                      win: ((rd.pure_dama_win_prob ?? 0) * 100).toFixed(1),
+                                    })}
+                                  </span>
+                                  <span>·</span>
+                                  {(rd.pure_dama_avg_win_score ?? 0) > 0 ? (
+                                    <AvgWinPopover
+                                      avgWinScore={rd.pure_dama_avg_win_score ?? 0}
+                                      action="discard"
+                                      tile={primaryRiichiComp.cand.discard}
+                                      cacheKey={`${reviewExplainContextKey}:discard:${tileKey(primaryRiichiComp.cand.discard)}:pd`}
+                                      loadBreakdown={() =>
+                                        explainReviewTurnYaku(
+                                          'discard',
+                                          primaryRiichiComp.cand.discard,
+                                          true,
+                                          true,
+                                        )
+                                      }
+                                      triggerText={t('mahjong:riichi_avg_short', {
+                                        avg: Math.round(
+                                          rd.pure_dama_avg_win_score ?? 0,
+                                        ).toLocaleString(),
+                                      })}
+                                      theme={settings.theme}
+                                      tileSet={settings.tileSet}
+                                      indicesMode={settings.tileIndices}
+                                      colorblindMarkers={settings.colorblindMarkers}
+                                    />
+                                  ) : (
+                                    <span>
+                                      {t('mahjong:riichi_avg_short', {
+                                        avg: '—',
+                                      })}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -2635,6 +2730,19 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                               explainReviewTurnYaku('discard', cand.discard, false),
                                             loadDama: () =>
                                               explainReviewTurnYaku('discard', cand.discard, true),
+                                            ...(hasPureDamaDivergence(rd)
+                                              ? {
+                                                  pureDamaValue: rd.pure_dama_avg_win_score ?? 0,
+                                                  pureDamaCacheKey: `${reviewExplainContextKey}:discard:${tileKey(cand.discard)}:pd`,
+                                                  loadPureDama: () =>
+                                                    explainReviewTurnYaku(
+                                                      'discard',
+                                                      cand.discard,
+                                                      true,
+                                                      true,
+                                                    ),
+                                                }
+                                              : {}),
                                           }
                                         : undefined
                                     }
@@ -2677,6 +2785,19 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                               explainReviewTurnYaku('discard', cand.discard, false),
                                             loadDama: () =>
                                               explainReviewTurnYaku('discard', cand.discard, true),
+                                            ...(hasPureDamaDivergence(rd)
+                                              ? {
+                                                  pureDamaValue: rd.pure_dama_avg_win_score ?? 0,
+                                                  pureDamaCacheKey: `${reviewExplainContextKey}:discard:${tileKey(cand.discard)}:pd`,
+                                                  loadPureDama: () =>
+                                                    explainReviewTurnYaku(
+                                                      'discard',
+                                                      cand.discard,
+                                                      true,
+                                                      true,
+                                                    ),
+                                                }
+                                              : {}),
                                           }
                                         : undefined
                                     }

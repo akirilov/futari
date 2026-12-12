@@ -13,6 +13,12 @@ import {
 } from '../engine/types';
 import { TileView } from './TileView';
 import { getCachedBreakdown, setCachedBreakdown } from './breakdownCache';
+import {
+  allocPopoverId,
+  claimActivePopover,
+  subscribeActivePopover,
+  useDamaComparisonMode,
+} from './popoverState';
 import type { StanceComparisonConfig } from './AvgWinPopover';
 
 export interface TenpaiWaitPopoverProps {
@@ -53,6 +59,14 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
   const [damaData, setDamaData] = useState<DiscardYakuBreakdown | null>(() =>
     stanceComparison ? (getCachedBreakdown(stanceComparison.damaCacheKey) ?? null) : null,
   );
+  const [pureDamaData, setPureDamaData] = useState<DiscardYakuBreakdown | null>(() =>
+    stanceComparison?.pureDamaCacheKey
+      ? (getCachedBreakdown(stanceComparison.pureDamaCacheKey) ?? null)
+      : null,
+  );
+  const [damaMode, setDamaMode] = useDamaComparisonMode();
+  const [loadingPure, setLoadingPure] = useState(false);
+  const [popoverId] = useState(() => allocPopoverId());
 
   const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
     top: 0,
@@ -73,11 +87,21 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
 
   const isLight = theme === 'light';
 
+  const hasPureDamaOption = Boolean(
+    stanceComparison?.pureDamaCacheKey && stanceComparison?.loadPureDama,
+  );
+
   useEffect(() => {
     activeKeyRef.current = combinedKey;
+    setLoadingPure(false);
     if (stanceComparison) {
       setRiichiData(getCachedBreakdown(stanceComparison.riichiCacheKey) ?? null);
       setDamaData(getCachedBreakdown(stanceComparison.damaCacheKey) ?? null);
+      setPureDamaData(
+        stanceComparison.pureDamaCacheKey
+          ? (getCachedBreakdown(stanceComparison.pureDamaCacheKey) ?? null)
+          : null,
+      );
     } else {
       setData(getCachedBreakdown(cacheKey) ?? null);
     }
@@ -97,13 +121,17 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
 
   const isAlreadyCached = useCallback((): boolean => {
     if (stanceComparison) {
-      return Boolean(
+      const baseCached = Boolean(
         getCachedBreakdown(stanceComparison.riichiCacheKey) &&
         getCachedBreakdown(stanceComparison.damaCacheKey),
       );
+      if (damaMode === 'pure' && stanceComparison.pureDamaCacheKey) {
+        return baseCached && Boolean(getCachedBreakdown(stanceComparison.pureDamaCacheKey));
+      }
+      return baseCached;
     }
     return Boolean(getCachedBreakdown(cacheKey));
-  }, [cacheKey, stanceComparison]);
+  }, [cacheKey, damaMode, stanceComparison]);
 
   const ensureLoaded = useCallback(() => {
     const reqKey = combinedKey;
@@ -167,21 +195,76 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
       });
   }, [cacheKey, combinedKey, loadBreakdown, stanceComparison]);
 
+  const ensurePureDamaLoaded = useCallback(() => {
+    if (!stanceComparison?.pureDamaCacheKey || !stanceComparison.loadPureDama) return;
+    const reqKey = combinedKey;
+    const pdKey = stanceComparison.pureDamaCacheKey;
+    const cached = getCachedBreakdown(pdKey);
+    if (cached) {
+      setPureDamaData(cached);
+      setLoadingPure(false);
+      return;
+    }
+    setLoadingPure(true);
+    void stanceComparison
+      .loadPureDama()
+      .then((res) => {
+        setCachedBreakdown(pdKey, res);
+        if (activeKeyRef.current === reqKey) {
+          setPureDamaData(res);
+          setLoadingPure(false);
+        }
+      })
+      .catch(() => {
+        if (activeKeyRef.current === reqKey) {
+          setLoadingPure(false);
+        }
+      });
+  }, [combinedKey, stanceComparison]);
+
   const openNow = useCallback(
     (delayMs = 0) => {
       cancelTimers();
       if (delayMs > 0 && !isAlreadyCached()) {
         openTimerRef.current = window.setTimeout(() => {
           openTimerRef.current = null;
+          claimActivePopover(popoverId);
           setOpen(true);
           ensureLoaded();
+          if (damaMode === 'pure' && hasPureDamaOption) {
+            ensurePureDamaLoaded();
+          }
         }, delayMs);
       } else {
+        claimActivePopover(popoverId);
         setOpen(true);
         ensureLoaded();
+        if (damaMode === 'pure' && hasPureDamaOption) {
+          ensurePureDamaLoaded();
+        }
       }
     },
-    [cancelTimers, ensureLoaded, isAlreadyCached],
+    [
+      cancelTimers,
+      damaMode,
+      ensureLoaded,
+      ensurePureDamaLoaded,
+      hasPureDamaOption,
+      isAlreadyCached,
+      popoverId,
+    ],
+  );
+
+  useEffect(
+    () =>
+      subscribeActivePopover((activeId) => {
+        if (activeId !== popoverId) {
+          cancelTimers();
+          pinnedRef.current = false;
+          setOpen(false);
+        }
+      }),
+    [cancelTimers, popoverId],
   );
 
   const scheduleClose = useCallback(() => {
@@ -232,7 +315,7 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
       return;
     }
     reposition();
-  }, [open, reposition, data, riichiData, damaData, loading]);
+  }, [open, reposition, data, riichiData, damaData, pureDamaData, damaMode, loading, loadingPure]);
 
   useEffect(() => {
     if (!open) return;
@@ -293,9 +376,19 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
   const coveredProb = topWaits.reduce((sum, w) => sum + w.prob, 0);
   const otherProb = Math.max(0, 1 - coveredProb);
 
+  const activeDamaData = damaMode === 'pure' && hasPureDamaOption ? pureDamaData : damaData;
+  const activeDamaLegendLabel =
+    damaMode === 'pure' && hasPureDamaOption
+      ? t('mahjong:pure_dama_label')
+      : t('mahjong:ev_dama_badge');
+  const activeDamaColLabel =
+    damaMode === 'pure' && hasPureDamaOption
+      ? t('mahjong:pure_dama_col_short')
+      : t('mahjong:ev_dama_badge');
+
   // Merge Riichi + Dama wait rows for stacked comparison mode
   const mergedWaits = React.useMemo(() => {
-    if (!stanceComparison || !riichiData || !damaData) return [];
+    if (!stanceComparison || !riichiData || !activeDamaData) return [];
     const map = new Map<
       string,
       {
@@ -316,7 +409,7 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
         furitenProb: item.furiten_prob,
       });
     }
-    for (const item of damaData.waits) {
+    for (const item of activeDamaData.waits) {
       const k = item.waits.join('-');
       const existing = map.get(k);
       if (existing) {
@@ -335,7 +428,7 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
     return [...map.values()]
       .sort((a, b) => Math.max(b.rProb, b.dProb) - Math.max(a.rProb, a.dProb))
       .slice(0, 8);
-  }, [damaData, riichiData, stanceComparison]);
+  }, [activeDamaData, riichiData, stanceComparison]);
 
   const mergedOtherR = Math.max(0, 1 - mergedWaits.reduce((sum, w) => sum + w.rProb, 0));
   const mergedOtherD = Math.max(0, 1 - mergedWaits.reduce((sum, w) => sum + w.dProb, 0));
@@ -446,10 +539,10 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
                   <div className="flex items-center justify-end gap-1.5 font-bold">
                     <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
                     <span className={isLight ? 'text-sky-700' : 'text-sky-300'}>
-                      {t('mahjong:ev_dama_badge')}:{' '}
-                      {damaData
+                      {activeDamaLegendLabel}:{' '}
+                      {activeDamaData
                         ? t('mahjong:tenpai_wait_avg_outs', {
-                            outs: damaData.avg_wait_outs.toFixed(1),
+                            outs: activeDamaData.avg_wait_outs.toFixed(1),
                           })
                         : '…'}
                     </span>
@@ -473,14 +566,67 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
               )}
             </div>
 
+            {/* Optional Optimal Dama vs Pure Dama toggle pill */}
+            {stanceComparison && hasPureDamaOption && (
+              <div className="mt-2 flex items-center justify-between gap-2 text-[10px]">
+                <span className="flex items-center gap-1 opacity-70">
+                  <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                  <span>{t('mahjong:ev_dama_badge')}</span>
+                </span>
+                <div
+                  className={`inline-flex rounded-md border p-0.5 ${
+                    isLight ? 'border-slate-300 bg-slate-100' : 'border-white/15 bg-white/5'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      cancelTimers();
+                      setDamaMode('optimal');
+                    }}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold transition ${
+                      damaMode === 'optimal'
+                        ? isLight
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-sky-500/35 text-sky-100'
+                        : 'opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {t('mahjong:dama_mode_optimal')}
+                  </button>
+                  <button
+                    type="button"
+                    title={t('mahjong:pure_dama_tooltip')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      cancelTimers();
+                      setDamaMode('pure');
+                      ensurePureDamaLoaded();
+                    }}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold transition ${
+                      damaMode === 'pure'
+                        ? isLight
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-sky-500/35 text-sky-100'
+                        : 'opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {t('mahjong:dama_mode_pure')}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Body */}
             {stanceComparison ? (
-              loading && (!riichiData || !damaData) ? (
+              (loading && (!riichiData || !damaData)) ||
+              (damaMode === 'pure' && loadingPure && !pureDamaData) ? (
                 <div className="flex items-center justify-center gap-1.5 py-4 text-[11px] opacity-75">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   <span>{t('mahjong:tenpai_wait_loading')}</span>
                 </div>
-              ) : !riichiData || !damaData || mergedWaits.length === 0 ? (
+              ) : !riichiData || !activeDamaData || mergedWaits.length === 0 ? (
                 <div className="py-3 text-center text-[11px] opacity-70">
                   {t('mahjong:tenpai_wait_empty')}
                 </div>
@@ -498,7 +644,7 @@ export const TenpaiWaitPopover: React.FC<TenpaiWaitPopoverProps> = ({
                       <span
                         className={`w-10 text-right ${isLight ? 'text-sky-700' : 'text-sky-300'}`}
                       >
-                        {t('mahjong:ev_dama_badge')}
+                        {activeDamaColLabel}
                       </span>
                     </div>
                   </div>

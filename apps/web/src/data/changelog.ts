@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.13';
+export const APP_VERSION = '0.6.14';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,20 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.14',
+    date: '2026-12-13',
+    title: 'Pure Dama Comparison, Synced Popovers & Tanki Dama DP Fix',
+    major: [],
+    minor: [
+      'Added Pure Dama evaluation (never declares Riichi while still taking free tenpai wait/yaku upgrades) alongside Optimal Dama: displays a conditional Pure Dama breakdown line with `-EV` / `±0 EV` deltas inside the DAMA card (Play, Hand Review, and Riichi? modal) whenever Optimal Dama uses future Riichi, plus a synced `Optimal` / `Pure Dama` toggle pill inside the dual-bar `Avg Win` and `Tenpai %` popovers.',
+      'Added `-EV` deltas below `pts` on non-best stances across the Play, Hand Review, and Riichi? modal comparison cards.',
+    ],
+    bugfixes: [
+      'Fixed a `60,000`-state cache-overflow and `riichi_cache`-poisoning bug in `eval_dama_dp` on tanki tenpai hands by bounding tenpai-to-tenpai swaps to `MAX_DAMA_TEGAWARI_DEPTH = 2` with separate static-Dama and Riichi caches (fixing inflated Riichi rates on early-turn tankis and speeding up Dama DP evaluation ~19×).',
+      'Fixed table/card popovers (`Avg Win`, `Tenpai %`, `Ukeire`) so toggling inside a hovered popover closes cleanly on mouseleave and opening any popover automatically closes previously open/pinned popovers.',
+    ],
+  },
   {
     version: '0.6.13',
     date: '2026-12-12',

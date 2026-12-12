@@ -13,7 +13,11 @@ import {
   type KitaAnalysis,
   type Tile,
 } from '../../engine/types';
-import type { EnrichedDiscardCandidate, EnrichedHandAnalysis } from '../../engine/riichiAnalysis';
+import {
+  hasPureDamaDivergence,
+  type EnrichedDiscardCandidate,
+  type EnrichedHandAnalysis,
+} from '../../engine/riichiAnalysis';
 import { effectiveEvModel, type AppSettings } from '../../storage/db';
 import { TileView } from '../../components/TileView';
 import { UkeirePopover } from '../../components/UkeirePopover';
@@ -34,6 +38,7 @@ interface DiscardTablePanelProps {
     action: ExplainActionKind,
     tile: Tile,
     forceDama?: boolean | null,
+    pureDama?: boolean,
   ) => Promise<DiscardYakuBreakdown>;
   onToggleShowEvPanel: () => void;
   onSelectDiscard: (tile: Tile) => void;
@@ -213,7 +218,9 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
             (() => {
               const bestItem = currentEnriched.bestCandidate;
               const rd = bestItem.riichiDecision!;
+              const bestStanceEv = Math.max(rd.riichi_ev, rd.dama_ev);
               const diffPts = Math.round(Math.abs(rd.ev_diff));
+              const pureDamaLoss = Math.round(Math.max(0, bestStanceEv - (rd.pure_dama_ev ?? 0)));
               const riichiStick = Math.round(rd.riichi_stick_cost ?? 0);
               const damaStick = Math.round(rd.dama_stick_cost ?? 0);
               return (
@@ -272,17 +279,28 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                             : 'border-white/10 bg-white/5'
                       }`}
                     >
-                      <div className="flex items-baseline justify-between gap-1">
+                      <div className="flex items-start justify-between gap-1">
                         <span className="text-[10px] font-bold uppercase opacity-75">
                           {riichiBadgeLabel}
                         </span>
-                        <span
-                          className={`font-extrabold ${
-                            isLight ? 'text-rose-700' : 'text-rose-200'
-                          }`}
-                        >
-                          {Math.round(rd.riichi_ev).toLocaleString()} pts
-                        </span>
+                        <div className="text-right leading-tight">
+                          <div
+                            className={`font-extrabold ${
+                              isLight ? 'text-rose-700' : 'text-rose-200'
+                            }`}
+                          >
+                            {Math.round(rd.riichi_ev).toLocaleString()} pts
+                          </div>
+                          {!rd.recommend_riichi && diffPts >= 1 && (
+                            <div
+                              className={`text-[10px] font-semibold ${
+                                isLight ? 'text-rose-600' : 'text-rose-400'
+                              }`}
+                            >
+                              -{diffPts.toLocaleString()} EV
+                            </div>
+                          )}
+                        </div>
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] opacity-75">
                         <span>
@@ -336,15 +354,26 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                             : 'border-white/10 bg-white/5'
                       }`}
                     >
-                      <div className="flex items-baseline justify-between gap-1">
+                      <div className="flex items-start justify-between gap-1">
                         <span className="text-[10px] font-bold uppercase opacity-75">
                           {t('mahjong:ev_dama_badge')}
                         </span>
-                        <span
-                          className={`font-extrabold ${isLight ? 'text-sky-700' : 'text-sky-200'}`}
-                        >
-                          {Math.round(rd.dama_ev).toLocaleString()} pts
-                        </span>
+                        <div className="text-right leading-tight">
+                          <div
+                            className={`font-extrabold ${isLight ? 'text-sky-700' : 'text-sky-200'}`}
+                          >
+                            {Math.round(rd.dama_ev).toLocaleString()} pts
+                          </div>
+                          {rd.recommend_riichi && diffPts >= 1 && (
+                            <div
+                              className={`text-[10px] font-semibold ${
+                                isLight ? 'text-rose-600' : 'text-rose-400'
+                              }`}
+                            >
+                              -{diffPts.toLocaleString()} EV
+                            </div>
+                          )}
+                        </div>
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] opacity-75">
                         <span>
@@ -389,6 +418,75 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           </span>
                         )}
                       </div>
+                      {hasPureDamaDivergence(rd) && (
+                        <div
+                          className={`mt-1.5 border-t pt-1 text-[10px] opacity-80 ${
+                            isLight ? 'border-slate-300/70' : 'border-white/10'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-1">
+                            <span
+                              title={t('mahjong:pure_dama_tooltip')}
+                              className="font-semibold opacity-80"
+                            >
+                              {t('mahjong:pure_dama_label')}
+                            </span>
+                            <div className="text-right leading-tight">
+                              <div
+                                className={`font-bold ${isLight ? 'text-sky-700' : 'text-sky-200'}`}
+                              >
+                                {Math.round(rd.pure_dama_ev ?? 0).toLocaleString()} pts
+                              </div>
+                              {pureDamaLoss >= 1 ? (
+                                <div
+                                  className={`text-[10px] font-semibold ${
+                                    isLight ? 'text-rose-600' : 'text-rose-400'
+                                  }`}
+                                >
+                                  -{pureDamaLoss.toLocaleString()} EV
+                                </div>
+                              ) : (
+                                <div className="text-[10px] font-semibold opacity-65">±0 EV</div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 opacity-80">
+                            <span>
+                              {t('mahjong:riichi_win_short', {
+                                win: ((rd.pure_dama_win_prob ?? 0) * 100).toFixed(1),
+                              })}
+                            </span>
+                            <span>·</span>
+                            {onExplainYaku && (rd.pure_dama_avg_win_score ?? 0) > 0 ? (
+                              <AvgWinPopover
+                                avgWinScore={rd.pure_dama_avg_win_score ?? 0}
+                                action="discard"
+                                tile={bestItem.cand.discard}
+                                cacheKey={`${explainContextKey}:discard:${tileKey(bestItem.cand.discard)}:pd`}
+                                loadBreakdown={() =>
+                                  onExplainYaku('discard', bestItem.cand.discard, true, true)
+                                }
+                                triggerText={t('mahjong:riichi_avg_short', {
+                                  avg: Math.round(rd.pure_dama_avg_win_score ?? 0).toLocaleString(),
+                                })}
+                                theme={settings.theme}
+                                tileSet={settings.tileSet}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                            ) : (
+                              <span>
+                                {t('mahjong:riichi_avg_short', {
+                                  avg:
+                                    (rd.pure_dama_avg_win_score ?? 0) > 0
+                                      ? Math.round(rd.pure_dama_avg_win_score ?? 0).toLocaleString()
+                                      : '—',
+                                })}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -771,6 +869,14 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                                       loadRiichi: () =>
                                         onExplainYaku('discard', cand.discard, false),
                                       loadDama: () => onExplainYaku('discard', cand.discard, true),
+                                      ...(hasPureDamaDivergence(rd)
+                                        ? {
+                                            pureDamaValue: rd.pure_dama_avg_win_score ?? 0,
+                                            pureDamaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:pd`,
+                                            loadPureDama: () =>
+                                              onExplainYaku('discard', cand.discard, true, true),
+                                          }
+                                        : {}),
                                     }
                                   : undefined
                               }
@@ -816,6 +922,14 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                                       loadRiichi: () =>
                                         onExplainYaku('discard', cand.discard, false),
                                       loadDama: () => onExplainYaku('discard', cand.discard, true),
+                                      ...(hasPureDamaDivergence(rd)
+                                        ? {
+                                            pureDamaValue: rd.pure_dama_avg_win_score ?? 0,
+                                            pureDamaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:pd`,
+                                            loadPureDama: () =>
+                                              onExplainYaku('discard', cand.discard, true, true),
+                                          }
+                                        : {}),
                                     }
                                   : undefined
                               }
