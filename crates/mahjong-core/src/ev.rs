@@ -463,6 +463,45 @@ fn relevant_wait_mask(counts: &[u8; NUM_TILES], cur_shanten: i8) -> u64 {
     connected_tiles_mask(counts, cur_shanten)
 }
 
+/// Tegawari budget at a root candidate (post-discard / Kita / Ankan) with shanten `sh`.
+/// Satisfies `root_tegawari_budget(s) >= advance_tegawari_budget(s) + 1` whenever tegawari
+/// is active at shanten `s`, so a backtracked `(s + 1)`-shanten discard can never gain a
+/// strictly larger future search horizon than an `s`-shanten discard reaching the same
+/// `s`-shanten state via tegawari.
+#[inline]
+fn root_tegawari_budget(options: &EvOptions, sh: i8) -> u8 {
+    if sh <= 0 {
+        0
+    } else if options.allow_tegawari {
+        match sh {
+            1 => 2,
+            2 => 1,
+            _ => 0,
+        }
+    } else if options.improve_1shanten {
+        match sh {
+            1 | 2 => 1,
+            _ => 0,
+        }
+    } else {
+        0
+    }
+}
+
+/// Tegawari budget granted upon advancing shanten (`cur_shanten -> target_sh = cur_shanten - 1`).
+/// - On `3 -> 2`: always `0`, matching a root 2-shanten hand after `2 -> 2` (`1 - 1 = 0`).
+/// - On `2 -> 1`: in Deep Tegawari, preserves `cur_budget.min(1)` (matching root 1-shanten after
+///   `1 -> 1` (`2 - 1 = 1`) without exploding `2 -> 2 -> 1 -> 1`); in standard mode, `0`
+///   (matching root 1-shanten after `1 -> 1` (`1 - 1 = 0`)).
+#[inline]
+fn advance_tegawari_budget(options: &EvOptions, target_sh: i8, cur_budget: u8) -> u8 {
+    if target_sh == 1 && options.allow_tegawari {
+        cur_budget.min(1)
+    } else {
+        0
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvOptions {
     /// Allow evaluating shanten-increasing discards at root (always true for What-to-Discard;
@@ -1827,17 +1866,8 @@ impl<'a> EvSolver<'a> {
                     }
 
                     if shanten_with_melds(&h13.counts, self.ankan_count) == target_sh {
-                        let next_budget = if self.options.allow_tegawari {
-                            if target_sh >= 1 {
-                                tegawari_budget
-                            } else {
-                                0
-                            }
-                        } else if target_sh == 1 && self.options.improve_1shanten {
-                            tegawari_budget
-                        } else {
-                            0
-                        };
+                        let next_budget =
+                            advance_tegawari_budget(self.options, target_sh, tegawari_budget);
                         let next_mask = if track_fur {
                             discarded_mask | (1u64 << d)
                         } else {
@@ -1860,13 +1890,12 @@ impl<'a> EvSolver<'a> {
         }
 
         // Same-shanten improvement (tegawari):
-        // - Always enabled at cur_shanten == 1 when tegawari_budget > 0 (1-step by default; 2-step with allow_tegawari).
-        // - With deep `allow_tegawari`, also evaluates 1-step shape/dora upgrades at cur_shanten == 2.
+        // Controlled directly by `tegawari_budget` (assigned via `root_tegawari_budget` / `advance_tegawari_budget`).
         let mut tegawari_list: Vec<DrawBranches> = Vec::new();
         let run_tegawari_here = tegawari_budget > 0
             && !self.truncated
             && !self.is_cancelled()
-            && (cur_shanten == 1 || (cur_shanten == 2 && self.options.allow_tegawari));
+            && (cur_shanten == 1 || cur_shanten == 2);
         if run_tegawari_here {
             let max_suit_cnt = |counts: &[u8; NUM_TILES]| -> u8 {
                 let m: u8 = counts[0..9].iter().sum();
@@ -2222,17 +2251,7 @@ pub fn analyze_discards_full(
             let vec = if sh13 == 0 {
                 solver.eval_tenpai_best(&h13, is_daburi_eligible, cand_discarded_mask, clamped_kita)
             } else {
-                let budget = if options.allow_tegawari {
-                    if sh13 == 1 {
-                        2
-                    } else {
-                        1
-                    }
-                } else if sh13 <= 2 && options.improve_1shanten {
-                    1
-                } else {
-                    0
-                };
+                let budget = root_tegawari_budget(options, sh13);
                 solver.eval_hand_13(h13, sh13, budget, cand_discarded_mask, clamped_kita)
             };
             let te = vec[rem_draws];
@@ -2404,17 +2423,7 @@ pub fn analyze_discards_full(
                 (tot_ev, tot_wp, 1.0, tot_gross)
             } else {
                 // Non-tenpai: immediate replacement draw + discard on the SAME turn = `rem_draws + 1` draws!
-                let budget = if options.allow_tegawari {
-                    if sh_kita == 1 {
-                        2
-                    } else {
-                        1
-                    }
-                } else if sh_kita <= 2 && options.improve_1shanten {
-                    1
-                } else {
-                    0
-                };
+                let budget = root_tegawari_budget(options, sh_kita);
                 let rem_idx = (rem_draws + 1).min(k_solver.max_turns);
                 let vec = k_solver.eval_hand_13(h13_kita, sh_kita, budget, river_mask, next_kita);
                 let te = vec[rem_idx];
@@ -2573,17 +2582,7 @@ pub fn analyze_discards_full(
                     (tot_ev, tot_wp, 1.0, tot_gross)
                 } else {
                     // Non-tenpai after Ankan: immediate Rinshan draw + discard on the same turn = `rem_draws + 1`!
-                    let budget = if options.allow_tegawari {
-                        if sh_kan == 1 {
-                            2
-                        } else {
-                            1
-                        }
-                    } else if sh_kan <= 2 && options.improve_1shanten {
-                        1
-                    } else {
-                        0
-                    };
+                    let budget = root_tegawari_budget(options, sh_kan);
                     let rem_idx = (rem_draws + 1).min(a_solver.max_turns);
                     let vec =
                         a_solver.eval_hand_13(h_after, sh_kan, budget, river_mask, clamped_kita);
@@ -4232,17 +4231,8 @@ fn propagate_dp_yaku(
                             h14.akadora |= aka_bit;
                         }
                         let target_sh = ent.shanten - 1;
-                        let next_budget = if solver.options.allow_tegawari {
-                            if target_sh >= 1 {
-                                ent.budget
-                            } else {
-                                0
-                            }
-                        } else if target_sh == 1 && solver.options.improve_1shanten {
-                            ent.budget
-                        } else {
-                            0
-                        };
+                        let next_budget =
+                            advance_tegawari_budget(solver.options, target_sh, ent.budget);
 
                         let mut best_eval = TurnEval::default();
                         let mut best_tie = u8::MAX;
@@ -4344,8 +4334,7 @@ fn propagate_dp_yaku(
                 }
 
                 // 2. Same-shanten tegawari draws (mirroring eval_hand_13)
-                let run_tegawari_here = ent.budget > 0
-                    && (ent.shanten == 1 || (ent.shanten == 2 && solver.options.allow_tegawari));
+                let run_tegawari_here = ent.budget > 0 && (ent.shanten == 1 || ent.shanten == 2);
                 if run_tegawari_here {
                     let prune_tegawari = ent.shanten == 2 || (ent.shanten == 1 && ent.budget >= 2);
                     let base_uk_total = if prune_tegawari { uk.total_count } else { 0 };
@@ -4633,19 +4622,7 @@ pub fn explain_discard_yaku(
     };
     let mut acc = YakuAccum::default();
 
-    let budget_for_sh = |sh: i8| -> u8 {
-        if options.allow_tegawari {
-            if sh == 1 {
-                2
-            } else {
-                1
-            }
-        } else if sh <= 2 && options.improve_1shanten {
-            1
-        } else {
-            0
-        }
-    };
+    let budget_for_sh = |sh: i8| -> u8 { root_tegawari_budget(options, sh) };
 
     match action {
         ExplainActionKind::Discard => {
@@ -6096,5 +6073,108 @@ mod tests {
             dec_t1_kita.riichi_avg_win_score,
             dec_t2_kita.riichi_avg_win_score
         );
+    }
+
+    #[test]
+    fn test_tegawari_budget_monotone_dominance_3z_beats_4s() {
+        let rules = Rules::mahjong_soul();
+        let h14 = HandCounts::from_mpsz("377m11346p44789s3z").unwrap();
+        let mut vis = [0u8; NUM_TILES];
+        vis[27] = 1; // dora ind 1z
+        vis[30] = 1; // 4z
+        vis[32] = 1; // 6z
+        vis[31] = 1; // 5z
+        vis[33] = 1; // 7z
+        let river_mask = (1u64 << 30) | (1u64 << 32) | (1u64 << 31) | (1u64 << 33);
+
+        for (label, improve_1sh, allow_teg) in [
+            ("default_web (improve_1sh=true, deep=false)", true, false),
+            ("deep_tegawari (improve_1sh=true, deep=true)", true, true),
+        ] {
+            let opts = EvOptions {
+                ev_model: EvModel::Realistic4p,
+                improve_1shanten: improve_1sh,
+                allow_tegawari: allow_teg,
+                max_ev_shanten: 3,
+                ..EvOptions::default()
+            };
+            let res = analyze_discards_full(
+                &h14,
+                &[27],
+                &vis,
+                0,
+                river_mask,
+                5,
+                0,
+                &[],
+                &rules,
+                &opts,
+                None,
+            );
+            assert_eq!(
+                res.candidates[0].discard.kind, 29,
+                "{}: cutting guest wind 3z should be #1, got {:?}",
+                label, res.candidates[0].discard
+            );
+            let c_3z = res
+                .candidates
+                .iter()
+                .find(|c| c.discard.kind == 29)
+                .unwrap();
+            let c_4s = res
+                .candidates
+                .iter()
+                .find(|c| c.discard.kind == 21)
+                .unwrap();
+            assert!(
+                c_3z.expected_score > c_4s.expected_score + 40.0,
+                "{}: cutting guest wind 3z ({:.1}) must clearly beat breaking pair 4s ({:.1})",
+                label,
+                c_3z.expected_score,
+                c_4s.expected_score
+            );
+        }
+
+        // Sibling 1-shanten 3-pair variant (14 tiles): cutting guest wind 3z must beat breaking 4s to 2-shanten
+        let h14_1sh = HandCounts::from_mpsz("123m77m11p345p44s7s3z").unwrap();
+        for allow_teg in [false, true] {
+            let opts = EvOptions {
+                ev_model: EvModel::Realistic4p,
+                improve_1shanten: true,
+                allow_tegawari: allow_teg,
+                max_ev_shanten: 3,
+                ..EvOptions::default()
+            };
+            let res = analyze_discards_full(
+                &h14_1sh,
+                &[27],
+                &vis,
+                0,
+                river_mask,
+                5,
+                0,
+                &[],
+                &rules,
+                &opts,
+                None,
+            );
+            let c_3z = res
+                .candidates
+                .iter()
+                .find(|c| c.discard.kind == 29)
+                .unwrap();
+            let c_4s = res
+                .candidates
+                .iter()
+                .find(|c| c.discard.kind == 21)
+                .unwrap();
+            assert!(
+                c_3z.expected_score > c_4s.expected_score,
+                "1-shanten (deep={}): 3z ({:.1}) must beat 4s ({:.1})",
+                allow_teg,
+                c_3z.expected_score,
+                c_4s.expected_score
+            );
+        }
     }
 }

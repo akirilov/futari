@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.7';
+export const APP_VERSION = '0.6.8';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,18 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.8',
+    date: '2026-12-12',
+    title: 'Hand Editor Wind Pickers & Tegawari Dominance Fix',
+    major: [],
+    minor: [
+      'Added Round Wind and Seat Wind pickers to the Hand Editor (initialized from the live Play state, automatically clamping Seat Wind in 3P Sanma, and included when launching to Play or sharing Position / Quiz URLs).',
+    ],
+    bugfixes: [
+      'Fixed a tegawari budget asymmetry in the EV DP solver where a 3-shanten pair-breaking backtrack (e.g. cutting 4s instead of a guest wind on 377m11346p44789s3z) could artificially receive a deeper future shape-improvement horizon than a 2-shanten discard. Unified root and shanten-advance tegawari budgets across both the EV solver and Yaku Breakdown to preserve monotone dominance (also fixing the 1-shanten sibling case and reducing Deep Tegawari states by ~35% on 2-shanten hands).',
+    ],
+  },
   {
     version: '0.6.7',
     date: '2026-12-12',

@@ -510,8 +510,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
       turn: Math.min(maxTurns, liveDiscards.length + 1),
       kita_count: game.kitaTiles.length > 0 ? game.kitaTiles.length : undefined,
       sanma: Boolean(settings.rules.sanma),
+      round_wind: settings.rules.round_wind,
+      seat_wind: settings.rules.seat_wind,
     });
-  }, [dealt, game, onLiveStateChange, settings.rules.max_turns, settings.rules.sanma]);
+  }, [
+    dealt,
+    game,
+    onLiveStateChange,
+    settings.rules.max_turns,
+    settings.rules.round_wind,
+    settings.rules.sanma,
+    settings.rules.seat_wind,
+  ]);
 
   // Explicit reset triggered from header logo (clears sticky Quiz mode & deals fresh hand)
   useEffect(() => {

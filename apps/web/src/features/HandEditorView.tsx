@@ -8,6 +8,7 @@ import {
   sortTiles,
   type CustomScenario,
   type Tile,
+  type Wind,
 } from '../engine/types';
 import { effectiveEvModel, type AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
@@ -69,6 +70,13 @@ const FOUR_P_DEFAULT_HAND: Tile[] = [
   { kind: 27, is_red: false },
 ];
 
+const WIND_OPTIONS: { value: Wind; kanji: string }[] = [
+  { value: 'east', kanji: '東' },
+  { value: 'south', kanji: '南' },
+  { value: 'west', kanji: '西' },
+  { value: 'north', kanji: '北' },
+];
+
 function isDisallowedInSanma(tile: Tile): boolean {
   return tile.kind >= 1 && tile.kind <= 7;
 }
@@ -88,6 +96,14 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   const [isSanma, setIsSanma] = useState<boolean>(
     () => initialScenario?.sanma ?? Boolean(settings.rules.sanma),
   );
+  const [roundWind, setRoundWind] = useState<Wind>(
+    () => initialScenario?.round_wind ?? settings.rules.round_wind,
+  );
+  const [seatWind, setSeatWind] = useState<Wind>(() => {
+    const startSanma = initialScenario?.sanma ?? Boolean(settings.rules.sanma);
+    const raw = initialScenario?.seat_wind ?? settings.rules.seat_wind;
+    return startSanma && raw === 'north' ? 'west' : raw;
+  });
   const [target, setTarget] = useState<EditTarget>('hand');
   const [hand, setHand] = useState<Tile[]>(() => {
     if (initialScenario && initialScenario.hand.length > 0) {
@@ -129,6 +145,9 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       }
       if (removedHand + removedDiscards > 0 || badDora) {
         onNotify(t('mahjong:editor_sanma_trimmed'));
+      }
+      if (seatWind === 'north') {
+        setSeatWind('west');
       }
     }
     setIsSanma(nextSanma);
@@ -288,6 +307,8 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         turn,
         kita_count: effectiveKitaCount > 0 ? effectiveKitaCount : undefined,
         sanma: isSanma,
+        round_wind: roundWind,
+        seat_wind: isSanma && seatWind === 'north' ? 'west' : seatWind,
       },
       quizMode,
     );
@@ -314,8 +335,8 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       discardsMpsz: discardsMpsz || undefined,
       mode: settings.rules.mode,
       evModel: effectiveEvModel(settings),
-      roundWind: settings.rules.round_wind,
-      seatWind: settings.rules.seat_wind,
+      roundWind,
+      seatWind: isSanma && seatWind === 'north' ? 'west' : seatWind,
       sanma: isSanma || undefined,
       kitaCount: effectiveKitaCount > 0 ? effectiveKitaCount : undefined,
     });
@@ -365,6 +386,46 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
               >
                 3P
               </button>
+            </div>
+
+            {/* Round & Seat Wind Pickers */}
+            <div className="inline-flex flex-wrap items-center gap-2 text-xs">
+              <label
+                className="inline-flex items-center gap-1.5"
+                title={t('mahjong:wind_round_hint')}
+              >
+                <span className="opacity-75">{t('mahjong:wind_round_short')}:</span>
+                <select
+                  value={roundWind}
+                  onChange={(e) => setRoundWind(e.target.value as Wind)}
+                  aria-label={t('mahjong:wind_round_short')}
+                  className="futari-select h-7 py-0 text-xs font-semibold"
+                >
+                  {WIND_OPTIONS.map((w) => (
+                    <option key={w.value} value={w.value}>
+                      {w.kanji} {t(`mahjong:wind_${w.value}`)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label
+                className="inline-flex items-center gap-1.5"
+                title={t('mahjong:wind_seat_hint')}
+              >
+                <span className="opacity-75">{t('mahjong:wind_seat_short')}:</span>
+                <select
+                  value={isSanma && seatWind === 'north' ? 'west' : seatWind}
+                  onChange={(e) => setSeatWind(e.target.value as Wind)}
+                  aria-label={t('mahjong:wind_seat_short')}
+                  className="futari-select h-7 py-0 text-xs font-semibold"
+                >
+                  {WIND_OPTIONS.filter((w) => !isSanma || w.value !== 'north').map((w) => (
+                    <option key={w.value} value={w.value}>
+                      {w.kanji} {t(`mahjong:wind_${w.value}`)}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">

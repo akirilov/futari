@@ -109,11 +109,14 @@ export const App: React.FC = () => {
             round_wind: scenario.round_wind ?? prev.rules.round_wind,
             seat_wind: nextSanma && rawSeat === 'north' ? ('west' as const) : rawSeat,
           };
+          const windChanged =
+            (scenario.round_wind !== undefined && scenario.round_wind !== prev.rules.round_wind) ||
+            (scenario.seat_wind !== undefined && nextRules.seat_wind !== prev.rules.seat_wind);
           const next: AppSettings = {
             ...prev,
             windKyokuIndex: nextKyokuIndex,
             rules: nextRules,
-            ...(scenario.round_wind || scenario.seat_wind ? { windMode: 'fixed' as const } : {}),
+            ...(windChanged ? { windMode: 'fixed' as const } : {}),
           };
           void saveSettings(next);
           return next;
