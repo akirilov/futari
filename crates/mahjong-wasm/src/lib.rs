@@ -1,12 +1,12 @@
 use mahjong_core::{
     analyze_discards_full, compute_detailed_analysis, count_dora_for_with_ankans, deal_hand,
     estimate_yaku_odds, evaluate_riichi_ankan_decision, evaluate_riichi_decision_full,
-    find_isolated_non_dora_honor_for, init_tables, is_valid_riichi_ankan, pack_ankans,
-    parse_mpsz_tiles, parse_scenario_text, run_batch_simulation, score_hand, shanten_with_melds,
-    simulate_single_hand, ukeire_from_hand_with_melds, AnalysisFilter, EvOptions, HandCounts,
-    HandRecord, Rules, SimulationConfig, Tile, WinContext, YakuOddsRequest, DEFAULT_FURITEN_K,
-    DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI,
-    NUM_TILES,
+    explain_discard_yaku, find_isolated_non_dora_honor_for, init_tables, is_valid_riichi_ankan,
+    pack_ankans, parse_mpsz_tiles, parse_scenario_text, run_batch_simulation, score_hand,
+    shanten_with_melds, simulate_single_hand, ukeire_from_hand_with_melds, AnalysisFilter,
+    EvOptions, ExplainActionKind, HandCounts, HandRecord, Rules, SimulationConfig, Tile,
+    WinContext, YakuOddsRequest, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP,
+    DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI, NUM_TILES,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -515,5 +515,67 @@ pub fn estimate_yaku_odds_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
     sanitize_ev_options(&mut req.options);
     let res = estimate_yaku_odds(&req).map_err(|e| JsValue::from_str(&e))?;
+    to_js(&res)
+}
+
+#[derive(Deserialize)]
+pub struct ExplainDiscardYakuRequest {
+    pub hand14: Vec<Tile>,
+    pub action: ExplainActionKind,
+    pub tile: Tile,
+    pub dora_indicators: Vec<u8>,
+    pub visible_outside: Vec<u8>,
+    pub visible_akadora: u8,
+    #[serde(default)]
+    pub discarded_kinds: Vec<u8>,
+    pub turn: u8,
+    #[serde(default)]
+    pub kita_dora: u8,
+    #[serde(default)]
+    pub ankans: Vec<u8>,
+    #[serde(default)]
+    pub ankan_akadora: u8,
+    #[serde(default)]
+    pub force_dama: Option<bool>,
+    pub rules: Rules,
+    pub options: EvOptions,
+}
+
+#[wasm_bindgen]
+pub fn explain_discard_yaku_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: ExplainDiscardYakuRequest = from_js(req_js)?;
+    validate_ankans(&req.ankans)?;
+    let expected_len = 14usize.saturating_sub(3 * req.ankans.len());
+    if req.hand14.len() != expected_len {
+        return Err(JsValue::from_str(
+            "explain_discard_yaku tile count does not match locked ankans",
+        ));
+    }
+    validate_indicators(&req.dora_indicators)?;
+    req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
+    sanitize_ev_options(&mut req.options);
+
+    let mut hand = HandCounts::from_tiles(&req.hand14).map_err(|e| JsValue::from_str(&e))?;
+    hand.akadora |= req.ankan_akadora & 0x07;
+    let mut vis = [0u8; NUM_TILES];
+    for (i, &v) in req.visible_outside.iter().take(NUM_TILES).enumerate() {
+        vis[i] = v.min(4);
+    }
+    let discarded_mask = kinds_to_discarded_mask(&req.discarded_kinds);
+    let res = explain_discard_yaku(
+        &hand,
+        req.action,
+        req.tile,
+        &req.dora_indicators,
+        &vis,
+        req.visible_akadora & 0x07,
+        discarded_mask,
+        req.turn.clamp(1, 24),
+        req.kita_dora.min(4),
+        &req.ankans,
+        req.force_dama,
+        &req.rules,
+        &req.options,
+    );
     to_js(&res)
 }

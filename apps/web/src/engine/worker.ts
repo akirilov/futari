@@ -9,6 +9,7 @@ import initWasm, {
   estimate_yaku_odds_js,
   evaluate_riichi_ankan_js,
   evaluate_riichi_js,
+  explain_discard_yaku_js,
   find_isolated_honor_js,
   format_mpsz_js,
   init_engine,
@@ -22,7 +23,9 @@ import type {
   CustomScenario,
   DealtHand,
   DetailedAnalysisReport,
+  DiscardYakuBreakdown,
   EvOptions,
+  ExplainActionKind,
   HandAnalysisResult,
   HandRecord,
   RiichiAnkanDecisionResult,
@@ -226,6 +229,26 @@ const workerApi = {
   }): Promise<YakuOddsResult> {
     await ensureReady();
     return estimate_yaku_odds_js(params) as YakuOddsResult;
+  },
+
+  async explainDiscardYaku(params: {
+    hand14: Tile[];
+    action: ExplainActionKind;
+    tile: Tile;
+    dora_indicators: number[];
+    visible_outside: number[];
+    visible_akadora: number;
+    discarded_kinds?: number[];
+    turn: number;
+    kita_dora?: number;
+    ankans?: number[];
+    ankan_akadora?: number;
+    force_dama?: boolean | null;
+    rules: Rules;
+    options: EvOptions;
+  }): Promise<DiscardYakuBreakdown> {
+    await ensureReady();
+    return explain_discard_yaku_js(params) as DiscardYakuBreakdown;
   },
 };
 

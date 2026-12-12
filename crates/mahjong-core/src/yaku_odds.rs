@@ -589,13 +589,14 @@ fn inspect_tenpai_waits(
     rules: &Rules,
     allow_ron: bool,
     cur_turn: u8,
+    kita_dora: u8,
 ) -> (u8, u8, bool) {
     let mut target_outs = 0u8;
     let mut total_outs = 0u8;
     let mut any_target_kind = false;
     let mut test = hand13.counts;
 
-    let sim_daburi = plan.needs_daburi && cur_turn == 1 && rules.double_riichi;
+    let sim_daburi = plan.needs_daburi && cur_turn == 1 && kita_dora == 0 && rules.double_riichi;
     let sim_riichi = plan.needs_riichi || sim_daburi;
     let sim_ippatsu = plan.needs_ippatsu && rules.ippatsu;
     let sim_haitei = plan.needs_haitei_turn && rules.haitei;
@@ -744,6 +745,7 @@ fn chasing_heuristic(
             rules,
             allow_ron,
             cur_turn,
+            0,
         );
         if target_outs > 0 {
             let fur_pen = if check_furiten && is_tenpai_furiten(c, discarded_mask) {
@@ -1520,6 +1522,7 @@ fn run_single_rollout(
         count_dora_for(counts, &ura_ind, rules.sanma, k_dora)
     };
 
+    let daburi_eligible = start_turn == 1 && kita_dora == 0 && rules.double_riichi;
     let should_declare_riichi = |t_outs: u8, tot_outs: u8, cur_turn: u8| -> bool {
         if t_outs == 0 {
             return false;
@@ -1529,7 +1532,7 @@ fn run_single_rollout(
             return false;
         }
         if plan.needs_daburi {
-            return cur_turn == 1 && rules.double_riichi;
+            return cur_turn == 1 && daburi_eligible;
         }
         if plan.needs_haitei_turn && strict_target_only {
             // Delay Riichi until the penultimate turn so passing early Rons won't cause Riichi-furiten
@@ -1553,13 +1556,14 @@ fn run_single_rollout(
             rules,
             allow_ron,
             start_turn,
+            kita_dora,
         );
         if any_t {
             reached_target_tenpai = true;
         }
         if should_declare_riichi(t_outs, tot_outs, start_turn) {
             is_riichi = true;
-            is_double_riichi = start_turn == 1 && rules.double_riichi;
+            is_double_riichi = start_turn == 1 && kita_dora == 0 && rules.double_riichi;
             riichi_turn = start_turn;
         }
     }
@@ -1836,6 +1840,7 @@ fn run_single_rollout(
                 rules,
                 allow_ron,
                 turn,
+                kita_dora,
             );
             if any_t {
                 reached_target_tenpai = true;
@@ -1892,6 +1897,25 @@ pub fn estimate_yaku_odds(req: &YakuOddsRequest) -> Result<YakuOddsResult, Strin
         return Ok(YakuOddsResult {
             incompatible: true,
             incompatible_reason: Some(reason),
+            simulations: 0,
+            target_win_prob: 0.0,
+            target_tenpai_prob: 0.0,
+            target_avg_score: 0.0,
+            target_avg_han: 0.0,
+            strict_ev: 0.0,
+            strict_ev_std_err: 0.0,
+            total_win_prob: 0.0,
+            total_ev: 0.0,
+            total_ev_std_err: 0.0,
+            best_discard: None,
+            best_discard_target_prob: 0.0,
+            candidate_discards: Vec::new(),
+        });
+    }
+    if has_yaku(&targets, Yaku::DoubleRiichi) && req.kita_dora > 0 {
+        return Ok(YakuOddsResult {
+            incompatible: true,
+            incompatible_reason: Some("double_riichi_turn1_only".to_string()),
             simulations: 0,
             target_win_prob: 0.0,
             target_tenpai_prob: 0.0,
@@ -2309,6 +2333,17 @@ mod tests {
         assert!(res_d2.incompatible);
         assert_eq!(
             res_d2.incompatible_reason.as_deref(),
+            Some("double_riichi_turn1_only")
+        );
+
+        let mut req_daburi_t1_kita =
+            make_req("111m345p456s67p55s1z", vec![Yaku::DoubleRiichi], 1, 500);
+        req_daburi_t1_kita.rules.sanma = true;
+        req_daburi_t1_kita.kita_dora = 1;
+        let res_d1_kita = estimate_yaku_odds(&req_daburi_t1_kita).unwrap();
+        assert!(res_d1_kita.incompatible);
+        assert_eq!(
+            res_d1_kita.incompatible_reason.as_deref(),
             Some("double_riichi_turn1_only")
         );
 

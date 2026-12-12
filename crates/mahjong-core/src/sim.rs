@@ -569,6 +569,7 @@ pub fn simulate_single_hand(
 
     let mut shanten_by_turn = Vec::with_capacity(dealt.draws.len());
     let mut riichi = false;
+    let mut is_double_riichi = false;
     let mut riichi_turn: Option<u8> = None;
     let mut tenpai_turn: Option<u8> = None;
     let mut win_turn: Option<u8> = None;
@@ -657,13 +658,14 @@ pub fn simulate_single_hand(
                     win_tile: active_draw.kind,
                     is_tsumo: true,
                     is_riichi: riichi,
-                    is_double_riichi: riichi && riichi_turn == Some(1),
+                    is_double_riichi,
                     is_ippatsu,
                     is_haitei: turn == max_turns && !is_rinshan_draw,
                     is_rinshan: is_rinshan_draw,
                     is_tenhou: turn == 1
                         && rules.is_dealer()
                         && !is_rinshan_draw
+                        && kita_count == 0
                         && locked_ankans.is_empty(),
                     dora,
                     akadora: hand.akadora_count(),
@@ -808,6 +810,8 @@ pub fn simulate_single_hand(
             if !riichi && turn < max_turns {
                 riichi = true;
                 riichi_turn = Some(turn);
+                is_double_riichi =
+                    rules.double_riichi && turn == 1 && kita_count == 0 && locked_ankans.is_empty();
             }
         }
     }

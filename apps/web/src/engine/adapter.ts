@@ -139,6 +139,10 @@ export function getEngine(): EngineAdapter {
       return fast.proxy.estimateYakuOdds(params);
     },
 
+    explainDiscardYaku(params) {
+      return fast.proxy.explainDiscardYaku(params);
+    },
+
     analyzeDiscards(params) {
       if (activeAnalyze) {
         abortActiveAnalysis('Superseded by newer analysis request');

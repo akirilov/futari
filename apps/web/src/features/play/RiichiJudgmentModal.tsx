@@ -4,10 +4,15 @@ import type { RiichiDecisionResult } from '../../engine/types';
 
 interface RiichiJudgmentModalProps {
   decision: RiichiDecisionResult;
+  isDoubleRiichi?: boolean;
   onClose: () => void;
 }
 
-export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({ decision, onClose }) => {
+export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({
+  decision,
+  isDoubleRiichi = false,
+  onClose,
+}) => {
   const { t } = useTranslation(['mahjong', 'common']);
 
   return (
@@ -21,7 +26,11 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({ decisi
       >
         <div className="mb-4 flex items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-bold">{t('mahjong:riichi_modal_title')}</h3>
+            <h3 className="text-base font-bold">
+              {isDoubleRiichi
+                ? t('mahjong:riichi_modal_title_double')
+                : t('mahjong:riichi_modal_title')}
+            </h3>
             {decision.is_furiten && (
               <span className="rounded-full border border-amber-400/60 bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-slate-950">
                 {t('mahjong:furiten_badge')}
@@ -46,7 +55,9 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({ decisi
             }`}
           >
             <div className="text-xs font-bold uppercase opacity-75">
-              {t('mahjong:riichi_option_riichi')}
+              {isDoubleRiichi
+                ? t('mahjong:riichi_option_double_riichi')
+                : t('mahjong:riichi_option_riichi')}
             </div>
             <div className="mt-1 text-2xl font-black text-emerald-300">
               {Math.round(decision.riichi_ev).toLocaleString()} pts
@@ -79,9 +90,14 @@ export const RiichiJudgmentModal: React.FC<RiichiJudgmentModalProps> = ({ decisi
 
         <div className="mt-4 rounded-lg bg-white/10 px-3 py-2 text-center text-sm font-bold text-amber-200">
           {decision.recommend_riichi
-            ? t('mahjong:riichi_recommend_riichi', {
-                diff: Math.round(Math.abs(decision.ev_diff)),
-              })
+            ? t(
+                isDoubleRiichi
+                  ? 'mahjong:riichi_recommend_double_riichi'
+                  : 'mahjong:riichi_recommend_riichi',
+                {
+                  diff: Math.round(Math.abs(decision.ev_diff)),
+                },
+              )
             : t('mahjong:riichi_recommend_dama', {
                 diff: Math.round(Math.abs(decision.ev_diff)),
               })}

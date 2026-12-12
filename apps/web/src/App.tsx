@@ -12,7 +12,13 @@ import {
   Settings,
 } from 'lucide-react';
 import { getEngine } from './engine/adapter';
-import { parseQuizHash, RULES_PRESETS, type CustomScenario, type HandRecord } from './engine/types';
+import {
+  getWindSequence,
+  parseQuizHash,
+  RULES_PRESETS,
+  type CustomScenario,
+  type HandRecord,
+} from './engine/types';
 import {
   DEFAULT_SETTINGS,
   loadOrCreateSettings,
@@ -66,6 +72,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [statsRefreshToken, setStatsRefreshToken] = useState(0);
   const [playResetNonce, setPlayResetNonce] = useState(0);
+  const [livePlayScenario, setLivePlayScenario] = useState<CustomScenario | null>(null);
   const [lastSavedRecord, setLastSavedRecord] = useState<HandRecord | null>(null);
   const [reviewState, setReviewState] = useState<{
     record: HandRecord;
@@ -91,6 +98,10 @@ export const App: React.FC = () => {
           const nextSanma = scenario.sanma ?? Boolean(prev.rules.sanma);
           const nextMode = scenario.mode ?? prev.rules.mode;
           const rawSeat = scenario.seat_wind ?? prev.rules.seat_wind;
+          const nextSeq = getWindSequence(prev.windMode, nextSanma);
+          const nextKyokuIndex = nextSeq
+            ? Math.min(prev.windKyokuIndex, nextSeq.length - 1)
+            : prev.windKyokuIndex;
           const nextRules = {
             ...prev.rules,
             mode: nextMode,
@@ -100,6 +111,7 @@ export const App: React.FC = () => {
           };
           const next: AppSettings = {
             ...prev,
+            windKyokuIndex: nextKyokuIndex,
             rules: nextRules,
             ...(scenario.round_wind || scenario.seat_wind ? { windMode: 'fixed' as const } : {}),
           };
@@ -505,18 +517,19 @@ export const App: React.FC = () => {
               setStatsRefreshToken((n) => n + 1);
             }}
             onReviewRecord={(record) => setReviewState({ record, returnTo: 'play' })}
+            onLiveStateChange={setLivePlayScenario}
           />
         </div>
-        {/* Keep HandEditorView mounted across tab switches so edited hands persist */}
-        <div className={!reviewState && route === 'editor' ? '' : 'hidden'}>
+        {/* Mount HandEditorView fresh on visit so it snapshots the live Play state and discards uncommitted edits on tab leave */}
+        {!reviewState && route === 'editor' && (
           <HandEditorView
-            isActive={!reviewState && route === 'editor'}
+            isActive
+            initialScenario={livePlayScenario}
             settings={settings}
-            onUpdateSettings={updateSettings}
             onNotify={notify}
             onLoadScenario={(scenario, quizMode) => loadExternalScenario(scenario, quizMode)}
           />
-        </div>
+        )}
 
         {reviewState ? (
           <HandReviewView

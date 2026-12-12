@@ -671,6 +671,24 @@ export interface YakuOddsResult {
   candidate_discards: YakuDiscardCandidate[];
 }
 
+export type ExplainActionKind = 'discard' | 'kita' | 'ankan';
+
+export interface YakuBreakdownItem {
+  yaku: string;
+  prob: number;
+}
+
+export interface DiscardYakuBreakdown {
+  win_prob: number;
+  avg_win_score: number;
+  avg_han: number;
+  avg_dora: number;
+  avg_akadora: number;
+  avg_uradora: number;
+  avg_kita_dora: number;
+  yaku: YakuBreakdownItem[];
+}
+
 export interface ChaseableYakuGroup {
   id: 'common' | 'two_three_han' | 'flush' | 'other' | 'yakuman';
   yaku: readonly string[];

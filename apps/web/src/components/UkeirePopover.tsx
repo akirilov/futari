@@ -49,6 +49,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
   const triggerRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const pinnedRef = useRef<boolean>(false);
 
   const isLight = theme === 'light';
   const hasPopoverContent = ukeireTiles.length > 0;
@@ -68,6 +69,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
 
   const scheduleClose = useCallback(() => {
     cancelClose();
+    if (pinnedRef.current) return;
     closeTimerRef.current = window.setTimeout(() => {
       setOpen(false);
       closeTimerRef.current = null;
@@ -128,10 +130,14 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
       ) {
         return;
       }
+      pinnedRef.current = false;
       setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        pinnedRef.current = false;
+        setOpen(false);
+      }
     };
     window.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('resize', onScrollOrResize);
@@ -181,7 +187,14 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            setOpen((v) => !v);
+            if (open && pinnedRef.current) {
+              pinnedRef.current = false;
+              cancelClose();
+              setOpen(false);
+            } else {
+              pinnedRef.current = true;
+              openNow();
+            }
           }}
           aria-expanded={open}
           title={`Show all ${ukeireTiles.length} tile kinds (${ukeireCount} tiles)`}

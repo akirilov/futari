@@ -9,13 +9,14 @@ pub mod yaku_odds;
 pub use ev::{
     analyze_discards, analyze_discards_full, analyze_discards_with_kita, effective_cutoff_hazard,
     effective_realistic_k_riichi, evaluate_riichi_ankan_decision, evaluate_riichi_decision,
-    evaluate_riichi_decision_full, evaluate_riichi_decision_with_kita, furiten_penalty_ratio,
-    houou_opponent_cutoff_hazard, houou_sanma_opponent_cutoff_hazard, is_tenpai_furiten,
-    is_tenpai_furiten_with_melds, wait_ron_weight, AnkanAnalysis, AssistGrade, DiscardAnalysis,
-    EvModel, EvOptions, FuritenMode, HandAnalysisResult, KitaAnalysis, RiichiAnkanDecisionResult,
-    RiichiDecisionResult, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP,
-    DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI, KO_CUTOFF_SCALE, KO_K_RIICHI_OPP_SCALE,
-    OYA_CUTOFF_SCALE, OYA_K_RIICHI_OPP_SCALE, RIICHI_STICK_COST,
+    evaluate_riichi_decision_full, evaluate_riichi_decision_with_kita, explain_discard_yaku,
+    furiten_penalty_ratio, houou_opponent_cutoff_hazard, houou_sanma_opponent_cutoff_hazard,
+    is_tenpai_furiten, is_tenpai_furiten_with_melds, wait_ron_weight, AnkanAnalysis, AssistGrade,
+    DiscardAnalysis, DiscardYakuBreakdown, EvModel, EvOptions, ExplainActionKind, FuritenMode,
+    HandAnalysisResult, KitaAnalysis, RiichiAnkanDecisionResult, RiichiDecisionResult,
+    YakuBreakdownItem, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA,
+    DEFAULT_REALISTIC_K_RIICHI, KO_CUTOFF_SCALE, KO_K_RIICHI_OPP_SCALE, OYA_CUTOFF_SCALE,
+    OYA_K_RIICHI_OPP_SCALE, RIICHI_STICK_COST,
 };
 pub use rules::{PracticeMode, RulePreset, Rules, Wind};
 pub use scoring::{

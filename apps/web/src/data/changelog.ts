@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.5';
+export const APP_VERSION = '0.6.6';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,20 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.6',
+    date: '2026-12-12',
+    title: 'Hoverable Avg Win Yaku Breakdown & Double Riichi Indicators',
+    major: [],
+    minor: [
+      'Made the "Avg Win" column hoverable/tappable in both Play ("What to Discard?") and Turn-by-Turn Hand Review (also added the Avg Win column to Hand Review): opens a popover listing the exact likely winning yaku in probability order (P(yaku | win)), average Han, and average Dora / Red 5 / Uradora / Kita counts for any Discard, 3P Kita, or Ankan row.',
+      'Added distinct "D. Riichi" ("W立直") indicators across Play, Riichi vs. Dama judgment, EV discard tables, Quiz feedback, and Turn-by-Turn Hand Review whenever Turn-1 Double Riichi is eligible or declared.',
+      'Hand Editor now snapshots the current live Play state (including turns taken, discards, drawn tile, Kita, and 4P/3P mode) whenever opened, leaves Play untouched if you switch back without clicking "Analyze / Play This Hand", and automatically infers the Turn counter from the discard count.',
+    ],
+    bugfixes: [
+      'Fixed Double Riichi rule eligibility across Play, EV analysis, Riichi vs. Dama judgment, Yaku Breakdown, COM Simulation, and "What are the odds...?": calling 3P Kita or Ankan on Turn 1 prior to declaring Riichi now properly disqualifies Double Riichi (falling back to regular Riichi), while post-Riichi Kita/Okuri-kan preserves an already-declared Double Riichi.',
+    ],
+  },
   {
     version: '0.6.5',
     date: '2026-12-12',

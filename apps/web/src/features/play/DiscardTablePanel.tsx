@@ -8,6 +8,8 @@ import {
   kindToMpsz,
   tileKey,
   type AnkanAnalysis,
+  type DiscardYakuBreakdown,
+  type ExplainActionKind,
   type KitaAnalysis,
   type Tile,
 } from '../../engine/types';
@@ -15,6 +17,7 @@ import type { EnrichedDiscardCandidate, EnrichedHandAnalysis } from '../../engin
 import { effectiveEvModel, type AppSettings } from '../../storage/db';
 import { TileView } from '../../components/TileView';
 import { UkeirePopover } from '../../components/UkeirePopover';
+import { AvgWinPopover } from '../../components/AvgWinPopover';
 import { Term } from '../../i18n/Term';
 
 interface DiscardTablePanelProps {
@@ -24,6 +27,13 @@ interface DiscardTablePanelProps {
   showEvPanel: boolean;
   currentEnriched: EnrichedHandAnalysis | null;
   currentRemainingByKind?: number[];
+  isDoubleRiichiEligible?: boolean;
+  explainContextKey?: string;
+  onExplainYaku?: (
+    action: ExplainActionKind,
+    tile: Tile,
+    forceDama?: boolean | null,
+  ) => Promise<DiscardYakuBreakdown>;
   onToggleShowEvPanel: () => void;
   onSelectDiscard: (tile: Tile) => void;
   onCallKita?: () => void;
@@ -37,6 +47,9 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   showEvPanel,
   currentEnriched,
   currentRemainingByKind,
+  isDoubleRiichiEligible = false,
+  explainContextKey = '',
+  onExplainYaku,
   onToggleShowEvPanel,
   onSelectDiscard,
   onCallKita,
@@ -45,6 +58,9 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   const { t } = useTranslation(['mahjong', 'common']);
   const currentAnalysis = currentEnriched?.analysis ?? null;
   const isLight = settings.theme === 'light';
+  const riichiBadgeLabel = isDoubleRiichiEligible
+    ? t('mahjong:ev_double_riichi_badge')
+    : t('mahjong:ev_riichi_badge');
   const isSanma = Boolean(settings.rules.sanma);
   const isDealer = settings.rules.seat_wind === 'east';
   const effKRiichi = effectiveRealisticKRiichi(
@@ -133,7 +149,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                                 : currentEnriched.bestAnkan
                                   ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(currentEnriched.bestAnkan.tile.kind, false)})`
                                   : currentEnriched.bestCandidate?.recommendedAction === 'riichi'
-                                    ? ` (${t('mahjong:ev_riichi_badge')})`
+                                    ? ` (${riichiBadgeLabel})`
                                     : currentEnriched.bestCandidate?.recommendedAction === 'dama'
                                       ? ` (${t('mahjong:ev_dama_badge')})`
                                       : ''
@@ -212,7 +228,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                       })}
                     </span>
                     <span className="opacity-85">
-                      {t('mahjong:ev_riichi_badge')}{' '}
+                      {riichiBadgeLabel}{' '}
                       <strong className={isLight ? 'text-rose-700' : 'text-rose-200'}>
                         {Math.round(rd.riichi_ev).toLocaleString()}
                       </strong>{' '}
@@ -225,16 +241,20 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                   <span
                     className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
                       rd.recommend_riichi
-                        ? isLight
-                          ? 'border-rose-600/35 bg-rose-100 text-rose-800'
-                          : 'border-rose-400/50 bg-rose-500/25 text-rose-200'
+                        ? isDoubleRiichiEligible
+                          ? isLight
+                            ? 'border-amber-600/50 bg-amber-100 text-amber-900'
+                            : 'border-amber-400/60 bg-amber-500/25 text-amber-200'
+                          : isLight
+                            ? 'border-rose-600/35 bg-rose-100 text-rose-800'
+                            : 'border-rose-400/50 bg-rose-500/25 text-rose-200'
                         : isLight
                           ? 'border-sky-600/35 bg-sky-100 text-sky-800'
                           : 'border-sky-400/50 bg-sky-500/25 text-sky-200'
                     }`}
                   >
                     {rd.recommend_riichi
-                      ? `${t('mahjong:ev_riichi_badge')} (+${diffPts.toLocaleString()} EV)`
+                      ? `${riichiBadgeLabel} (+${diffPts.toLocaleString()} EV)`
                       : `${t('mahjong:ev_dama_badge')} (+${diffPts.toLocaleString()} EV)`}
                   </span>
                 </div>
@@ -324,9 +344,25 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           {ankan.ev_computed ? `${(ankan.tenpai_prob * 100).toFixed(1)}%` : '—'}
                         </td>
                         <td className="py-1.5 pe-2 text-right">
-                          {ankan.ev_computed && ankan.avg_win_score > 0
-                            ? Math.round(ankan.avg_win_score).toLocaleString()
-                            : '—'}
+                          {ankan.ev_computed && ankan.avg_win_score > 0 ? (
+                            onExplainYaku ? (
+                              <AvgWinPopover
+                                avgWinScore={ankan.avg_win_score}
+                                action="ankan"
+                                tile={ankan.tile}
+                                cacheKey={`${explainContextKey}:ankan:${ankan.tile.kind}`}
+                                loadBreakdown={() => onExplainYaku('ankan', ankan.tile, null)}
+                                theme={settings.theme}
+                                tileSet={settings.tileSet}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                            ) : (
+                              Math.round(ankan.avg_win_score).toLocaleString()
+                            )
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-1.5 text-[11px] opacity-80">
                           {t('mahjong:ankan_ukeire_note')}
@@ -397,9 +433,27 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           {kita.ev_computed ? `${(kita.tenpai_prob * 100).toFixed(1)}%` : '—'}
                         </td>
                         <td className="py-1.5 pe-2 text-right">
-                          {kita.ev_computed && kita.avg_win_score > 0
-                            ? Math.round(kita.avg_win_score).toLocaleString()
-                            : '—'}
+                          {kita.ev_computed && kita.avg_win_score > 0 ? (
+                            onExplainYaku ? (
+                              <AvgWinPopover
+                                avgWinScore={kita.avg_win_score}
+                                action="kita"
+                                tile={{ kind: 30, is_red: false }}
+                                cacheKey={`${explainContextKey}:kita:30`}
+                                loadBreakdown={() =>
+                                  onExplainYaku('kita', { kind: 30, is_red: false }, null)
+                                }
+                                theme={settings.theme}
+                                tileSet={settings.tileSet}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                            ) : (
+                              Math.round(kita.avg_win_score).toLocaleString()
+                            )
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-1.5 text-[11px] opacity-80">
                           {t('mahjong:kita_ukeire_note')}
@@ -436,19 +490,23 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           />
                           {rd && recommendedAction !== 'discard' && (
                             <span
-                              className={`rounded border px-1 py-0.5 text-[9px] font-extrabold leading-none ${
+                              className={`whitespace-nowrap rounded border px-1 py-0.5 text-[9px] font-extrabold leading-none ${
                                 recommendedAction === 'riichi'
-                                  ? isLight
-                                    ? 'border-rose-600/35 bg-rose-100 text-rose-800'
-                                    : 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                                  ? isDoubleRiichiEligible
+                                    ? isLight
+                                      ? 'border-amber-600/50 bg-amber-100 text-amber-900'
+                                      : 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                                    : isLight
+                                      ? 'border-rose-600/35 bg-rose-100 text-rose-800'
+                                      : 'border-rose-400/50 bg-rose-500/20 text-rose-200'
                                   : isLight
                                     ? 'border-sky-600/35 bg-sky-100 text-sky-800'
                                     : 'border-sky-400/50 bg-sky-500/20 text-sky-200'
                               }`}
-                              title={`Riichi: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs Dama: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
+                              title={`${riichiBadgeLabel}: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs ${t('mahjong:ev_dama_badge')}: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
                             >
                               {recommendedAction === 'riichi'
-                                ? t('mahjong:ev_riichi_badge')
+                                ? riichiBadgeLabel
                                 : t('mahjong:ev_dama_badge')}
                             </span>
                           )}
@@ -513,9 +571,33 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                         {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
                       </td>
                       <td className="py-1.5 pe-2 text-right">
-                        {cand.ev_computed && item.effectiveAvgWinScore > 0
-                          ? Math.round(item.effectiveAvgWinScore).toLocaleString()
-                          : '—'}
+                        {cand.ev_computed && item.effectiveAvgWinScore > 0 ? (
+                          onExplainYaku ? (
+                            <AvgWinPopover
+                              avgWinScore={item.effectiveAvgWinScore}
+                              action="discard"
+                              tile={cand.discard}
+                              cacheKey={`${explainContextKey}:discard:${tileKey(cand.discard)}:${
+                                rd ? (rd.recommend_riichi ? 'r' : 'd') : 'auto'
+                              }`}
+                              loadBreakdown={() =>
+                                onExplainYaku(
+                                  'discard',
+                                  cand.discard,
+                                  rd ? !rd.recommend_riichi : null,
+                                )
+                              }
+                              theme={settings.theme}
+                              tileSet={settings.tileSet}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                            />
+                          ) : (
+                            Math.round(item.effectiveAvgWinScore).toLocaleString()
+                          )
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="py-1.5">
                         <UkeirePopover

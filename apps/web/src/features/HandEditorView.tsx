@@ -4,7 +4,6 @@ import { ClipboardPaste, Link2, Play, Share2, Trash2, Upload } from 'lucide-reac
 import { getEngine } from '../engine/adapter';
 import {
   encodeQuizUrl,
-  getWindSequence,
   kindToMpsz,
   sortTiles,
   type CustomScenario,
@@ -15,8 +14,8 @@ import { TileView } from '../components/TileView';
 
 interface HandEditorViewProps {
   isActive?: boolean;
+  initialScenario?: CustomScenario | null;
   settings: AppSettings;
-  onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onLoadScenario: (scenario: CustomScenario, quizMode: boolean) => void;
   onNotify: (msg: string) => void;
 }
@@ -76,26 +75,42 @@ function isDisallowedInSanma(tile: Tile): boolean {
 
 export const HandEditorView: React.FC<HandEditorViewProps> = ({
   isActive = true,
+  initialScenario = null,
   settings,
-  onUpdateSettings,
   onLoadScenario,
   onNotify,
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
   const engine = useMemo(() => getEngine(), []);
-  const isSanma = Boolean(settings.rules.sanma);
+  const maxTurns = Math.max(1, Math.min(24, settings.rules.max_turns || 18));
+  const maxDiscards = Math.max(0, maxTurns - 1);
 
+  const [isSanma, setIsSanma] = useState<boolean>(
+    () => initialScenario?.sanma ?? Boolean(settings.rules.sanma),
+  );
   const [target, setTarget] = useState<EditTarget>('hand');
-  const [hand, setHand] = useState<Tile[]>(() =>
-    isSanma ? SANMA_DEFAULT_HAND : FOUR_P_DEFAULT_HAND,
+  const [hand, setHand] = useState<Tile[]>(() => {
+    if (initialScenario && initialScenario.hand.length > 0) {
+      return initialScenario.hand.slice(0, 14);
+    }
+    const startSanma = initialScenario?.sanma ?? Boolean(settings.rules.sanma);
+    return startSanma ? SANMA_DEFAULT_HAND : FOUR_P_DEFAULT_HAND;
+  });
+  const [doraIndicator, setDoraIndicator] = useState<Tile>(() => {
+    if (initialScenario && initialScenario.dora_indicators.length > 0) {
+      return initialScenario.dora_indicators[0];
+    }
+    const startSanma = initialScenario?.sanma ?? Boolean(settings.rules.sanma);
+    return startSanma ? { kind: 9, is_red: false } : { kind: 3, is_red: false };
+  });
+  const [discards, setDiscards] = useState<Tile[]>(() =>
+    initialScenario ? initialScenario.discards.slice(0, maxDiscards) : [],
   );
-  const [doraIndicator, setDoraIndicator] = useState<Tile>(() =>
-    isSanma ? { kind: 9, is_red: false } : { kind: 3, is_red: false },
-  );
-  const [discards, setDiscards] = useState<Tile[]>([]);
-  const [turn, setTurn] = useState<number>(6);
-  const [kitaCount, setKitaCount] = useState<number>(0);
+  const [kitaCount, setKitaCount] = useState<number>(() => initialScenario?.kita_count ?? 0);
   const [textInput, setTextInput] = useState<string>('');
+
+  // Turn is inferred directly from discard count (no open calls yet: 0 discards = Turn 1)
+  const turn = Math.min(maxTurns, discards.length + 1);
 
   const handleSetSanma = (nextSanma: boolean) => {
     if (nextSanma === isSanma) return;
@@ -116,22 +131,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         onNotify(t('mahjong:editor_sanma_trimmed'));
       }
     }
-    const nextSeatWind =
-      nextSanma && settings.rules.seat_wind === 'north' ? 'west' : settings.rules.seat_wind;
-    const nextSeq = getWindSequence(settings.windMode, nextSanma);
-    const nextKyokuIndex = nextSeq
-      ? Math.min(settings.windKyokuIndex, nextSeq.length - 1)
-      : settings.windKyokuIndex;
-    const nextSlot = nextSeq ? nextSeq[nextKyokuIndex] : null;
-    onUpdateSettings({
-      windKyokuIndex: nextKyokuIndex,
-      rules: {
-        ...settings.rules,
-        sanma: nextSanma,
-        round_wind: nextSlot ? nextSlot.roundWind : settings.rules.round_wind,
-        seat_wind: nextSlot ? nextSlot.seatWind : nextSeatWind,
-      },
-    });
+    setIsSanma(nextSanma);
   };
 
   const paletteRows = useMemo(
@@ -209,10 +209,8 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         prev.length === 13 ? [...sortTiles(prev), tile] : sortTiles([...prev, tile]),
       );
     } else {
-      if (discards.length >= 17) return;
-      const next = [...discards, tile];
-      setDiscards(next);
-      setTurn(Math.min(18, Math.max(turn, next.length + 1)));
+      if (discards.length >= maxDiscards) return;
+      setDiscards((prev) => [...prev, tile]);
     }
   };
 
@@ -238,8 +236,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
           : sortTiles(imported),
       );
       if (sc.dora_indicators.length > 0) setDoraIndicator(sc.dora_indicators[0]);
-      setDiscards(sc.discards);
-      setTurn(sc.turn);
+      setDiscards(sc.discards.slice(0, maxDiscards));
       onNotify(sourceLabel ? `Imported ${sourceLabel}` : 'Loaded scenario from MPSZ!');
     } catch (err) {
       onNotify(`Parse error: ${String(err)}`);
@@ -290,6 +287,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         discards,
         turn,
         kita_count: effectiveKitaCount > 0 ? effectiveKitaCount : undefined,
+        sanma: isSanma,
       },
       quizMode,
     );
@@ -455,17 +453,19 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs">
-            <label className="inline-flex items-center gap-2">
-              <span className="opacity-75">{t('mahjong:editor_turn_label')}:</span>
-              <input
-                type="number"
-                min={1}
-                max={18}
-                value={turn}
-                onChange={(e) => setTurn(Math.max(1, Math.min(18, Number(e.target.value) || 1)))}
-                className="futari-input w-16 py-1 text-center tabular-nums"
-              />
-            </label>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold tabular-nums ${
+                settings.theme === 'light'
+                  ? 'border-slate-300 bg-slate-100 text-slate-900'
+                  : 'border-white/15 bg-black/25'
+              }`}
+              title={t('mahjong:editor_turn_inferred_hint')}
+            >
+              <span className="opacity-70">{t('mahjong:editor_turn_label')}:</span>
+              <span>
+                {turn} / {maxTurns}
+              </span>
+            </span>
             {isSanma && settings.rules.sanma_kita && (
               <label className="inline-flex items-center gap-2">
                 <span className="opacity-75">{t('mahjong:kita_zone_label')}:</span>

@@ -27,7 +27,9 @@ import {
   type AnkanAnalysis,
   type AssistGrade,
   type CustomScenario,
+  type DiscardYakuBreakdown,
   type EvModel,
+  type ExplainActionKind,
   type HandAnalysisResult,
   type HandRecord,
   type KitaAnalysis,
@@ -51,6 +53,7 @@ import {
 import { buildEvOptions, updateHandRecord, type AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
 import { UkeirePopover } from '../components/UkeirePopover';
+import { AvgWinPopover } from '../components/AvgWinPopover';
 import { TableWindBadge } from '../components/TableWindBadge';
 import { Term } from '../i18n/Term';
 
@@ -392,6 +395,99 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     [doraTile, engine, reviewEvModel, reviewRules, settings],
   );
 
+  const reviewExplainContextKey = useMemo(() => {
+    if (!currentTurn) return '';
+    return [
+      'review',
+      localRecord.id ?? localRecord.timestamp_ms,
+      turnIdx,
+      reviewEvModel,
+      settings.deepTegawari ? '1' : '0',
+      settings.maxCacheStates,
+      reviewRules.sanma ? '3p' : '4p',
+      reviewRules.round_wind,
+      reviewRules.seat_wind,
+      settings.furitenAware ? settings.furitenK : '0',
+      settings.realisticRon ? '1' : '0',
+      settings.realisticFuriten ? '1' : '0',
+      settings.realisticCutoff ? '1' : '0',
+      settings.realisticWaitWeights ? '1' : '0',
+      settings.realisticSeatAdjustments ? '1' : '0',
+      settings.realisticKRiichi,
+      settings.realisticKDama,
+      settings.realisticIppatsuKeep,
+    ].join(':');
+  }, [
+    currentTurn,
+    localRecord.id,
+    localRecord.timestamp_ms,
+    reviewEvModel,
+    reviewRules,
+    settings,
+    turnIdx,
+  ]);
+
+  const explainReviewTurnYaku = useCallback(
+    async (
+      action: ExplainActionKind,
+      tile: Tile,
+      forceDama: boolean | null = null,
+    ): Promise<DiscardYakuBreakdown> => {
+      if (!currentTurn) {
+        return {
+          win_prob: 0,
+          avg_win_score: 0,
+          avg_han: 0,
+          avg_dora: 0,
+          avg_akadora: 0,
+          avg_uradora: 0,
+          avg_kita_dora: 0,
+          yaku: [],
+        };
+      }
+      const hand14 = [...currentTurn.hand13, currentTurn.drawn];
+      const turnDoraTiles =
+        currentTurn.dora_indicators_before && currentTurn.dora_indicators_before.length > 0
+          ? currentTurn.dora_indicators_before
+          : [doraTile];
+      const turnAnkans = currentTurn.ankans_before ?? [];
+      const turnAnkanKinds = turnAnkans.map((q) => q[0].kind);
+      const turnAnkanAka = ankanAkadoraMask(turnAnkans);
+      const turnKitaCount = reviewRules.sanma ? (currentTurn.kita_count_before ?? 0) : 0;
+      const turnKitaTiles: Tile[] = Array.from({ length: turnKitaCount }, () => ({
+        kind: TILE_NORTH,
+        is_red: false,
+      }));
+      const { vis, visAka } = buildVisibleStats(
+        turnDoraTiles,
+        currentTurn.discards_before,
+        turnKitaTiles,
+        turnAnkans.flat(),
+      );
+      const evOptions = buildEvOptions(
+        { ...settings, evModel: reviewEvModel },
+        MAX_REVIEW_EV_SHANTEN,
+      );
+      return engine.explainDiscardYaku({
+        hand14,
+        action,
+        tile,
+        dora_indicators: turnDoraTiles.map((d) => d.kind),
+        visible_outside: vis,
+        visible_akadora: visAka,
+        discarded_kinds: currentTurn.discards_before.map((d) => d.tile.kind),
+        turn: currentTurn.turn,
+        kita_dora: turnKitaCount,
+        ankans: turnAnkanKinds,
+        ankan_akadora: turnAnkanAka,
+        force_dama: forceDama,
+        rules: reviewRules,
+        options: evOptions,
+      });
+    },
+    [currentTurn, doraTile, engine, reviewEvModel, reviewRules, settings],
+  );
+
   // Auto-compute full EV + Riichi vs. Dama breakdown for the currently viewed turn
   useEffect(() => {
     if (!currentTurn || currentTurn.was_riichi_locked) return;
@@ -662,6 +758,20 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
       );
   const stanceMismatchOnBestTile =
     tileMatchesBest && bestAction !== 'discard' && yourAction !== bestAction && !chosenIsOptimal;
+
+  const isTurnDoubleRiichi = (tr: TurnLogEntry | null | undefined): boolean =>
+    Boolean(
+      tr &&
+      reviewRules.double_riichi &&
+      tr.turn === 1 &&
+      (tr.kita_count_before ?? 0) === 0 &&
+      (tr.ankans_before?.length ?? 0) === 0,
+    );
+  const currentTurnDoubleRiichi = isTurnDoubleRiichi(currentTurn);
+  const riichiLabel = currentTurnDoubleRiichi
+    ? t('mahjong:ev_double_riichi_badge')
+    : t('mahjong:ev_riichi_badge');
+  const handDeclaredDoubleRiichi = turns.some((tr) => tr.declared_riichi && isTurnDoubleRiichi(tr));
 
   // Primary Riichi vs. Dama comparison target for the current turn (prefer optimal tenpai tile, else chosen tenpai tile)
   const primaryRiichiComp = bestEnriched?.riichiDecision
@@ -1006,10 +1116,18 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                   )}
                   {tr.declared_riichi && (
                     <span
-                      className="rounded bg-rose-500/40 px-0.5 text-[8px] font-black text-rose-100"
-                      title="Declared Riichi on this turn"
+                      className={`rounded px-0.5 text-[8px] font-black ${
+                        isTurnDoubleRiichi(tr)
+                          ? 'bg-amber-400/45 text-amber-100'
+                          : 'bg-rose-500/40 text-rose-100'
+                      }`}
+                      title={
+                        isTurnDoubleRiichi(tr)
+                          ? 'Declared Double Riichi on this turn'
+                          : 'Declared Riichi on this turn'
+                      }
                     >
-                      R
+                      {isTurnDoubleRiichi(tr) ? 'DR' : 'R'}
                     </span>
                   )}
                 </span>
@@ -1045,8 +1163,14 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                     : `${currentTurn.shanten_before}-shanten`}
                 </span>
                 {currentTurn.declared_riichi && (
-                  <span className="rounded-full bg-rose-500/30 border border-rose-400/40 px-2.5 py-0.5 text-xs font-bold text-rose-200">
-                    Declared Riichi
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                      currentTurnDoubleRiichi
+                        ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                        : 'bg-rose-500/30 border-rose-400/40 text-rose-200'
+                    }`}
+                  >
+                    Declared {riichiLabel}
                   </span>
                 )}
                 <TableWindBadge
@@ -1125,7 +1249,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         : currentTurn.called_ankan
                           ? t('mahjong:review_your_ankan')
                           : currentTurn.declared_riichi
-                            ? t('mahjong:review_your_riichi')
+                            ? currentTurnDoubleRiichi
+                              ? t('mahjong:review_your_double_riichi')
+                              : t('mahjong:review_your_riichi')
                             : t('mahjong:review_your_pick')}
                       :
                     </span>
@@ -1145,9 +1271,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                       )}
                     </span>
                     {yourAction === 'riichi' && (
-                      <span className="inline-flex items-center gap-0.5 rounded bg-rose-500/30 border border-rose-400/50 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-200">
+                      <span
+                        className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-extrabold ${
+                          currentTurnDoubleRiichi
+                            ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                            : 'bg-rose-500/30 border-rose-400/50 text-rose-200'
+                        }`}
+                      >
                         <Flame className="h-2.5 w-2.5" />
-                        Riichi
+                        {riichiLabel}
                       </span>
                     )}
                     {yourAction === 'dama' && (
@@ -1175,7 +1307,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                           : bestAction === 'ankan'
                             ? t('mahjong:review_best_ankan')
                             : bestAction === 'riichi'
-                              ? t('mahjong:review_best_riichi')
+                              ? currentTurnDoubleRiichi
+                                ? t('mahjong:review_best_double_riichi')
+                                : t('mahjong:review_best_riichi')
                               : bestAction === 'dama'
                                 ? t('mahjong:review_best_dama')
                                 : t('mahjong:review_best_pick')}
@@ -1204,9 +1338,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         </span>
                       )}
                       {bestAction === 'riichi' && (
-                        <span className="inline-flex items-center gap-0.5 rounded bg-rose-500/30 border border-rose-400/50 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-200">
+                        <span
+                          className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-extrabold ${
+                            currentTurnDoubleRiichi
+                              ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                              : 'bg-rose-500/30 border-rose-400/50 text-rose-200'
+                          }`}
+                        >
                           <Flame className="h-2.5 w-2.5" />
-                          Riichi
+                          {riichiLabel}
                         </span>
                       )}
                       {bestAction === 'dama' && (
@@ -1227,7 +1367,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                           : yourAction === 'ankan'
                             ? '☆ Optimal (Ankan)!'
                             : yourAction === 'riichi'
-                              ? '☆ Optimal (Riichi)!'
+                              ? `☆ Optimal (${riichiLabel})!`
                               : yourAction === 'dama'
                                 ? '☆ Optimal (Dama)!'
                                 : '☆ Optimal!'}
@@ -1242,7 +1382,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                               : bestAction === 'ankan'
                                 ? 'Ankan better'
                                 : bestAction === 'riichi'
-                                  ? 'Riichi better'
+                                  ? `${riichiLabel} better`
                                   : 'Dama better'}{' '}
                             ·
                           </span>
@@ -1336,7 +1476,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                   : yourAction === 'ankan'
                                     ? '★ ANKAN'
                                     : yourAction === 'riichi'
-                                      ? '★ RIICHI'
+                                      ? currentTurnDoubleRiichi
+                                        ? '★ D. RIICHI'
+                                        : '★ RIICHI'
                                       : yourAction === 'dama'
                                         ? '★ DAMA'
                                         : '★ YOU'
@@ -1345,7 +1487,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                   : bestAction === 'ankan'
                                     ? 'ANKAN?'
                                     : bestAction === 'riichi'
-                                      ? 'RIICHI?'
+                                      ? currentTurnDoubleRiichi
+                                        ? 'D. RIICHI?'
+                                        : 'RIICHI?'
                                       : 'DAMA?'
                               : isYou
                                 ? yourAction === 'kita'
@@ -1353,7 +1497,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                   : yourAction === 'ankan'
                                     ? 'ANKAN'
                                     : yourAction === 'riichi'
-                                      ? 'RIICHI'
+                                      ? currentTurnDoubleRiichi
+                                        ? 'D. RIICHI'
+                                        : 'RIICHI'
                                       : yourAction === 'dama'
                                         ? 'DAMA'
                                         : 'YOU'
@@ -1362,7 +1508,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                   : bestAction === 'ankan'
                                     ? 'BEST·槓'
                                     : bestAction === 'riichi'
-                                      ? 'BEST·R'
+                                      ? currentTurnDoubleRiichi
+                                        ? 'BEST·DR'
+                                        : 'BEST·R'
                                       : bestAction === 'dama'
                                         ? 'BEST·D'
                                         : 'BEST'}
@@ -1398,7 +1546,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                   </h3>
                   <p className="text-[11px] opacity-70">
                     {currentTurn.was_riichi_locked
-                      ? 'Hand locked by Riichi'
+                      ? handDeclaredDoubleRiichi
+                        ? `Hand locked by ${t('mahjong:ev_double_riichi_badge')}`
+                        : 'Hand locked by Riichi'
                       : analyzingTurn
                         ? t('mahjong:engine_computing')
                         : currentEnriched && currentAnalysis
@@ -1408,9 +1558,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                 : bestAction === 'ankan' && currentEnriched.bestAnkan
                                   ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(currentEnriched.bestAnkan.tile.kind, false)})`
                                   : bestAction === 'riichi'
-                                    ? ' (Riichi)'
+                                    ? ` (${riichiLabel})`
                                     : bestAction === 'dama'
-                                      ? ' (Dama)'
+                                      ? ` (${t('mahjong:ev_dama_badge')})`
                                       : ''
                             }`
                           : 'Select a turn to analyze'}
@@ -1561,7 +1711,11 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 font-bold">
                             <Flame className="h-3.5 w-3.5 text-rose-400" />
-                            <span>{t('mahjong:riichi_modal_title')}</span>
+                            <span>
+                              {currentTurnDoubleRiichi
+                                ? t('mahjong:riichi_modal_title_double')
+                                : t('mahjong:riichi_modal_title')}
+                            </span>
                             <span className="font-mono text-emerald-200">
                               ({kindToMpsz(targetTile.kind, targetTile.is_red)})
                             </span>
@@ -1574,12 +1728,14 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
                               rd.recommend_riichi
-                                ? 'bg-rose-500/25 border border-rose-400/50 text-rose-200'
+                                ? currentTurnDoubleRiichi
+                                  ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200'
+                                  : 'bg-rose-500/25 border border-rose-400/50 text-rose-200'
                                 : 'bg-sky-500/25 border border-sky-400/50 text-sky-200'
                             }`}
                           >
                             {rd.recommend_riichi
-                              ? `Recommend Riichi (+${diffPts.toLocaleString()} EV)`
+                              ? `Recommend ${riichiLabel} (+${diffPts.toLocaleString()} EV)`
                               : `Recommend Dama (+${diffPts.toLocaleString()} EV)`}
                           </span>
                         </div>
@@ -1593,7 +1749,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             }`}
                           >
                             <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase opacity-80">
-                              <span>Riichi</span>
+                              <span>{riichiLabel}</span>
                               {isChosenTarget && currentTurn.declared_riichi && (
                                 <span className="rounded bg-white/20 px-1 py-0.5 text-[9px] text-white">
                                   YOU
@@ -1643,7 +1799,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                 secondaryChosenRiichiComp.cand.discard.is_red,
                               )}
                             </span>{' '}
-                            ({currentTurn.declared_riichi ? 'Riichi' : 'Dama'}): Riichi{' '}
+                            ({currentTurn.declared_riichi ? riichiLabel : 'Dama'}): {riichiLabel}{' '}
                             <span className="font-semibold">
                               {Math.round(
                                 secondaryChosenRiichiComp.riichiDecision.riichi_ev,
@@ -1670,6 +1826,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         <th className="py-1.5 pe-2 text-right">{t('mahjong:col_ev')}</th>
                         <th className="py-1.5 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
                         <th className="py-1.5 pe-2 text-right">{t('mahjong:col_tenpai_prob')}</th>
+                        <th className="py-1.5 pe-2 text-right">{t('mahjong:col_avg_score')}</th>
                         <th className="py-1.5">
                           <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
                         </th>
@@ -1802,6 +1959,29 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                     ? `${(kita.tenpai_prob * 100).toFixed(1)}%`
                                     : '—'}
                                 </td>
+                                <td className="py-1.5 pe-2 text-right">
+                                  {kita.ev_computed && kita.avg_win_score > 0 ? (
+                                    <AvgWinPopover
+                                      avgWinScore={kita.avg_win_score}
+                                      action="kita"
+                                      tile={{ kind: TILE_NORTH, is_red: false }}
+                                      cacheKey={`${reviewExplainContextKey}:kita:30`}
+                                      loadBreakdown={() =>
+                                        explainReviewTurnYaku(
+                                          'kita',
+                                          { kind: TILE_NORTH, is_red: false },
+                                          null,
+                                        )
+                                      }
+                                      theme={settings.theme}
+                                      tileSet={settings.tileSet}
+                                      indicesMode={settings.tileIndices}
+                                      colorblindMarkers={settings.colorblindMarkers}
+                                    />
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
                                 <td className="py-1.5 text-[11px] opacity-80">
                                   {t('mahjong:kita_ukeire_note')}
                                 </td>
@@ -1873,6 +2053,25 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                     ? `${(ankan.tenpai_prob * 100).toFixed(1)}%`
                                     : '—'}
                                 </td>
+                                <td className="py-1.5 pe-2 text-right">
+                                  {ankan.ev_computed && ankan.avg_win_score > 0 ? (
+                                    <AvgWinPopover
+                                      avgWinScore={ankan.avg_win_score}
+                                      action="ankan"
+                                      tile={ankan.tile}
+                                      cacheKey={`${reviewExplainContextKey}:ankan:${ankan.tile.kind}`}
+                                      loadBreakdown={() =>
+                                        explainReviewTurnYaku('ankan', ankan.tile, null)
+                                      }
+                                      theme={settings.theme}
+                                      tileSet={settings.tileSet}
+                                      indicesMode={settings.tileIndices}
+                                      colorblindMarkers={settings.colorblindMarkers}
+                                    />
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
                                 <td className="py-1.5 text-[11px] opacity-80">
                                   {t('mahjong:ankan_ukeire_note')}
                                 </td>
@@ -1928,14 +2127,16 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                         }`}
                                         title={
                                           yourAction === 'riichi'
-                                            ? 'Your play: Declared Riichi'
+                                            ? `Your play: Declared ${riichiLabel}`
                                             : yourAction === 'dama'
                                               ? 'Your play: Stayed Dama'
                                               : 'Your discard'
                                         }
                                       >
                                         {yourAction === 'riichi'
-                                          ? 'YOU·R'
+                                          ? currentTurnDoubleRiichi
+                                            ? 'YOU·DR'
+                                            : 'YOU·R'
                                           : yourAction === 'dama'
                                             ? 'YOU·D'
                                             : 'YOU'}
@@ -1943,14 +2144,16 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                     )}
                                     {rd && recommendedAction !== 'discard' && (
                                       <span
-                                        className={`rounded px-1 py-0.5 text-[9px] font-extrabold leading-none ${
+                                        className={`whitespace-nowrap rounded px-1 py-0.5 text-[9px] font-extrabold leading-none ${
                                           recommendedAction === 'riichi'
-                                            ? 'border border-rose-400/50 bg-rose-500/20 text-rose-200'
+                                            ? currentTurnDoubleRiichi
+                                              ? 'border border-amber-400/60 bg-amber-500/20 text-amber-200'
+                                              : 'border border-rose-400/50 bg-rose-500/20 text-rose-200'
                                             : 'border border-sky-400/50 bg-sky-500/20 text-sky-200'
                                         }`}
-                                        title={`Riichi: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs Dama: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
+                                        title={`${riichiLabel}: ${Math.round(rd.riichi_ev).toLocaleString()} pts vs Dama: ${Math.round(rd.dama_ev).toLocaleString()} pts`}
                                       >
-                                        {recommendedAction === 'riichi' ? 'Riichi' : 'Dama'}
+                                        {recommendedAction === 'riichi' ? riichiLabel : 'Dama'}
                                       </span>
                                     )}
                                   </div>
@@ -2001,7 +2204,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                     )}
                                     {chosenStanceDiffers && currentEnriched.chosenEv !== null && (
                                       <div className="text-[10px] text-amber-300">
-                                        {yourAction === 'riichi' ? 'Riichi' : 'Dama'}:{' '}
+                                        {yourAction === 'riichi' ? riichiLabel : 'Dama'}:{' '}
                                         {Math.round(currentEnriched.chosenEv).toLocaleString()}
                                       </div>
                                     )}
@@ -2017,6 +2220,31 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                               </td>
                               <td className="py-1.5 pe-2 text-right">
                                 {cand.ev_computed ? `${(cand.tenpai_prob * 100).toFixed(1)}%` : '—'}
+                              </td>
+                              <td className="py-1.5 pe-2 text-right">
+                                {cand.ev_computed && item.effectiveAvgWinScore > 0 ? (
+                                  <AvgWinPopover
+                                    avgWinScore={item.effectiveAvgWinScore}
+                                    action="discard"
+                                    tile={cand.discard}
+                                    cacheKey={`${reviewExplainContextKey}:discard:${tileKey(cand.discard)}:${
+                                      rd ? (rd.recommend_riichi ? 'r' : 'd') : 'auto'
+                                    }`}
+                                    loadBreakdown={() =>
+                                      explainReviewTurnYaku(
+                                        'discard',
+                                        cand.discard,
+                                        rd ? !rd.recommend_riichi : null,
+                                      )
+                                    }
+                                    theme={settings.theme}
+                                    tileSet={settings.tileSet}
+                                    indicesMode={settings.tileIndices}
+                                    colorblindMarkers={settings.colorblindMarkers}
+                                  />
+                                ) : (
+                                  '—'
+                                )}
                               </td>
                               <td className="py-1.5">
                                 <UkeirePopover

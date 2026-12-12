@@ -18,6 +18,8 @@ import {
   type CustomScenario,
   type DealtHand,
   type DiscardAnalysis,
+  type DiscardYakuBreakdown,
+  type ExplainActionKind,
   type HandRecord,
   type PracticeMode,
   type RiichiAnkanDecisionResult,
@@ -65,6 +67,7 @@ interface GameSnapshot {
   lastDrawWasRinshan: boolean;
   ippatsuCanceled: boolean;
   riichi: boolean;
+  riichiIsDouble: boolean;
   riichiFuriten: boolean;
   riichiTurn: number | null;
   tenpaiTurn: number | null;
@@ -91,6 +94,7 @@ interface PlayViewProps {
   onNotify: (msg: string) => void;
   onHandSaved: (saved: HandRecord) => void;
   onReviewRecord: (record: HandRecord) => void;
+  onLiveStateChange?: (snapshot: CustomScenario | null) => void;
   lastSavedRecord: HandRecord | null;
 }
 
@@ -111,6 +115,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   onNotify,
   onHandSaved,
   onReviewRecord,
+  onLiveStateChange,
   lastSavedRecord,
 }) => {
   const { t } = useTranslation(['mahjong', 'common', 'yaku']);
@@ -381,6 +386,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           lastDrawWasRinshan: false,
           ippatsuCanceled: false,
           riichi: false,
+          riichiIsDouble: false,
           riichiFuriten: false,
           riichiTurn: null,
           tenpaiTurn: sh <= 0 ? sc.turn : null,
@@ -443,6 +449,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         lastDrawWasRinshan: false,
         ippatsuCanceled: false,
         riichi: false,
+        riichiIsDouble: false,
         riichiFuriten: false,
         riichiTurn: null,
         tenpaiTurn: sh <= 0 ? 1 : null,
@@ -485,6 +492,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
     settings.rules.sanma,
     settings.rules.sanma_kita,
   ]);
+
+  // Report current live table state so Hand Editor opens with the active hand & river
+  useEffect(() => {
+    if (!onLiveStateChange) return;
+    if (!game || !dealt) {
+      onLiveStateChange(null);
+      return;
+    }
+    const maxTurns = Math.max(1, Math.min(24, settings.rules.max_turns || 18));
+    const liveHand = game.drawn ? [...game.hand13, game.drawn] : [...game.hand13];
+    const liveDiscards = game.discards.slice(0, Math.max(0, maxTurns - 1)).map((d) => d.tile);
+    onLiveStateChange({
+      hand: liveHand,
+      dora_indicators: [dealt.dora_indicator],
+      discards: liveDiscards,
+      turn: Math.min(maxTurns, liveDiscards.length + 1),
+      kita_count: game.kitaTiles.length > 0 ? game.kitaTiles.length : undefined,
+      sanma: Boolean(settings.rules.sanma),
+    });
+  }, [dealt, game, onLiveStateChange, settings.rules.max_turns, settings.rules.sanma]);
 
   // Explicit reset triggered from header logo (clears sticky Quiz mode & deals fresh hand)
   useEffect(() => {
@@ -1102,6 +1129,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
         ? game.riichiFuriten
         : canRiichi && Boolean(chosenCandidate?.is_furiten);
       const nextRiichiTurn = canRiichi ? game.turn : game.riichiTurn;
+      const nextRiichiIsDouble = canRiichi
+        ? settings.rules.double_riichi &&
+          game.turn === 1 &&
+          game.kitaTiles.length === 0 &&
+          game.ankans.length === 0
+        : game.riichiIsDouble;
       const nextTenpaiTurn = game.tenpaiTurn ?? (postShanten === 0 ? game.turn : null);
 
       const nextTurn = game.turn + 1;
@@ -1123,6 +1156,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           lastDrawWasRinshan: false,
           ippatsuCanceled: game.ippatsuCanceled,
           riichi: nextRiichi,
+          riichiIsDouble: nextRiichiIsDouble,
           riichiFuriten: nextRiichiFuriten,
           riichiTurn: nextRiichiTurn,
           tenpaiTurn: nextTenpaiTurn,
@@ -1153,7 +1187,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           dora_indicators: activeDoraIndicators.map((d) => d.kind),
           uradora_indicators: activeUradoraIndicators.map((u) => u.kind),
           is_riichi: nextRiichi,
-          is_double_riichi: nextRiichi && nextRiichiTurn === 1,
+          is_double_riichi: nextRiichiIsDouble,
           is_ippatsu: isIppatsu,
           is_haitei: nextTurn === maxDraws,
           is_rinshan: false,
@@ -1178,6 +1212,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           lastDrawWasRinshan: false,
           ippatsuCanceled: game.ippatsuCanceled,
           riichi: nextRiichi,
+          riichiIsDouble: nextRiichiIsDouble,
           riichiFuriten: nextRiichiFuriten,
           riichiTurn: nextRiichiTurn,
           tenpaiTurn: nextTenpaiTurn ?? nextTurn,
@@ -1204,6 +1239,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         lastDrawWasRinshan: false,
         ippatsuCanceled: game.ippatsuCanceled,
         riichi: nextRiichi,
+        riichiIsDouble: nextRiichiIsDouble,
         riichiFuriten: nextRiichiFuriten,
         riichiTurn: nextRiichiTurn,
         tenpaiTurn: nextTenpaiTurn,
@@ -1363,7 +1399,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         dora_indicators: activeDoraIndicators.map((d) => d.kind),
         uradora_indicators: activeUradoraIndicators.map((u) => u.kind),
         is_riichi: game.riichi,
-        is_double_riichi: game.riichi && game.riichiTurn === 1,
+        is_double_riichi: game.riichiIsDouble,
         is_ippatsu: false, // Self-Kita + Rinshan draw never stacks with Ippatsu
         is_haitei: false,
         is_rinshan: true,
@@ -1828,6 +1864,130 @@ export const PlayView: React.FC<PlayViewProps> = ({
     return computeRemainingCounts(hand14, vis);
   }, [activeDoraIndicators, dealt, game, hand14, lockedAnkanFlat]);
 
+  const explainContextKey = useMemo(() => {
+    if (!game || !dealt) return '';
+    return [
+      'play',
+      game.dealId,
+      dealt.seed,
+      game.turn,
+      game.kitaTiles.length,
+      game.ankans.length,
+      settings.evModel,
+      settings.deepTegawari ? '1' : '0',
+      settings.maxCacheStates,
+      settings.rules.preset,
+      settings.rules.sanma ? '3p' : '4p',
+      settings.rules.round_wind,
+      settings.rules.seat_wind,
+      settings.furitenAware ? settings.furitenK : '0',
+      settings.realisticRon ? '1' : '0',
+      settings.realisticFuriten ? '1' : '0',
+      settings.realisticCutoff ? '1' : '0',
+      settings.realisticWaitWeights ? '1' : '0',
+      settings.realisticSeatAdjustments ? '1' : '0',
+      settings.realisticKRiichi,
+      settings.realisticKDama,
+      settings.realisticIppatsuKeep,
+      settings.assistShantenThreshold,
+      manualEvTurn === game.turn ? 'm' : 'a',
+    ].join(':');
+  }, [dealt, game, manualEvTurn, settings]);
+
+  const handleExplainYaku = useCallback(
+    async (
+      action: ExplainActionKind,
+      tile: Tile,
+      forceDama: boolean | null = null,
+    ): Promise<DiscardYakuBreakdown> => {
+      if (!game || !dealt || !game.drawn) {
+        return {
+          win_prob: 0,
+          avg_win_score: 0,
+          avg_han: 0,
+          avg_dora: 0,
+          avg_akadora: 0,
+          avg_uradora: 0,
+          avg_kita_dora: 0,
+          yaku: [],
+        };
+      }
+      const all14 = [...game.hand13, game.drawn];
+      const doraKinds = activeDoraIndicators.map((d) => d.kind);
+      const { vis, visAka } = buildVisibleStats(
+        activeDoraIndicators,
+        game.discards,
+        game.kitaTiles,
+        lockedAnkanFlat,
+      );
+      const maxEvShanten = Math.max(3, settings.assistShantenThreshold);
+      const evOptions = buildEvOptions(settings, maxEvShanten);
+      return engine.explainDiscardYaku({
+        hand14: all14,
+        action,
+        tile,
+        dora_indicators: doraKinds,
+        visible_outside: vis,
+        visible_akadora: visAka,
+        discarded_kinds: game.discards.map((d) => d.tile.kind),
+        turn: game.turn,
+        kita_dora: game.kitaTiles.length,
+        ankans: lockedAnkanKinds,
+        ankan_akadora: lockedAnkanAka,
+        force_dama: forceDama,
+        rules: settings.rules,
+        options: evOptions,
+      });
+    },
+    [
+      activeDoraIndicators,
+      dealt,
+      engine,
+      game,
+      lockedAnkanAka,
+      lockedAnkanFlat,
+      lockedAnkanKinds,
+      settings,
+    ],
+  );
+
+  const canDoubleRiichiNow = Boolean(
+    settings.rules.double_riichi &&
+    game &&
+    !game.riichi &&
+    game.turn === 1 &&
+    game.kitaTiles.length === 0 &&
+    game.ankans.length === 0,
+  );
+
+  // Right Column: Live Exact Analytical EV Table ("What to Discard?")
+  const discardTableElement = (
+    <DiscardTablePanel
+      settings={settings}
+      analyzing={analyzing}
+      quizLocked={quizLocked}
+      showEvPanel={effectiveShowHints}
+      currentEnriched={currentEnriched}
+      currentRemainingByKind={currentRemainingByKind}
+      isDoubleRiichiEligible={canDoubleRiichiNow}
+      explainContextKey={explainContextKey}
+      onExplainYaku={handleExplainYaku}
+      onToggleShowEvPanel={toggleShowHints}
+      onCallKita={canCallKita ? () => void handleKita() : undefined}
+      onCallAnkan={ankanQuadKinds.length > 0 ? (k) => void handleAnkan(k) : undefined}
+      onSelectDiscard={(tile) => {
+        const tileIdx = hand14.findIndex(
+          (ht) => ht.kind === tile.kind && ht.is_red === tile.is_red,
+        );
+        if (tileIdx >= 0 && game?.finished === 'playing' && !game.riichi) {
+          const declare = riichiArmed;
+          setRiichiArmed(false);
+          void performDiscard(tileIdx, declare);
+        }
+      }}
+    />
+  );
+
   const canCheckRiichi =
     game?.finished === 'playing' &&
     !game.riichi &&
@@ -2109,7 +2269,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
       return {
         label: kindToMpsz(item.cand.discard.kind, item.cand.discard.is_red),
         actionBadge: quizPick.declaredRiichi
-          ? t('mahjong:ev_riichi_badge')
+          ? canDoubleRiichiNow
+            ? t('mahjong:ev_double_riichi_badge')
+            : t('mahjong:ev_riichi_badge')
           : t('mahjong:ev_dama_badge'),
         ev: chosenEv,
         evLoss,
@@ -2123,7 +2285,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       evLoss: item.effectiveEvLoss,
       grade: item.effectiveGrade,
     };
-  }, [currentEnriched, quizPick, t]);
+  }, [canDoubleRiichiNow, currentEnriched, quizPick, t]);
 
   // Build quick lookup map from tileKey -> EnrichedDiscardCandidate for tile hint badges
   // Controlled by the Hide/Show Hints toggle so Auto-Analyze can precompute silently in the background.
@@ -2349,9 +2511,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     : t('mahjong:status_shanten', { count: currentShanten })}
               </span>
               {game?.riichi && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 border border-rose-400/40 px-3 py-1 text-xs font-bold text-rose-200">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-bold ${
+                    game.riichiIsDouble
+                      ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                      : 'bg-rose-500/25 border-rose-400/40 text-rose-200'
+                  }`}
+                >
                   <Flame className="h-3.5 w-3.5" />
-                  {t('mahjong:status_riichi_locked')}
+                  {game.riichiIsDouble
+                    ? t('mahjong:status_double_riichi_locked')
+                    : t('mahjong:status_riichi_locked')}
                 </span>
               )}
               {game?.riichi && game.riichiFuriten && (
@@ -2504,10 +2674,20 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
           {/* Armed Riichi Prompt Banner */}
           {riichiArmed && (
-            <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-rose-400/60 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100">
+            <div
+              className={`mb-2 flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                canDoubleRiichiNow
+                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
+                  : 'border-rose-400/60 bg-rose-500/20 text-rose-100'
+              }`}
+            >
               <span className="inline-flex items-center gap-1.5">
-                <Flame className="h-3.5 w-3.5 text-rose-300" />
-                {t('mahjong:riichi_armed_banner')}
+                <Flame
+                  className={`h-3.5 w-3.5 ${canDoubleRiichiNow ? 'text-amber-300' : 'text-rose-300'}`}
+                />
+                {canDoubleRiichiNow
+                  ? t('mahjong:double_riichi_armed_banner')
+                  : t('mahjong:riichi_armed_banner')}
               </span>
             </div>
           )}
@@ -2658,7 +2838,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-40"
               >
                 <HelpCircle className="h-3.5 w-3.5" />
-                {t('mahjong:btn_riichi_check')}
+                {canDoubleRiichiNow
+                  ? t('mahjong:btn_double_riichi_check')
+                  : t('mahjong:btn_riichi_check')}
               </button>
               <button
                 type="button"
@@ -2679,16 +2861,25 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold text-white shadow transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-35 ${
                   riichiArmed
                     ? 'bg-rose-500 ring-2 ring-amber-300 shadow-lg shadow-rose-500/40'
-                    : 'bg-rose-600 hover:bg-rose-500'
+                    : canDoubleRiichiNow
+                      ? 'bg-rose-600 ring-1 ring-amber-300/80 hover:bg-rose-500'
+                      : 'bg-rose-600 hover:bg-rose-500'
                 }`}
               >
                 {riichiArmed ? (
                   <>
                     <Flame className="h-3.5 w-3.5" />
-                    {t('mahjong:btn_cancel_riichi')}
+                    {canDoubleRiichiNow
+                      ? t('mahjong:btn_cancel_double_riichi')
+                      : t('mahjong:btn_cancel_riichi')}
                   </>
                 ) : (
-                  <>{t('mahjong:btn_declare_riichi')} (↑)</>
+                  <>
+                    {canDoubleRiichiNow
+                      ? t('mahjong:btn_declare_double_riichi')
+                      : t('mahjong:btn_declare_riichi')}{' '}
+                    (↑)
+                  </>
                 )}
               </button>
               {kitaEnabled && (
@@ -2916,27 +3107,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       </div>
 
       {/* Right Column: Live Exact Analytical EV Table ("What to Discard?") */}
-      <DiscardTablePanel
-        settings={settings}
-        analyzing={analyzing}
-        quizLocked={quizLocked}
-        showEvPanel={effectiveShowHints}
-        currentEnriched={currentEnriched}
-        currentRemainingByKind={currentRemainingByKind}
-        onToggleShowEvPanel={toggleShowHints}
-        onCallKita={canCallKita ? () => void handleKita() : undefined}
-        onCallAnkan={ankanQuadKinds.length > 0 ? (k) => void handleAnkan(k) : undefined}
-        onSelectDiscard={(tile) => {
-          const tileIdx = hand14.findIndex(
-            (ht) => ht.kind === tile.kind && ht.is_red === tile.is_red,
-          );
-          if (tileIdx >= 0 && game?.finished === 'playing' && !game.riichi) {
-            const declare = riichiArmed;
-            setRiichiArmed(false);
-            void performDiscard(tileIdx, declare);
-          }
-        }}
-      />
+      {discardTableElement}
 
       {/* What are the odds...? Yaku Chasing Modal */}
       {oddsModalOpen &&
@@ -3011,7 +3182,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
       {/* Riichi vs Dama Judgment Modal */}
       {riichiModal && (
-        <RiichiJudgmentModal decision={riichiModal} onClose={() => setRiichiModal(null)} />
+        <RiichiJudgmentModal
+          decision={riichiModal}
+          isDoubleRiichi={canDoubleRiichiNow}
+          onClose={() => setRiichiModal(null)}
+        />
       )}
     </div>
   );
