@@ -816,7 +816,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-start gap-6 border-t border-white/10 pt-3">
-            <div className="shrink-0">
+            <div className="max-w-full shrink-0">
               <div className="mb-1 flex flex-wrap items-center gap-2 text-xs font-semibold">
                 <span className="opacity-75">
                   {minDoraIndicators > 1 && minDoraIndicators < 5
