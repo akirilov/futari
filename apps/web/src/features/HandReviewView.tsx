@@ -2023,11 +2023,39 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             </div>
                             <div className="text-[10px] opacity-75 flex flex-wrap items-center gap-x-1.5">
                               <span>
-                                {t('mahjong:riichi_win_avg_line', {
+                                {t('mahjong:riichi_win_short', {
                                   win: (rd.riichi_win_prob * 100).toFixed(1),
-                                  avg: Math.round(rd.riichi_avg_win_score).toLocaleString(),
                                 })}
                               </span>
+                              <span>·</span>
+                              {rd.riichi_avg_win_score > 0 ? (
+                                <AvgWinPopover
+                                  avgWinScore={rd.riichi_avg_win_score}
+                                  action="discard"
+                                  tile={primaryRiichiComp.cand.discard}
+                                  cacheKey={`${reviewExplainContextKey}:discard:${tileKey(primaryRiichiComp.cand.discard)}:r`}
+                                  loadBreakdown={() =>
+                                    explainReviewTurnYaku(
+                                      'discard',
+                                      primaryRiichiComp.cand.discard,
+                                      false,
+                                    )
+                                  }
+                                  triggerText={t('mahjong:riichi_avg_short', {
+                                    avg: Math.round(rd.riichi_avg_win_score).toLocaleString(),
+                                  })}
+                                  theme={settings.theme}
+                                  tileSet={settings.tileSet}
+                                  indicesMode={settings.tileIndices}
+                                  colorblindMarkers={settings.colorblindMarkers}
+                                />
+                              ) : (
+                                <span>
+                                  {t('mahjong:riichi_avg_short', {
+                                    avg: Math.round(rd.riichi_avg_win_score).toLocaleString(),
+                                  })}
+                                </span>
+                              )}
                               {Math.round(rd.riichi_stick_cost ?? 0) >= 1 && (
                                 <span className="text-rose-300">
                                   ·{' '}
@@ -2059,11 +2087,39 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             </div>
                             <div className="text-[10px] opacity-75 flex flex-wrap items-center gap-x-1.5">
                               <span>
-                                {t('mahjong:riichi_win_avg_line', {
+                                {t('mahjong:riichi_win_short', {
                                   win: (rd.dama_win_prob * 100).toFixed(1),
-                                  avg: Math.round(rd.dama_avg_win_score).toLocaleString(),
                                 })}
                               </span>
+                              <span>·</span>
+                              {rd.dama_avg_win_score > 0 ? (
+                                <AvgWinPopover
+                                  avgWinScore={rd.dama_avg_win_score}
+                                  action="discard"
+                                  tile={primaryRiichiComp.cand.discard}
+                                  cacheKey={`${reviewExplainContextKey}:discard:${tileKey(primaryRiichiComp.cand.discard)}:d`}
+                                  loadBreakdown={() =>
+                                    explainReviewTurnYaku(
+                                      'discard',
+                                      primaryRiichiComp.cand.discard,
+                                      true,
+                                    )
+                                  }
+                                  triggerText={t('mahjong:riichi_avg_short', {
+                                    avg: Math.round(rd.dama_avg_win_score).toLocaleString(),
+                                  })}
+                                  theme={settings.theme}
+                                  tileSet={settings.tileSet}
+                                  indicesMode={settings.tileIndices}
+                                  colorblindMarkers={settings.colorblindMarkers}
+                                />
+                              ) : (
+                                <span>
+                                  {t('mahjong:riichi_avg_short', {
+                                    avg: Math.round(rd.dama_avg_win_score).toLocaleString(),
+                                  })}
+                                </span>
+                              )}
                               {Math.round(rd.dama_stick_cost ?? 0) >= 1 && (
                                 <span
                                   title={t('mahjong:dama_future_stick_tooltip')}
@@ -2567,6 +2623,21 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                         rd ? !rd.recommend_riichi : null,
                                       )
                                     }
+                                    stanceComparison={
+                                      rd
+                                        ? {
+                                            riichiLabel,
+                                            riichiValue: rd.riichi_avg_win_score,
+                                            damaValue: rd.dama_avg_win_score,
+                                            riichiCacheKey: `${reviewExplainContextKey}:discard:${tileKey(cand.discard)}:r`,
+                                            damaCacheKey: `${reviewExplainContextKey}:discard:${tileKey(cand.discard)}:d`,
+                                            loadRiichi: () =>
+                                              explainReviewTurnYaku('discard', cand.discard, false),
+                                            loadDama: () =>
+                                              explainReviewTurnYaku('discard', cand.discard, true),
+                                          }
+                                        : undefined
+                                    }
                                     theme={settings.theme}
                                     tileSet={settings.tileSet}
                                     indicesMode={settings.tileIndices}
@@ -2593,6 +2664,21 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                         cand.discard,
                                         rd ? !rd.recommend_riichi : null,
                                       )
+                                    }
+                                    stanceComparison={
+                                      rd
+                                        ? {
+                                            riichiLabel,
+                                            riichiValue: rd.riichi_avg_win_score,
+                                            damaValue: rd.dama_avg_win_score,
+                                            riichiCacheKey: `${reviewExplainContextKey}:discard:${tileKey(cand.discard)}:r`,
+                                            damaCacheKey: `${reviewExplainContextKey}:discard:${tileKey(cand.discard)}:d`,
+                                            loadRiichi: () =>
+                                              explainReviewTurnYaku('discard', cand.discard, false),
+                                            loadDama: () =>
+                                              explainReviewTurnYaku('discard', cand.discard, true),
+                                          }
+                                        : undefined
                                     }
                                     theme={settings.theme}
                                     tileSet={settings.tileSet}

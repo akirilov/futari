@@ -2763,6 +2763,328 @@ pub fn analyze_discards(
     )
 }
 
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn eval_dama_dp(
+    solver: &EvSolver<'_>,
+    hand: HandCounts,
+    rem: usize,
+    discarded_mask: u64,
+    kita_dora: u8,
+    dama_cache: &mut FxHashMap<(u128, u64), (f64, f64, f64)>,
+    riichi_cache: &mut FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]>,
+) -> (f64, f64, f64) {
+    if rem == 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let track_fur = solver.tracks_furiten();
+    let mask_key = if track_fur { discarded_mask } else { 0 };
+    let key = (hand.to_u128_key(rem as u8), mask_key);
+    if let Some(&res) = dama_cache.get(&key) {
+        return res;
+    }
+    if dama_cache.len() >= 60_000 {
+        // Bound memory on extreme chinitsu tegawari trees
+        let r_key = (hand.to_u128_key(0), mask_key);
+        let rvec = riichi_cache
+            .entry(r_key)
+            .or_insert_with(|| solver.eval_tenpai_best(&hand, false, discarded_mask, kita_dora));
+        let net = (rvec[rem].expected_score as f64).max(0.0);
+        let gross = net + (rvec[rem].riichi_stick_cost as f64);
+        return (net, gross, rvec[rem].win_prob as f64);
+    }
+
+    let (wall, total_unseen) = solver.wall_for_hand_with_kita(&hand, kita_dora);
+    if total_unseen == 0 {
+        return (0.0, 0.0, 0.0);
+    }
+
+    let is_haitei = rem == 1;
+    let next_rem = rem - 1;
+    let inv_r = 1.0 / (total_unseen as f64);
+    let is_realistic = solver.is_realistic();
+    let realistic_ron = is_realistic && solver.options.realistic_ron;
+    let use_wait_weights = solver.use_wait_weights();
+    let is_furiten =
+        track_fur && is_tenpai_furiten_with_melds(&hand.counts, discarded_mask, solver.ankan_count);
+    let opp_surv = if solver.use_cutoff() {
+        let table_turn = solver.max_turns.saturating_sub(rem) + 1;
+        1.0 - solver.cutoff_hazard(table_turn)
+    } else {
+        1.0
+    };
+
+    // In Realistic mode with Ron enabled, compute opponent Ron win chance on Dama this turn.
+    // Only tiles that yield a valid yaku on closed Ron (`score_hand(..., is_tsumo: false)`) count!
+    let mut ron_turn_prob = 0.0f64;
+    let mut ron_turn_ev = 0.0f64;
+    if realistic_ron && !is_furiten {
+        let k_dama = solver.effective_k_dama();
+        let ron_mult = (k_dama - 1.0).max(0.0);
+        if ron_mult > 1e-9 {
+            let uk = ukeire_with_melds(&hand.counts, &wall, solver.ankan_count);
+            let mut u_ron = 0.0f64;
+            let mut weighted_ron_pts = 0.0f64;
+            let unknown_d = solver.unknown_dama_indicators();
+            for ut in &uk.tiles {
+                let c = ut.kind as usize;
+                let rem_c = ut.remaining;
+                let ron_w = if use_wait_weights {
+                    wait_ron_weight(c, solver.rules)
+                } else {
+                    1.0
+                };
+                let aka_bit = kind_akadora_bit(c);
+                let can_draw_red = solver.rules.akadora
+                    && solver.rules.allows_akadora(c)
+                    && aka_bit != 0
+                    && (hand.akadora & aka_bit) == 0
+                    && (solver.visible_akadora & aka_bit) == 0;
+                let splits: [(u8, bool); 2] = if can_draw_red {
+                    [(1, true), (rem_c - 1, false)]
+                } else {
+                    [(rem_c, false), (0, false)]
+                };
+                for &(w, is_red) in &splits {
+                    if w == 0 {
+                        continue;
+                    }
+                    let mut h14 = hand;
+                    h14.counts[c] += 1;
+                    if is_red {
+                        h14.akadora |= aka_bit;
+                    }
+                    let dora = count_dora_for_with_ankans(
+                        &h14.counts,
+                        solver.locked_ankans_slice(),
+                        solver.dora_indicators,
+                        solver.rules.sanma,
+                        kita_dora,
+                    );
+                    let ctx_r = WinContext {
+                        win_tile: c as u8,
+                        is_tsumo: false,
+                        is_riichi: false,
+                        is_double_riichi: false,
+                        is_ippatsu: false,
+                        is_haitei,
+                        is_rinshan: false,
+                        is_tenhou: false,
+                        dora,
+                        akadora: h14.akadora_count(),
+                        uradora: 0,
+                        kita_dora,
+                        ankans: solver.locked_ankans,
+                        ankan_count: solver.ankan_count,
+                    };
+                    if let Some(pts) = expected_score_with_unknown_indicators(
+                        &h14.counts,
+                        &wall,
+                        &ctx_r,
+                        solver.rules,
+                        unknown_d,
+                    ) {
+                        let w_eff = (w as f64) * ron_w;
+                        u_ron += w_eff;
+                        weighted_ron_pts += w_eff * pts;
+                    }
+                }
+            }
+            if u_ron > 0.0 {
+                let p_r_single = (u_ron * inv_r).min(1.0);
+                ron_turn_prob = 1.0 - (1.0 - p_r_single).powf(ron_mult);
+                ron_turn_ev = ron_turn_prob * (weighted_ron_pts / u_ron);
+            }
+        }
+    }
+
+    // In Solo furiten mode (or Realistic with Ron OFF + Furiten ON), scale direct Dama Tsumo
+    // wins with the same saturation-aware ratio used for furiten Riichi.
+    let dama_win_scale = if !realistic_ron && is_furiten {
+        let uk = ukeire_with_melds(&hand.counts, &wall, solver.ankan_count);
+        let p_stay = if uk.total_count == 0 {
+            0.0
+        } else {
+            let p_step = ((uk.total_count as f64) * inv_r).min(1.0);
+            1.0 - (1.0 - p_step).powi(rem as i32)
+        };
+        let k_val = if is_realistic {
+            solver.effective_k_riichi()
+        } else {
+            solver.options.furiten_k
+        };
+        furiten_penalty_ratio(p_stay, k_val)
+    } else {
+        1.0
+    };
+
+    let mut draw_ev = 0.0f64;
+    let mut draw_gross_ev = 0.0f64;
+    let mut draw_wp = 0.0f64;
+
+    // Baseline tsumogiri staying dama
+    let (stay_ev, stay_gross_ev, stay_wp) = eval_dama_dp(
+        solver,
+        hand,
+        next_rem,
+        discarded_mask,
+        kita_dora,
+        dama_cache,
+        riichi_cache,
+    );
+
+    for c in 0..NUM_TILES {
+        let rem_c = wall[c];
+        if rem_c == 0 || hand.counts[c] >= 4 {
+            continue;
+        }
+        let aka_bit = kind_akadora_bit(c);
+        let can_draw_red = solver.rules.akadora
+            && solver.rules.allows_akadora(c)
+            && aka_bit != 0
+            && (hand.akadora & aka_bit) == 0
+            && (solver.visible_akadora & aka_bit) == 0;
+
+        let splits: [(u8, bool); 2] = if can_draw_red {
+            [(1, true), (rem_c - 1, false)]
+        } else {
+            [(rem_c, false), (0, false)]
+        };
+
+        for &(w, is_red) in &splits {
+            if w == 0 {
+                continue;
+            }
+            let mut h14 = hand;
+            h14.counts[c] += 1;
+            if is_red {
+                h14.akadora |= aka_bit;
+            }
+
+            let sh14 = shanten_with_melds(&h14.counts, solver.ankan_count);
+            if sh14 == -1 {
+                // Win by Dama Tsumo!
+                let dora = count_dora_for_with_ankans(
+                    &h14.counts,
+                    solver.locked_ankans_slice(),
+                    solver.dora_indicators,
+                    solver.rules.sanma,
+                    kita_dora,
+                );
+                let ctx = WinContext {
+                    win_tile: c as u8,
+                    is_tsumo: true,
+                    is_riichi: false,
+                    is_double_riichi: false,
+                    is_ippatsu: false,
+                    is_haitei,
+                    is_rinshan: false,
+                    is_tenhou: false,
+                    dora,
+                    akadora: h14.akadora_count(),
+                    uradora: 0,
+                    kita_dora,
+                    ankans: solver.locked_ankans,
+                    ankan_count: solver.ankan_count,
+                };
+                if let Some(pts) = expected_score_with_unknown_indicators(
+                    &h14.counts,
+                    &wall,
+                    &ctx,
+                    solver.rules,
+                    solver.unknown_dama_indicators(),
+                ) {
+                    let ev_term = (w as f64) * inv_r * pts * dama_win_scale;
+                    draw_ev += ev_term;
+                    draw_gross_ev += ev_term;
+                    draw_wp += (w as f64) * inv_r * dama_win_scale;
+                }
+                continue;
+            }
+
+            // Non-winning draw: consider tsumogiri (stay dama or declare riichi) AND tegawari discards keeping tenpai
+            let mut best_ev = stay_ev;
+            let mut best_gross = stay_gross_ev;
+            let mut best_wp = stay_wp;
+
+            // Also check declaring riichi on the same hand (tsumogiri -> riichi)
+            let self_r_key = (hand.to_u128_key(0), mask_key);
+            let r_self = riichi_cache.entry(self_r_key).or_insert_with(|| {
+                solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
+            });
+            let self_r_ev = r_self[next_rem].expected_score as f64;
+            if self_r_ev > best_ev {
+                best_ev = self_r_ev;
+                best_gross = self_r_ev + (r_self[next_rem].riichi_stick_cost as f64);
+                best_wp = r_self[next_rem].win_prob as f64;
+            }
+
+            // Check tegawari discards (discard d != c keeping tenpai)
+            if next_rem > 0 {
+                for d in 0..NUM_TILES {
+                    if d == c || h14.counts[d] == 0 {
+                        continue;
+                    }
+                    let mut h13 = h14;
+                    h13.counts[d] -= 1;
+                    let d_aka = kind_akadora_bit(d);
+                    if d_aka != 0 && (h13.akadora & d_aka) != 0 && h13.counts[d] == 0 {
+                        h13.akadora &= !d_aka;
+                    }
+                    if shanten_with_melds(&h13.counts, solver.ankan_count) == 0 {
+                        let next_mask = if track_fur {
+                            discarded_mask | (1u64 << d)
+                        } else {
+                            0
+                        };
+                        let next_mask_key = if track_fur { next_mask } else { 0 };
+                        // Option 1: Riichi after tegawari
+                        let rk = (h13.to_u128_key(0), next_mask_key);
+                        let rv = riichi_cache.entry(rk).or_insert_with(|| {
+                            solver.eval_tenpai_riichi(&h13, false, next_mask, kita_dora)
+                        });
+                        let r_ev = rv[next_rem].expected_score as f64;
+                        let r_gross = r_ev + (rv[next_rem].riichi_stick_cost as f64);
+                        let r_wp = rv[next_rem].win_prob as f64;
+                        if r_ev > best_ev {
+                            best_ev = r_ev;
+                            best_gross = r_gross;
+                            best_wp = r_wp;
+                        }
+                        // Option 2: Stay Dama after tegawari (allow up to 6 rem steps deep to keep instant)
+                        if next_rem <= 6 {
+                            let (d_ev, d_gross, d_wp) = eval_dama_dp(
+                                solver,
+                                h13,
+                                next_rem,
+                                next_mask,
+                                kita_dora,
+                                dama_cache,
+                                riichi_cache,
+                            );
+                            if d_ev > best_ev {
+                                best_ev = d_ev;
+                                best_gross = d_gross;
+                                best_wp = d_wp;
+                            }
+                        }
+                    }
+                }
+            }
+
+            draw_ev += (w as f64) * inv_r * best_ev * opp_surv;
+            draw_gross_ev += (w as f64) * inv_r * best_gross * opp_surv;
+            draw_wp += (w as f64) * inv_r * best_wp * opp_surv;
+        }
+    }
+
+    let total_ev = ron_turn_ev + (1.0 - ron_turn_prob) * draw_ev;
+    let total_gross_ev = ron_turn_ev + (1.0 - ron_turn_prob) * draw_gross_ev;
+    let total_wp = ron_turn_prob + (1.0 - ron_turn_prob) * draw_wp;
+
+    dama_cache.insert(key, (total_ev, total_gross_ev, total_wp));
+    (total_ev, total_gross_ev, total_wp)
+}
+
 /// Evaluates **Riichi Judgment (リーチ？)** on a `(13 - 3 * ankans.len())`-tile Tenpai hand
 /// at `turn` with `kita_dora` extracted and `ankans` locked.
 #[allow(clippy::too_many_arguments)]
@@ -2828,335 +3150,11 @@ pub fn evaluate_riichi_decision_full(
     let r_gross_eval = riichi_gross_vec[rem_draws];
 
     // Turn-layered DP for Dama (may win Dama Tsumo/Ron, or improve tenpai / escape furiten & choose Riichi vs Dama)
-    // Cache values are `(net_ev, gross_ev, win_prob)` so `dama_avg_win_score = gross_ev / win_prob`
-    // and `dama_stick_cost = gross_ev - net_ev` (capturing any future tegawari Riichi stick cost).
     let mut dama_cache: FxHashMap<(u128, u64), (f64, f64, f64)> = FxHashMap::default();
-    // Pre-cache riichi evals per (tenpai hand, discarded_mask) for speed
     let mut riichi_cache: FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]> =
         FxHashMap::default();
 
-    fn eval_dama(
-        solver: &EvSolver<'_>,
-        hand: HandCounts,
-        rem: usize,
-        discarded_mask: u64,
-        kita_dora: u8,
-        dama_cache: &mut FxHashMap<(u128, u64), (f64, f64, f64)>,
-        riichi_cache: &mut FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]>,
-    ) -> (f64, f64, f64) {
-        if rem == 0 {
-            return (0.0, 0.0, 0.0);
-        }
-        let track_fur = solver.tracks_furiten();
-        let mask_key = if track_fur { discarded_mask } else { 0 };
-        let key = (hand.to_u128_key(rem as u8), mask_key);
-        if let Some(&res) = dama_cache.get(&key) {
-            return res;
-        }
-        if dama_cache.len() >= 60_000 {
-            // Bound memory on extreme chinitsu tegawari trees
-            let r_key = (hand.to_u128_key(0), mask_key);
-            let rvec = riichi_cache.entry(r_key).or_insert_with(|| {
-                solver.eval_tenpai_best(&hand, false, discarded_mask, kita_dora)
-            });
-            let net = (rvec[rem].expected_score as f64).max(0.0);
-            let gross = net + (rvec[rem].riichi_stick_cost as f64);
-            return (net, gross, rvec[rem].win_prob as f64);
-        }
-
-        let (wall, total_unseen) = solver.wall_for_hand_with_kita(&hand, kita_dora);
-        if total_unseen == 0 {
-            return (0.0, 0.0, 0.0);
-        }
-
-        let is_haitei = rem == 1;
-        let next_rem = rem - 1;
-        let inv_r = 1.0 / (total_unseen as f64);
-        let is_realistic = solver.is_realistic();
-        let realistic_ron = is_realistic && solver.options.realistic_ron;
-        let use_wait_weights = solver.use_wait_weights();
-        let is_furiten = track_fur
-            && is_tenpai_furiten_with_melds(&hand.counts, discarded_mask, solver.ankan_count);
-        let opp_surv = if solver.use_cutoff() {
-            let table_turn = solver.max_turns.saturating_sub(rem) + 1;
-            1.0 - solver.cutoff_hazard(table_turn)
-        } else {
-            1.0
-        };
-
-        // In Realistic mode with Ron enabled, compute opponent Ron win chance on Dama this turn.
-        // Only tiles that yield a valid yaku on closed Ron (`score_hand(..., is_tsumo: false)`) count!
-        let mut ron_turn_prob = 0.0f64;
-        let mut ron_turn_ev = 0.0f64;
-        if realistic_ron && !is_furiten {
-            let k_dama = solver.effective_k_dama();
-            let ron_mult = (k_dama - 1.0).max(0.0);
-            if ron_mult > 1e-9 {
-                let uk = ukeire_with_melds(&hand.counts, &wall, solver.ankan_count);
-                let mut u_ron = 0.0f64;
-                let mut weighted_ron_pts = 0.0f64;
-                let unknown_d = solver.unknown_dama_indicators();
-                for ut in &uk.tiles {
-                    let c = ut.kind as usize;
-                    let rem_c = ut.remaining;
-                    let ron_w = if use_wait_weights {
-                        wait_ron_weight(c, solver.rules)
-                    } else {
-                        1.0
-                    };
-                    let aka_bit = kind_akadora_bit(c);
-                    let can_draw_red = solver.rules.akadora
-                        && solver.rules.allows_akadora(c)
-                        && aka_bit != 0
-                        && (hand.akadora & aka_bit) == 0
-                        && (solver.visible_akadora & aka_bit) == 0;
-                    let splits: [(u8, bool); 2] = if can_draw_red {
-                        [(1, true), (rem_c - 1, false)]
-                    } else {
-                        [(rem_c, false), (0, false)]
-                    };
-                    for &(w, is_red) in &splits {
-                        if w == 0 {
-                            continue;
-                        }
-                        let mut h14 = hand;
-                        h14.counts[c] += 1;
-                        if is_red {
-                            h14.akadora |= aka_bit;
-                        }
-                        let dora = count_dora_for_with_ankans(
-                            &h14.counts,
-                            solver.locked_ankans_slice(),
-                            solver.dora_indicators,
-                            solver.rules.sanma,
-                            kita_dora,
-                        );
-                        let ctx_r = WinContext {
-                            win_tile: c as u8,
-                            is_tsumo: false,
-                            is_riichi: false,
-                            is_double_riichi: false,
-                            is_ippatsu: false,
-                            is_haitei,
-                            is_rinshan: false,
-                            is_tenhou: false,
-                            dora,
-                            akadora: h14.akadora_count(),
-                            uradora: 0,
-                            kita_dora,
-                            ankans: solver.locked_ankans,
-                            ankan_count: solver.ankan_count,
-                        };
-                        if let Some(pts) = expected_score_with_unknown_indicators(
-                            &h14.counts,
-                            &wall,
-                            &ctx_r,
-                            solver.rules,
-                            unknown_d,
-                        ) {
-                            let w_eff = (w as f64) * ron_w;
-                            u_ron += w_eff;
-                            weighted_ron_pts += w_eff * pts;
-                        }
-                    }
-                }
-                if u_ron > 0.0 {
-                    let p_r_single = (u_ron * inv_r).min(1.0);
-                    ron_turn_prob = 1.0 - (1.0 - p_r_single).powf(ron_mult);
-                    ron_turn_ev = ron_turn_prob * (weighted_ron_pts / u_ron);
-                }
-            }
-        }
-
-        // In Solo furiten mode (or Realistic with Ron OFF + Furiten ON), scale direct Dama Tsumo
-        // wins with the same saturation-aware ratio used for furiten Riichi.
-        let dama_win_scale = if !realistic_ron && is_furiten {
-            let uk = ukeire_with_melds(&hand.counts, &wall, solver.ankan_count);
-            let p_stay = if uk.total_count == 0 {
-                0.0
-            } else {
-                let p_step = ((uk.total_count as f64) * inv_r).min(1.0);
-                1.0 - (1.0 - p_step).powi(rem as i32)
-            };
-            let k_val = if is_realistic {
-                solver.effective_k_riichi()
-            } else {
-                solver.options.furiten_k
-            };
-            furiten_penalty_ratio(p_stay, k_val)
-        } else {
-            1.0
-        };
-
-        let mut draw_ev = 0.0f64;
-        let mut draw_gross_ev = 0.0f64;
-        let mut draw_wp = 0.0f64;
-
-        // Baseline tsumogiri staying dama
-        let (stay_ev, stay_gross_ev, stay_wp) = eval_dama(
-            solver,
-            hand,
-            next_rem,
-            discarded_mask,
-            kita_dora,
-            dama_cache,
-            riichi_cache,
-        );
-
-        for c in 0..NUM_TILES {
-            let rem_c = wall[c];
-            if rem_c == 0 || hand.counts[c] >= 4 {
-                continue;
-            }
-            let aka_bit = kind_akadora_bit(c);
-            let can_draw_red = solver.rules.akadora
-                && solver.rules.allows_akadora(c)
-                && aka_bit != 0
-                && (hand.akadora & aka_bit) == 0
-                && (solver.visible_akadora & aka_bit) == 0;
-
-            let splits: [(u8, bool); 2] = if can_draw_red {
-                [(1, true), (rem_c - 1, false)]
-            } else {
-                [(rem_c, false), (0, false)]
-            };
-
-            for &(w, is_red) in &splits {
-                if w == 0 {
-                    continue;
-                }
-                let mut h14 = hand;
-                h14.counts[c] += 1;
-                if is_red {
-                    h14.akadora |= aka_bit;
-                }
-
-                let sh14 = shanten_with_melds(&h14.counts, solver.ankan_count);
-                if sh14 == -1 {
-                    // Win by Dama Tsumo!
-                    let dora = count_dora_for_with_ankans(
-                        &h14.counts,
-                        solver.locked_ankans_slice(),
-                        solver.dora_indicators,
-                        solver.rules.sanma,
-                        kita_dora,
-                    );
-                    let ctx = WinContext {
-                        win_tile: c as u8,
-                        is_tsumo: true,
-                        is_riichi: false,
-                        is_double_riichi: false,
-                        is_ippatsu: false,
-                        is_haitei,
-                        is_rinshan: false,
-                        is_tenhou: false,
-                        dora,
-                        akadora: h14.akadora_count(),
-                        uradora: 0,
-                        kita_dora,
-                        ankans: solver.locked_ankans,
-                        ankan_count: solver.ankan_count,
-                    };
-                    if let Some(pts) = expected_score_with_unknown_indicators(
-                        &h14.counts,
-                        &wall,
-                        &ctx,
-                        solver.rules,
-                        solver.unknown_dama_indicators(),
-                    ) {
-                        let ev_term = (w as f64) * inv_r * pts * dama_win_scale;
-                        draw_ev += ev_term;
-                        draw_gross_ev += ev_term;
-                        draw_wp += (w as f64) * inv_r * dama_win_scale;
-                    }
-                    continue;
-                }
-
-                // Non-winning draw: consider tsumogiri (stay dama or declare riichi) AND tegawari discards keeping tenpai
-                let mut best_ev = stay_ev;
-                let mut best_gross = stay_gross_ev;
-                let mut best_wp = stay_wp;
-
-                // Also check declaring riichi on the same hand (tsumogiri -> riichi)
-                let self_r_key = (hand.to_u128_key(0), mask_key);
-                let r_self = riichi_cache.entry(self_r_key).or_insert_with(|| {
-                    solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
-                });
-                let self_r_ev = r_self[next_rem].expected_score as f64;
-                if self_r_ev > best_ev {
-                    best_ev = self_r_ev;
-                    best_gross = self_r_ev + (r_self[next_rem].riichi_stick_cost as f64);
-                    best_wp = r_self[next_rem].win_prob as f64;
-                }
-
-                // Check tegawari discards (discard d != c keeping tenpai)
-                if next_rem > 0 {
-                    for d in 0..NUM_TILES {
-                        if d == c || h14.counts[d] == 0 {
-                            continue;
-                        }
-                        let mut h13 = h14;
-                        h13.counts[d] -= 1;
-                        let d_aka = kind_akadora_bit(d);
-                        if d_aka != 0 && (h13.akadora & d_aka) != 0 && h13.counts[d] == 0 {
-                            h13.akadora &= !d_aka;
-                        }
-                        if shanten_with_melds(&h13.counts, solver.ankan_count) == 0 {
-                            let next_mask = if track_fur {
-                                discarded_mask | (1u64 << d)
-                            } else {
-                                0
-                            };
-                            let next_mask_key = if track_fur { next_mask } else { 0 };
-                            // Option 1: Riichi after tegawari
-                            let rk = (h13.to_u128_key(0), next_mask_key);
-                            let rv = riichi_cache.entry(rk).or_insert_with(|| {
-                                solver.eval_tenpai_riichi(&h13, false, next_mask, kita_dora)
-                            });
-                            let r_ev = rv[next_rem].expected_score as f64;
-                            let r_gross = r_ev + (rv[next_rem].riichi_stick_cost as f64);
-                            let r_wp = rv[next_rem].win_prob as f64;
-                            if r_ev > best_ev {
-                                best_ev = r_ev;
-                                best_gross = r_gross;
-                                best_wp = r_wp;
-                            }
-                            // Option 2: Stay Dama after tegawari (allow up to 6 rem steps deep to keep instant)
-                            if next_rem <= 6 {
-                                let (d_ev, d_gross, d_wp) = eval_dama(
-                                    solver,
-                                    h13,
-                                    next_rem,
-                                    next_mask,
-                                    kita_dora,
-                                    dama_cache,
-                                    riichi_cache,
-                                );
-                                if d_ev > best_ev {
-                                    best_ev = d_ev;
-                                    best_gross = d_gross;
-                                    best_wp = d_wp;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                draw_ev += (w as f64) * inv_r * best_ev * opp_surv;
-                draw_gross_ev += (w as f64) * inv_r * best_gross * opp_surv;
-                draw_wp += (w as f64) * inv_r * best_wp * opp_surv;
-            }
-        }
-
-        let total_ev = ron_turn_ev + (1.0 - ron_turn_prob) * draw_ev;
-        let total_gross_ev = ron_turn_ev + (1.0 - ron_turn_prob) * draw_gross_ev;
-        let total_wp = ron_turn_prob + (1.0 - ron_turn_prob) * draw_wp;
-
-        dama_cache.insert(key, (total_ev, total_gross_ev, total_wp));
-        (total_ev, total_gross_ev, total_wp)
-    }
-
-    let (dama_ev, dama_gross_ev, dama_wp) = eval_dama(
+    let (dama_ev, dama_gross_ev, dama_wp) = eval_dama_dp(
         &solver,
         *hand13,
         rem_draws,
@@ -4749,6 +4747,378 @@ fn propagate_dp_yaku(
     }
 }
 
+/// Propagates the exact dynamic `eval_dama_dp` tenpai-tegawari policy forward over `rem_draws`,
+/// accumulating both the true winning yaku breakdown (immediate Dama wins + post-tegawari upgrades
+/// and later Riichi declarations) and the final tenpai wait shape distribution.
+#[allow(clippy::type_complexity)]
+fn accumulate_dama_tegawari_yaku(
+    solver: &EvSolver<'_>,
+    hand13: HandCounts,
+    river_mask: u64,
+    kita_dora: u8,
+    rem_draws: usize,
+    acc: &mut YakuAccum,
+) {
+    if rem_draws == 0 {
+        record_tenpai_hand(solver, &hand13, river_mask, kita_dora, 1.0, acc);
+        return;
+    }
+
+    let mut dama_cache: FxHashMap<(u128, u64), (f64, f64, f64)> = FxHashMap::default();
+    let mut riichi_cache: FxHashMap<(u128, u64), [TurnEval; MAX_TURNS_CAP + 1]> =
+        FxHashMap::default();
+    let _ = eval_dama_dp(
+        solver,
+        hand13,
+        rem_draws,
+        river_mask,
+        kita_dora,
+        &mut dama_cache,
+        &mut riichi_cache,
+    );
+
+    let track_fur = solver.tracks_furiten();
+    let is_realistic = solver.is_realistic();
+    let realistic_ron = is_realistic && solver.options.realistic_ron;
+    let use_wait_weights = solver.use_wait_weights();
+    let unknown_d = solver.unknown_dama_indicators();
+
+    let mut frontier: FxHashMap<(u128, u64), (HandCounts, u64, f64)> = FxHashMap::default();
+    let init_mask_key = if track_fur { river_mask } else { 0 };
+    frontier.insert(
+        (hand13.to_u128_key(0), init_mask_key),
+        (hand13, river_mask, 1.0),
+    );
+
+    for rem in (1..=rem_draws).rev() {
+        let next_rem = rem - 1;
+        let is_haitei = rem == 1;
+        let opp_surv = if solver.use_cutoff() {
+            let table_turn = solver.max_turns.saturating_sub(rem) + 1;
+            1.0 - solver.cutoff_hazard(table_turn)
+        } else {
+            1.0
+        };
+        let mut next_frontier: FxHashMap<(u128, u64), (HandCounts, u64, f64)> =
+            FxHashMap::default();
+
+        for (_, (hand, discarded_mask, mass)) in frontier {
+            if mass <= 1e-10 {
+                continue;
+            }
+            let (wall, total_unseen) = solver.wall_for_hand_with_kita(&hand, kita_dora);
+            if total_unseen == 0 {
+                record_tenpai_hand(solver, &hand, discarded_mask, kita_dora, mass, acc);
+                continue;
+            }
+            let inv_r = 1.0 / (total_unseen as f64);
+            let mask_key = if track_fur { discarded_mask } else { 0 };
+            let is_furiten = track_fur
+                && is_tenpai_furiten_with_melds(&hand.counts, discarded_mask, solver.ankan_count);
+
+            // 1. Opponent Dama Ron this turn
+            let mut ron_turn_prob = 0.0f64;
+            if realistic_ron && !is_furiten {
+                let k_dama = solver.effective_k_dama();
+                let ron_mult = (k_dama - 1.0).max(0.0);
+                if ron_mult > 1e-9 {
+                    let uk = ukeire_with_melds(&hand.counts, &wall, solver.ankan_count);
+                    let mut u_ron = 0.0f64;
+                    let mut valid_rons: Vec<(f64, [u8; NUM_TILES], WinContext)> = Vec::new();
+                    for ut in &uk.tiles {
+                        let c = ut.kind as usize;
+                        let rem_c = ut.remaining;
+                        let ron_w = if use_wait_weights {
+                            wait_ron_weight(c, solver.rules)
+                        } else {
+                            1.0
+                        };
+                        let aka_bit = kind_akadora_bit(c);
+                        let can_draw_red = solver.rules.akadora
+                            && solver.rules.allows_akadora(c)
+                            && aka_bit != 0
+                            && (hand.akadora & aka_bit) == 0
+                            && (solver.visible_akadora & aka_bit) == 0;
+                        let splits: [(u8, bool); 2] = if can_draw_red {
+                            [(1, true), (rem_c - 1, false)]
+                        } else {
+                            [(rem_c, false), (0, false)]
+                        };
+                        for &(w, is_red) in &splits {
+                            if w == 0 {
+                                continue;
+                            }
+                            let mut h14 = hand;
+                            h14.counts[c] += 1;
+                            if is_red {
+                                h14.akadora |= aka_bit;
+                            }
+                            let dora = count_dora_for_with_ankans(
+                                &h14.counts,
+                                solver.locked_ankans_slice(),
+                                solver.dora_indicators,
+                                solver.rules.sanma,
+                                kita_dora,
+                            );
+                            let ctx_r = WinContext {
+                                win_tile: c as u8,
+                                is_tsumo: false,
+                                is_riichi: false,
+                                is_double_riichi: false,
+                                is_ippatsu: false,
+                                is_haitei,
+                                is_rinshan: false,
+                                is_tenhou: false,
+                                dora,
+                                akadora: h14.akadora_count(),
+                                uradora: 0,
+                                kita_dora,
+                                ankans: solver.locked_ankans,
+                                ankan_count: solver.ankan_count,
+                            };
+                            if score_hand(&h14.counts, &ctx_r, solver.rules).is_some() {
+                                let w_eff = (w as f64) * ron_w;
+                                u_ron += w_eff;
+                                valid_rons.push((w_eff, h14.counts, ctx_r));
+                            }
+                        }
+                    }
+                    if u_ron > 0.0 {
+                        let p_r_single = (u_ron * inv_r).min(1.0);
+                        ron_turn_prob = 1.0 - (1.0 - p_r_single).powf(ron_mult);
+                        let ron_mass = mass * ron_turn_prob;
+                        record_tenpai_hand(solver, &hand, discarded_mask, kita_dora, ron_mass, acc);
+                        for (w_eff, win_counts, ctx_r) in valid_rons {
+                            acc.record_win(
+                                ron_mass * (w_eff / u_ron),
+                                &win_counts,
+                                &wall,
+                                &ctx_r,
+                                solver.rules,
+                                unknown_d,
+                                0,
+                            );
+                        }
+                    }
+                }
+            }
+
+            let cont_mass = mass * (1.0 - ron_turn_prob);
+            if cont_mass <= 1e-12 {
+                continue;
+            }
+
+            let dama_win_scale = if !realistic_ron && is_furiten {
+                let uk = ukeire_with_melds(&hand.counts, &wall, solver.ankan_count);
+                let p_stay = if uk.total_count == 0 {
+                    0.0
+                } else {
+                    let p_step = ((uk.total_count as f64) * inv_r).min(1.0);
+                    1.0 - (1.0 - p_step).powi(rem as i32)
+                };
+                let k_val = if is_realistic {
+                    solver.effective_k_riichi()
+                } else {
+                    solver.options.furiten_k
+                };
+                furiten_penalty_ratio(p_stay, k_val)
+            } else {
+                1.0
+            };
+
+            let (stay_ev, _, _) = eval_dama_dp(
+                solver,
+                hand,
+                next_rem,
+                discarded_mask,
+                kita_dora,
+                &mut dama_cache,
+                &mut riichi_cache,
+            );
+
+            // 2. Self-draw branches
+            for c in 0..NUM_TILES {
+                let rem_c = wall[c];
+                if rem_c == 0 || hand.counts[c] >= 4 {
+                    continue;
+                }
+                let aka_bit = kind_akadora_bit(c);
+                let can_draw_red = solver.rules.akadora
+                    && solver.rules.allows_akadora(c)
+                    && aka_bit != 0
+                    && (hand.akadora & aka_bit) == 0
+                    && (solver.visible_akadora & aka_bit) == 0;
+                let splits: [(u8, bool); 2] = if can_draw_red {
+                    [(1, true), (rem_c - 1, false)]
+                } else {
+                    [(rem_c, false), (0, false)]
+                };
+
+                for &(w, is_red) in &splits {
+                    if w == 0 {
+                        continue;
+                    }
+                    let draw_p = cont_mass * (w as f64) * inv_r;
+                    let mut h14 = hand;
+                    h14.counts[c] += 1;
+                    if is_red {
+                        h14.akadora |= aka_bit;
+                    }
+
+                    if shanten_with_melds(&h14.counts, solver.ankan_count) == -1 {
+                        record_tenpai_hand(solver, &hand, discarded_mask, kita_dora, draw_p, acc);
+                        let dora = count_dora_for_with_ankans(
+                            &h14.counts,
+                            solver.locked_ankans_slice(),
+                            solver.dora_indicators,
+                            solver.rules.sanma,
+                            kita_dora,
+                        );
+                        let ctx = WinContext {
+                            win_tile: c as u8,
+                            is_tsumo: true,
+                            is_riichi: false,
+                            is_double_riichi: false,
+                            is_ippatsu: false,
+                            is_haitei,
+                            is_rinshan: false,
+                            is_tenhou: false,
+                            dora,
+                            akadora: h14.akadora_count(),
+                            uradora: 0,
+                            kita_dora,
+                            ankans: solver.locked_ankans,
+                            ankan_count: solver.ankan_count,
+                        };
+                        acc.record_win(
+                            draw_p * dama_win_scale,
+                            &h14.counts,
+                            &wall,
+                            &ctx,
+                            solver.rules,
+                            unknown_d,
+                            0,
+                        );
+                        continue;
+                    }
+
+                    if next_rem == 0 {
+                        record_tenpai_hand(solver, &hand, discarded_mask, kita_dora, draw_p, acc);
+                        continue;
+                    }
+
+                    // Determine optimal non-winning action matching `eval_dama_dp`
+                    let mut best_ev = stay_ev;
+                    let mut chosen_riichi = false;
+                    let mut chosen_hand = hand;
+                    let mut chosen_mask = discarded_mask;
+
+                    let self_r_key = (hand.to_u128_key(0), mask_key);
+                    let r_self = riichi_cache.entry(self_r_key).or_insert_with(|| {
+                        solver.eval_tenpai_riichi(&hand, false, discarded_mask, kita_dora)
+                    });
+                    let self_r_ev = r_self[next_rem].expected_score as f64;
+                    if self_r_ev > best_ev {
+                        best_ev = self_r_ev;
+                        chosen_riichi = true;
+                        chosen_hand = hand;
+                        chosen_mask = discarded_mask;
+                    }
+
+                    for d in 0..NUM_TILES {
+                        if d == c || h14.counts[d] == 0 {
+                            continue;
+                        }
+                        let mut h13 = h14;
+                        h13.counts[d] -= 1;
+                        let d_aka = kind_akadora_bit(d);
+                        if d_aka != 0 && (h13.akadora & d_aka) != 0 && h13.counts[d] == 0 {
+                            h13.akadora &= !d_aka;
+                        }
+                        if shanten_with_melds(&h13.counts, solver.ankan_count) == 0 {
+                            let next_mask = if track_fur {
+                                discarded_mask | (1u64 << d)
+                            } else {
+                                0
+                            };
+                            let next_mask_key = if track_fur { next_mask } else { 0 };
+                            let rk = (h13.to_u128_key(0), next_mask_key);
+                            let rv = riichi_cache.entry(rk).or_insert_with(|| {
+                                solver.eval_tenpai_riichi(&h13, false, next_mask, kita_dora)
+                            });
+                            let r_ev = rv[next_rem].expected_score as f64;
+                            if r_ev > best_ev {
+                                best_ev = r_ev;
+                                chosen_riichi = true;
+                                chosen_hand = h13;
+                                chosen_mask = next_mask;
+                            }
+                            if next_rem <= 6 {
+                                let (d_ev, _, _) = eval_dama_dp(
+                                    solver,
+                                    h13,
+                                    next_rem,
+                                    next_mask,
+                                    kita_dora,
+                                    &mut dama_cache,
+                                    &mut riichi_cache,
+                                );
+                                if d_ev > best_ev {
+                                    best_ev = d_ev;
+                                    chosen_riichi = false;
+                                    chosen_hand = h13;
+                                    chosen_mask = next_mask;
+                                }
+                            }
+                        }
+                    }
+
+                    let cutoff_p = draw_p * (1.0 - opp_surv);
+                    if cutoff_p > 1e-12 {
+                        record_tenpai_hand(solver, &hand, discarded_mask, kita_dora, cutoff_p, acc);
+                    }
+                    let surv_p = draw_p * opp_surv;
+                    if surv_p <= 1e-12 {
+                        continue;
+                    }
+                    if chosen_riichi {
+                        record_tenpai_hand(
+                            solver,
+                            &chosen_hand,
+                            chosen_mask,
+                            kita_dora,
+                            surv_p,
+                            acc,
+                        );
+                        accumulate_tenpai_yaku(
+                            solver,
+                            &chosen_hand,
+                            false,
+                            chosen_mask,
+                            kita_dora,
+                            next_rem,
+                            Some(false),
+                            surv_p,
+                            acc,
+                        );
+                    } else {
+                        let ck = (
+                            chosen_hand.to_u128_key(0),
+                            if track_fur { chosen_mask } else { 0 },
+                        );
+                        next_frontier
+                            .entry(ck)
+                            .and_modify(|e| e.2 += surv_p)
+                            .or_insert((chosen_hand, chosen_mask, surv_p));
+                    }
+                }
+            }
+        }
+
+        frontier = next_frontier;
+    }
+}
+
 /// Computes the exact conditional winning yaku probability breakdown (`P(yaku | win)`, ordered
 /// descending) and average Han/Dora counts for a single candidate action (`Discard`, `Kita`, or
 /// `Ankan`) from `hand14` at `turn`.
@@ -4806,18 +5176,29 @@ pub fn explain_discard_yaku(
             );
             if sh13 <= 0 {
                 let is_daburi_eligible = turn == 1 && clamped_kita == 0 && locked_ankans.is_empty();
-                record_tenpai_hand(&solver, &h13, cand_mask, clamped_kita, 1.0, &mut acc);
-                accumulate_tenpai_yaku(
-                    &solver,
-                    &h13,
-                    is_daburi_eligible,
-                    cand_mask,
-                    clamped_kita,
-                    rem_draws,
-                    force_dama,
-                    1.0,
-                    &mut acc,
-                );
+                if force_dama == Some(true) {
+                    accumulate_dama_tegawari_yaku(
+                        &solver,
+                        h13,
+                        cand_mask,
+                        clamped_kita,
+                        rem_draws,
+                        &mut acc,
+                    );
+                } else {
+                    record_tenpai_hand(&solver, &h13, cand_mask, clamped_kita, 1.0, &mut acc);
+                    accumulate_tenpai_yaku(
+                        &solver,
+                        &h13,
+                        is_daburi_eligible,
+                        cand_mask,
+                        clamped_kita,
+                        rem_draws,
+                        force_dama,
+                        1.0,
+                        &mut acc,
+                    );
+                }
             } else {
                 propagate_dp_yaku(
                     &mut solver,
@@ -6103,9 +6484,9 @@ mod tests {
             exp_5s.yaku
         );
 
-        // 2. Tenpai Dama vs Riichi breakdown (`force_dama: Some(true)` omits Riichi/Ippatsu/Uradora)
+        // 2. Tenpai Immediate Riichi (`force_dama: Some(false)`) vs Dynamic Dama Tegawari (`force_dama: Some(true)`)
         let h14_tenpai = HandCounts::from_mpsz("234m345p456s67m55s1z").unwrap();
-        let exp_dama = explain_discard_yaku(
+        let exp_riichi = explain_discard_yaku(
             &h14_tenpai,
             ExplainActionKind::Discard,
             Tile::normal(27),
@@ -6116,33 +6497,84 @@ mod tests {
             6,
             0,
             &[],
-            Some(true),
+            Some(false),
             &rules,
             &opts,
         );
         assert!(
-            !exp_dama.yaku.iter().any(|y| y.yaku == Yaku::Riichi),
-            "Dama breakdown should not contain Riichi: {:?}",
-            exp_dama.yaku
-        );
-        assert!(exp_dama.avg_uradora.abs() < 1e-9);
-        assert!(
-            exp_dama
+            exp_riichi
                 .yaku
                 .iter()
-                .any(|y| y.yaku == Yaku::Tanyao && y.prob > 0.99),
-            "Tenpai Tanyao+Pinfu hand should show ~100% Tanyao in Dama: {:?}",
-            exp_dama.yaku
+                .any(|y| y.yaku == Yaku::Riichi && y.prob > 0.99),
+            "Immediate Riichi breakdown should show 100% Riichi: {:?}",
+            exp_riichi.yaku
         );
+        // Direct Immediate Riichi (234m345p456s67m55s) is 100% locked on 5m-8m (kinds 4 and 7) with 8 outs
+        assert!((exp_riichi.tenpai_prob - 1.0).abs() < 1e-9);
+        assert_eq!(exp_riichi.waits.len(), 1);
+        assert_eq!(exp_riichi.waits[0].waits, vec![4, 7]);
+        assert!((exp_riichi.waits[0].prob - 1.0).abs() < 1e-9);
+        assert!((exp_riichi.waits[0].avg_remaining - 8.0).abs() < 1e-9);
+        assert!((exp_riichi.avg_wait_outs - 8.0).abs() < 1e-9);
 
-        // 3. Wait breakdown checks:
-        // Direct tenpai (234m345p456s67m55s) waits 100% on 5m-8m (kinds 4 and 7) with 8 outs
-        assert!((exp_dama.tenpai_prob - 1.0).abs() < 1e-9);
-        assert_eq!(exp_dama.waits.len(), 1);
-        assert_eq!(exp_dama.waits[0].waits, vec![4, 7]);
-        assert!((exp_dama.waits[0].prob - 1.0).abs() < 1e-9);
-        assert!((exp_dama.waits[0].avg_remaining - 8.0).abs() < 1e-9);
-        assert!((exp_dama.avg_wait_outs - 8.0).abs() < 1e-9);
+        // Dynamic Dama Tegawari on Turn-13 66m0567p2333789s1s cutting 5p:
+        // must match `evaluate_riichi_decision` dama_win_prob & gross dama_avg_win_score AND discover upgraded waits
+        let h14_dama_teg = HandCounts::from_mpsz("66m0567p2333789s1s").unwrap();
+        let h13_dama_teg = HandCounts::from_mpsz("66m067p12333789s").unwrap();
+        let mut rules_s = Rules::mahjong_soul();
+        rules_s.round_wind = crate::rules::Wind::South;
+        let rd_teg = evaluate_riichi_decision(
+            &h13_dama_teg,
+            &[17],
+            &[0; NUM_TILES],
+            0,
+            1u64 << 13,
+            13,
+            &rules_s,
+            &opts,
+        );
+        let exp_dama_teg = explain_discard_yaku(
+            &h14_dama_teg,
+            ExplainActionKind::Discard,
+            Tile::normal(13), // normal 5p
+            &[17],
+            &[0; NUM_TILES],
+            0,
+            0,
+            13,
+            0,
+            &[],
+            Some(true),
+            &rules_s,
+            &opts,
+        );
+        assert!(
+            (exp_dama_teg.win_prob - rd_teg.dama_win_prob).abs() < 0.005,
+            "Dynamic Dama win_prob mismatch: explain={:.4} vs rd={:.4}",
+            exp_dama_teg.win_prob,
+            rd_teg.dama_win_prob
+        );
+        assert!(
+            (exp_dama_teg.avg_win_score - rd_teg.dama_avg_win_score).abs() < 150.0,
+            "Dynamic Dama gross avg_win mismatch: explain={:.1} vs rd={:.1}",
+            exp_dama_teg.avg_win_score,
+            rd_teg.dama_avg_win_score
+        );
+        assert!(
+            (exp_dama_teg.tenpai_prob - 1.0).abs() < 1e-6,
+            "Dynamic Dama tenpai_prob should conserve total mass = 1.0: {:.6}",
+            exp_dama_teg.tenpai_prob
+        );
+        assert!(
+            exp_dama_teg.waits.len() > 1,
+            "Dynamic Dama tegawari should surface upgraded waits beyond initial 6m/3s: {:?}",
+            exp_dama_teg.waits
+        );
+        assert!(
+            exp_dama_teg.avg_wait_outs > 3.1,
+            "Dynamic Dama tegawari avg_wait_outs should exceed initial 3-out shanpon: {:.2}",
+            exp_dama_teg.avg_wait_outs
+        );
 
         // 1-shanten / tegawari hand (1123456p2405789s cutting 5s): tenpai_prob matches analyzer
         // and wait list is sorted descending by conditional probability

@@ -286,11 +286,35 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] opacity-75">
                         <span>
-                          {t('mahjong:riichi_win_avg_line', {
+                          {t('mahjong:riichi_win_short', {
                             win: (rd.riichi_win_prob * 100).toFixed(1),
-                            avg: Math.round(rd.riichi_avg_win_score).toLocaleString(),
                           })}
                         </span>
+                        <span>·</span>
+                        {onExplainYaku && rd.riichi_avg_win_score > 0 ? (
+                          <AvgWinPopover
+                            avgWinScore={rd.riichi_avg_win_score}
+                            action="discard"
+                            tile={bestItem.cand.discard}
+                            cacheKey={`${explainContextKey}:discard:${tileKey(bestItem.cand.discard)}:r`}
+                            loadBreakdown={() =>
+                              onExplainYaku('discard', bestItem.cand.discard, false)
+                            }
+                            triggerText={t('mahjong:riichi_avg_short', {
+                              avg: Math.round(rd.riichi_avg_win_score).toLocaleString(),
+                            })}
+                            theme={settings.theme}
+                            tileSet={settings.tileSet}
+                            indicesMode={settings.tileIndices}
+                            colorblindMarkers={settings.colorblindMarkers}
+                          />
+                        ) : (
+                          <span>
+                            {t('mahjong:riichi_avg_short', {
+                              avg: Math.round(rd.riichi_avg_win_score).toLocaleString(),
+                            })}
+                          </span>
+                        )}
                         {riichiStick >= 1 && (
                           <span className={isLight ? 'text-rose-700' : 'text-rose-300'}>
                             ·{' '}
@@ -324,11 +348,35 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] opacity-75">
                         <span>
-                          {t('mahjong:riichi_win_avg_line', {
+                          {t('mahjong:riichi_win_short', {
                             win: (rd.dama_win_prob * 100).toFixed(1),
-                            avg: Math.round(rd.dama_avg_win_score).toLocaleString(),
                           })}
                         </span>
+                        <span>·</span>
+                        {onExplainYaku && rd.dama_avg_win_score > 0 ? (
+                          <AvgWinPopover
+                            avgWinScore={rd.dama_avg_win_score}
+                            action="discard"
+                            tile={bestItem.cand.discard}
+                            cacheKey={`${explainContextKey}:discard:${tileKey(bestItem.cand.discard)}:d`}
+                            loadBreakdown={() =>
+                              onExplainYaku('discard', bestItem.cand.discard, true)
+                            }
+                            triggerText={t('mahjong:riichi_avg_short', {
+                              avg: Math.round(rd.dama_avg_win_score).toLocaleString(),
+                            })}
+                            theme={settings.theme}
+                            tileSet={settings.tileSet}
+                            indicesMode={settings.tileIndices}
+                            colorblindMarkers={settings.colorblindMarkers}
+                          />
+                        ) : (
+                          <span>
+                            {t('mahjong:riichi_avg_short', {
+                              avg: Math.round(rd.dama_avg_win_score).toLocaleString(),
+                            })}
+                          </span>
+                        )}
                         {damaStick >= 1 && (
                           <span
                             title={t('mahjong:dama_future_stick_tooltip')}
@@ -712,6 +760,20 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                                   rd ? !rd.recommend_riichi : null,
                                 )
                               }
+                              stanceComparison={
+                                rd
+                                  ? {
+                                      riichiLabel: riichiBadgeLabel,
+                                      riichiValue: rd.riichi_avg_win_score,
+                                      damaValue: rd.dama_avg_win_score,
+                                      riichiCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:r`,
+                                      damaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:d`,
+                                      loadRiichi: () =>
+                                        onExplainYaku('discard', cand.discard, false),
+                                      loadDama: () => onExplainYaku('discard', cand.discard, true),
+                                    }
+                                  : undefined
+                              }
                               theme={settings.theme}
                               tileSet={settings.tileSet}
                               indicesMode={settings.tileIndices}
@@ -742,6 +804,20 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                                   cand.discard,
                                   rd ? !rd.recommend_riichi : null,
                                 )
+                              }
+                              stanceComparison={
+                                rd
+                                  ? {
+                                      riichiLabel: riichiBadgeLabel,
+                                      riichiValue: rd.riichi_avg_win_score,
+                                      damaValue: rd.dama_avg_win_score,
+                                      riichiCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:r`,
+                                      damaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:d`,
+                                      loadRiichi: () =>
+                                        onExplainYaku('discard', cand.discard, false),
+                                      loadDama: () => onExplainYaku('discard', cand.discard, true),
+                                    }
+                                  : undefined
                               }
                               theme={settings.theme}
                               tileSet={settings.tileSet}

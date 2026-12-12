@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.12';
+export const APP_VERSION = '0.6.13';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,18 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.13',
+    date: '2026-12-12',
+    title: 'Dynamic Dama Tegawari Breakdown & Dual-Bar Riichi vs. Dama Popovers',
+    major: [],
+    minor: [
+      'Upgraded `Avg Win` and `Tenpai %` popovers on tenpai rows across Play and Hand Review to stack color-coded red (Riichi) and blue (Dama) bars and percentages side-by-side for instant visual comparison without switching tabs, and made the `Avg` value inside the `RIICHI` and `DAMA` comparison cards directly hoverable.',
+    ],
+    bugfixes: [
+      "Upgraded `explain_discard_yaku` for tenpai Dama hands to propagate the full dynamic `eval_dama_dp` tenpai-tegawari policy (instead of static Dama), so Dama `Avg Win` popovers match the table's gross Avg Win and Dama `Tenpai %` popovers display both initial and tegawari-upgraded waits.",
+    ],
+  },
   {
     version: '0.6.12',
     date: '2026-12-12',
