@@ -1,4 +1,4 @@
-import { tileAkadoraBit, type HandRecord, type Tile, type TurnLogEntry } from './types';
+import { kindToMpsz, tileAkadoraBit, type HandRecord, type Tile, type TurnLogEntry } from './types';
 
 /** Default maximum shanten for analytical EV review. */
 export const MAX_REVIEW_EV_SHANTEN = 3;
@@ -47,6 +47,28 @@ export function ankanAkadoraMask(ankans: readonly (readonly Tile[])[]): number {
     }
   }
   return mask;
+}
+
+/** Builds a 4-tile locked Ankan quad with any red 5 placed in one of the center face-up slots. */
+export function buildAnkanQuad(tile: Tile): Tile[] {
+  const normal: Tile = { kind: tile.kind, is_red: false };
+  if (tile.is_red) {
+    return [normal, { kind: tile.kind, is_red: true }, { ...normal }, { ...normal }];
+  }
+  return [normal, { ...normal }, { ...normal }, { ...normal }];
+}
+
+/** Encodes locked Ankan quads as compact MPSZ (1 tile per quad; red 5s use `0m`/`0p`/`0s`). */
+export function encodeAnkansMpsz(ankans: readonly (readonly Tile[])[]): string {
+  return ankans
+    .filter((q) => q.length > 0)
+    .map((q) =>
+      kindToMpsz(
+        q[0].kind,
+        q.some((t) => t.is_red),
+      ),
+    )
+    .join('');
 }
 
 /** Returns true if a logged turn is eligible for analytical EV evaluation. */

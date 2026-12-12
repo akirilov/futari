@@ -12,6 +12,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { getEngine } from './engine/adapter';
+import { buildAnkanQuad } from './engine/handUtils';
 import {
   getWindSequence,
   parseQuizHash,
@@ -180,21 +181,49 @@ export const App: React.FC = () => {
       const hashQuiz = parseQuizHash(hash);
       if (!hashQuiz) return false;
       try {
-        const [handTiles, doraTiles, discardTiles] = await Promise.all([
+        const [handTiles, doraTiles, discardTiles, ankanTiles] = await Promise.all([
           engine.parseMpsz(hashQuiz.handMpsz),
           engine.parseMpsz(hashQuiz.doraMpsz),
           hashQuiz.discardsMpsz ? engine.parseMpsz(hashQuiz.discardsMpsz) : Promise.resolve([]),
+          hashQuiz.ankansMpsz ? engine.parseMpsz(hashQuiz.ankansMpsz) : Promise.resolve([]),
         ]);
-        if (handTiles.length !== 13 && handTiles.length !== 14) {
-          throw new Error('Shared link hand must contain 13 or 14 tiles.');
+        if (ankanTiles.length > 4) {
+          throw new Error('Shared link contains more than 4 locked Ankans.');
+        }
+        const seenAnkanKinds = new Set<number>();
+        for (const t of ankanTiles) {
+          if (seenAnkanKinds.has(t.kind)) {
+            throw new Error('Shared link contains duplicate Ankan tile kinds.');
+          }
+          seenAnkanKinds.add(t.kind);
+        }
+        const ankanQuads = ankanTiles.map(buildAnkanQuad);
+        const expectedMaxHand = Math.max(2, 14 - 3 * ankanQuads.length);
+        const expectedMinHand = Math.max(1, expectedMaxHand - 1);
+        if (handTiles.length !== expectedMinHand && handTiles.length !== expectedMaxHand) {
+          throw new Error(
+            `Shared link hand must contain ${expectedMinHand} or ${expectedMaxHand} tiles.`,
+          );
         }
         if (discardTiles.length > 24) {
           throw new Error('Shared link contains too many discard tiles.');
         }
+        const doraIndicators = doraTiles.slice(0, 5);
+        const minDoraIndicators = Math.min(5, 1 + ankanQuads.length);
+        if (doraIndicators.length < minDoraIndicators) {
+          throw new Error(
+            `Shared link with ${ankanQuads.length} locked Ankan(s) requires at least ${minDoraIndicators} dora indicators.`,
+          );
+        }
         const isSanma = Boolean(hashQuiz.sanma);
         const kitaCount = isSanma ? Math.max(0, Math.min(4, hashQuiz.kitaCount ?? 0)) : 0;
         const counts = new Array<number>(34).fill(0);
-        for (const tile of [...handTiles, ...doraTiles, ...discardTiles]) {
+        for (const tile of [
+          ...handTiles,
+          ...doraIndicators,
+          ...discardTiles,
+          ...ankanQuads.flat(),
+        ]) {
           counts[tile.kind] += 1;
           if (counts[tile.kind] > 4) {
             throw new Error('Shared link contains more than 4 copies of a tile.');
@@ -228,10 +257,11 @@ export const App: React.FC = () => {
         setExternalScenario({
           scenario: {
             hand: handTiles,
-            dora_indicators: doraTiles.slice(0, 1),
+            dora_indicators: doraIndicators,
             discards: discardTiles,
             turn: hashQuiz.turn,
             kita_count: kitaCount > 0 ? kitaCount : undefined,
+            ankans: ankanQuads.length > 0 ? ankanQuads : undefined,
           },
           quizMode: hashQuiz.quiz,
           nonce: nextScenarioNonce(),

@@ -12,7 +12,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.8';
+export const APP_VERSION = '0.6.9';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +22,19 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.9',
+    date: '2026-12-12',
+    title: 'Hand Editor Ankan & Multiple Open Dora Support',
+    major: [],
+    minor: [
+      'Added full Ankan (0–4 locked quads) and multiple open Dora indicator (1–5) support to the Hand Editor: add Ankans directly from the tile palette or one-click promote any 4-of-a-kind in hand, with dynamic standing hand capacity (14 − 3 × Ankans), required kandora indicator slots (at least 1 + Ankans), and 4-copy/red-5 validation.',
+      'Enabled sharing and loading positions with locked Ankans (`ak=`) and multiple open Dora indicators (`d=`) across Hand Editor, Play, and Turn-by-Turn Hand Review (including opponent-Kan extra open dora independent of player Ankans).',
+    ],
+    bugfixes: [
+      'Fixed a Rinshan Tsumo scoring edge case in Play mode where a Turn-1 Riichi-Ankan could check `riichiTurn === 1` instead of `riichiIsDouble` when scoring Double Riichi.',
+    ],
+  },
   {
     version: '0.6.8',
     date: '2026-12-12',

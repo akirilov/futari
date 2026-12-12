@@ -577,6 +577,7 @@ export interface QuizUrlParams {
   seatWind?: Wind;
   sanma?: boolean;
   kitaCount?: number;
+  ankansMpsz?: string;
 }
 
 export function encodeQuizUrl(params: QuizUrlParams): string {
@@ -594,6 +595,7 @@ export function encodeQuizUrl(params: QuizUrlParams): string {
   if (params.seatWind && params.seatWind !== 'east') sp.set('sw', params.seatWind);
   if (params.sanma) sp.set('s', '1');
   if (params.kitaCount && params.kitaCount > 0) sp.set('k', String(Math.min(4, params.kitaCount)));
+  if (params.ankansMpsz) sp.set('ak', params.ankansMpsz);
   if (params.quiz) sp.set('quiz', '1');
   return `${window.location.origin}${window.location.pathname}#${sp.toString()}`;
 }
@@ -604,7 +606,7 @@ export function parseQuizHash(hash: string): QuizUrlParams | null {
   const sp = new URLSearchParams(clean);
   const handMpsz = (sp.get('h') || '').trim();
   if (!handMpsz || handMpsz.length > 64) return null;
-  const doraMpsz = (sp.get('d') || '1m').trim().slice(0, 16);
+  const doraMpsz = (sp.get('d') || '1m').trim().slice(0, 24);
   const parsedTurn = Math.trunc(Number(sp.get('t') || '6'));
   const turn = Number.isFinite(parsedTurn) ? Math.max(1, Math.min(18, parsedTurn)) : 6;
   const presetRaw = sp.get('p') as RulePreset | null;
@@ -629,7 +631,7 @@ export function parseQuizHash(hash: string): QuizUrlParams | null {
     result.evModel = evRaw;
   }
   const rwRaw = sp.get('rw') as Wind | null;
-  if (rwRaw && ['east', 'south'].includes(rwRaw)) {
+  if (rwRaw && ['east', 'south', 'west', 'north'].includes(rwRaw)) {
     result.roundWind = rwRaw;
   }
   const swRaw = sp.get('sw') as Wind | null;
@@ -642,6 +644,10 @@ export function parseQuizHash(hash: string): QuizUrlParams | null {
   const kitaRaw = Math.trunc(Number(sp.get('k') || '0'));
   if (Number.isFinite(kitaRaw) && kitaRaw > 0) {
     result.kitaCount = Math.min(4, kitaRaw);
+  }
+  const ankansMpsz = (sp.get('ak') || '').trim();
+  if (ankansMpsz && ankansMpsz.length <= 16) {
+    result.ankansMpsz = ankansMpsz;
   }
   return result;
 }

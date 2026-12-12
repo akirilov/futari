@@ -29,7 +29,7 @@ import {
   type TurnActionKind,
   type TurnLogEntry,
 } from '../engine/types';
-import { ankanAkadoraMask, buildVisibleStats } from '../engine/handUtils';
+import { ankanAkadoraMask, buildVisibleStats, encodeAnkansMpsz } from '../engine/handUtils';
 import {
   computeRemainingCounts,
   enrichAnalysisWithRiichi,
@@ -288,7 +288,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
         const drawn =
           handTiles.length >= maxActiveTiles ? handTiles[standingCount] : (d.draws[0] ?? null);
         const doraInd = sc.dora_indicators[0] ?? d.dora_indicator;
-        const presetKandora = sc.dora_indicators.slice(1, 1 + lockedMeldCount);
+        const presetKandora = sc.dora_indicators.slice(1, 5);
+        const initialKanIdx = Math.min(4, Math.max(lockedMeldCount, presetKandora.length));
         const initialKitaCount = effectiveRules.sanma
           ? Math.max(0, Math.min(4, sc.kita_count ?? 0))
           : 0;
@@ -381,7 +382,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           discards: sc.discards.map((tile, idx) => ({ tile, isRiichi: false, turn: idx + 1 })),
           kitaTiles: initialKitaTiles,
           ankans: initialAnkans,
-          kanIdx: lockedMeldCount,
+          kanIdx: initialKanIdx,
           rinshanIdx: 0,
           lastDrawWasRinshan: false,
           ippatsuCanceled: false,
@@ -503,12 +504,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const maxTurns = Math.max(1, Math.min(24, settings.rules.max_turns || 18));
     const liveHand = game.drawn ? [...game.hand13, game.drawn] : [...game.hand13];
     const liveDiscards = game.discards.slice(0, Math.max(0, maxTurns - 1)).map((d) => d.tile);
+    const liveDoraIndicators = [
+      dealt.dora_indicator,
+      ...(dealt.kandora_indicators ?? []).slice(0, game.kanIdx),
+    ];
     onLiveStateChange({
       hand: liveHand,
-      dora_indicators: [dealt.dora_indicator],
+      dora_indicators: liveDoraIndicators,
       discards: liveDiscards,
       turn: Math.min(maxTurns, liveDiscards.length + 1),
       kita_count: game.kitaTiles.length > 0 ? game.kitaTiles.length : undefined,
+      ankans: game.ankans.length > 0 ? game.ankans : undefined,
       sanma: Boolean(settings.rules.sanma),
       round_wind: settings.rules.round_wind,
       seat_wind: settings.rules.seat_wind,
@@ -554,15 +560,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   const activeDoraIndicators = useMemo(() => {
     if (!dealt) return [] as Tile[];
-    const extra = (dealt.kandora_indicators ?? []).slice(0, game?.ankans.length ?? 0);
+    const extra = (dealt.kandora_indicators ?? []).slice(0, game?.kanIdx ?? 0);
     return [dealt.dora_indicator, ...extra];
-  }, [dealt, game?.ankans.length]);
+  }, [dealt, game?.kanIdx]);
 
   const activeUradoraIndicators = useMemo(() => {
     if (!dealt) return [] as Tile[];
-    const extra = (dealt.kan_uradora_indicators ?? []).slice(0, game?.ankans.length ?? 0);
+    const extra = (dealt.kan_uradora_indicators ?? []).slice(0, game?.kanIdx ?? 0);
     return [dealt.uradora_indicator, ...extra];
-  }, [dealt, game?.ankans.length]);
+  }, [dealt, game?.kanIdx]);
 
   const lockedAnkanKinds = useMemo(
     () => (game?.ankans ?? []).map((q) => q[0].kind),
@@ -578,7 +584,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     if (!ankanEnabled || !game || !dealt || game.finished !== 'playing' || !game.drawn) {
       return [] as number[];
     }
-    if (game.riichi || game.ankans.length >= 4) return [];
+    if (game.riichi || game.kanIdx >= 4 || game.ankans.length >= 4) return [];
     if (
       !quizLocked &&
       (game.rinshanIdx >= (dealt.rinshan_draws?.length ?? 0) ||
@@ -1472,7 +1478,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const handleAnkan = useCallback(
     async (tileKind: number) => {
       if (!ankanEnabled || !game || !dealt || game.finished !== 'playing' || !game.drawn) return;
-      if (game.ankans.length >= 4 || lockedAnkanKinds.includes(tileKind)) return;
+      if (game.kanIdx >= 4 || game.ankans.length >= 4 || lockedAnkanKinds.includes(tileKind))
+        return;
       const startDealId = game.dealId;
       const all14 = [...game.hand13, game.drawn];
       const matching = all14.filter((t) => t.kind === tileKind);
@@ -1597,7 +1604,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           dora_indicators: nextDoraIndicators.map((d) => d.kind),
           uradora_indicators: nextUraIndicators.map((u) => u.kind),
           is_riichi: game.riichi,
-          is_double_riichi: game.riichi && game.riichiTurn === 1,
+          is_double_riichi: game.riichiIsDouble,
           is_ippatsu: false, // Own Kan + Rinshan breaks Ippatsu
           is_haitei: false,
           is_rinshan: true,
@@ -2400,15 +2407,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   const handleShareUrl = async (quizMode: boolean) => {
     if (!dealt || !game || hand14.length === 0) return;
-    if (game.ankans.length > 0) {
-      onNotify('Sharing mid-hand positions with locked Ankans is not supported in URLs yet.');
-      return;
-    }
     const handMpsz = game.drawn
       ? `${await engine.formatMpsz(game.hand13)}${kindToMpsz(game.drawn.kind, game.drawn.is_red)}`
       : await engine.formatMpsz(game.hand13);
-    const doraMpsz = kindToMpsz(dealt.dora_indicator.kind, dealt.dora_indicator.is_red);
+    const doraMpsz = activeDoraIndicators.map((d) => kindToMpsz(d.kind, d.is_red)).join('');
     const discardsMpsz = game.discards.map((d) => kindToMpsz(d.tile.kind, d.tile.is_red)).join('');
+    const ankansMpsz = encodeAnkansMpsz(game.ankans);
     const url = encodeQuizUrl({
       handMpsz,
       doraMpsz,
@@ -2422,6 +2426,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       seatWind: settings.rules.seat_wind,
       sanma: settings.rules.sanma || undefined,
       kitaCount: game.kitaTiles.length > 0 ? game.kitaTiles.length : undefined,
+      ankansMpsz: ankansMpsz || undefined,
     });
     try {
       await navigator.clipboard.writeText(url);

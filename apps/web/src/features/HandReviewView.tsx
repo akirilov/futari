@@ -41,6 +41,7 @@ import {
 import {
   ankanAkadoraMask,
   buildVisibleStats,
+  encodeAnkansMpsz,
   isMistakeTurn,
   isTurnAnalyzable,
   MAX_REVIEW_EV_SHANTEN,
@@ -847,10 +848,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const handleShareTurnUrl = async (quiz: boolean) => {
     if (!currentTurn || hand14.length === 0) return;
     const handMpsz = `${await engine.formatMpsz(currentTurn.hand13)}${kindToMpsz(currentTurn.drawn.kind, currentTurn.drawn.is_red)}`;
-    const doraMpsz = kindToMpsz(doraTile.kind, doraTile.is_red);
+    const turnDoraTiles =
+      currentTurn.dora_indicators_before && currentTurn.dora_indicators_before.length > 0
+        ? currentTurn.dora_indicators_before
+        : [doraTile];
+    const doraMpsz = turnDoraTiles.map((d) => kindToMpsz(d.kind, d.is_red)).join('');
     const discardsMpsz = currentTurn.discards_before
       .map((d) => kindToMpsz(d.tile.kind, d.tile.is_red))
       .join('');
+    const ankansMpsz = encodeAnkansMpsz(currentTurn.ankans_before ?? []);
     const url = encodeQuizUrl({
       handMpsz,
       doraMpsz,
@@ -867,6 +873,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         reviewRules.sanma && (currentTurn.kita_count_before ?? 0) > 0
           ? currentTurn.kita_count_before
           : undefined,
+      ankansMpsz: ankansMpsz || undefined,
     });
     try {
       await navigator.clipboard.writeText(url);
