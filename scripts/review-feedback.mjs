@@ -1,3 +1,18 @@
+/**
+ * CLI utility to inspect quarantined feedback reports on disk with terminal-safe text sanitization.
+ *
+ * Usage:
+ *   node scripts/review-feedback.mjs [--status=open|reviewed|resolved]
+ *
+ * Environment variables:
+ *   FUTARI_DATA_DIR  Directory containing `feedback/reports` and `feedback/uploads`
+ *                    (defaults to `apps/server/data`).
+ *
+ * Exit codes:
+ *   0  Printed matching reports (or none found).
+ *   1  Unexpected filesystem error.
+ */
+
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,9 +61,10 @@ async function main() {
   for (const r of reports) {
     const st = sanitizeText(String(r.status || 'open')).toUpperCase();
     const cat = sanitizeText(String(r.category || 'other'));
+    const rid = sanitizeText(String(r.id || ''));
     const title = sanitizeText(String(r.title || ''));
     const desc = sanitizeText(String(r.description || ''), { multiline: true });
-    console.log(`[${st}] ${sanitizeText(String(r.createdAt || ''))} | ${cat} | ${r.id}`);
+    console.log(`[${st}] ${sanitizeText(String(r.createdAt || ''))} | ${cat} | ${rid}`);
     console.log(`  Title:   ${title}`);
     console.log(`  Message: ${desc.replace(/\n/g, '\n           ')}`);
     if (r.contact) console.log(`  Contact: ${sanitizeText(String(r.contact))}`);

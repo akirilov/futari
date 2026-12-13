@@ -1,9 +1,13 @@
+//! Exact Riichi Mahjong hand scoring (standard 4-meld + pair, Chiitoitsu, Kokushi Musou,
+//! Chuuren Poutou, all Yakuman/double-Yakuman variants) and hypergeometric expected score
+//! over unknown dora indicators (Uradora + unflipped Kandora).
+
 use crate::rules::Rules;
 use crate::tile::{
-    indicator_to_dora_for, is_dragon, is_honor, is_simple, is_terminal, is_terminal_or_honor,
-    is_wind, tile_rank, tile_suit, HandCounts, NUM_TILES, TILE_1M, TILE_1P, TILE_1S, TILE_9M,
-    TILE_9P, TILE_9S, TILE_EAST, TILE_GREEN, TILE_NORTH, TILE_RED, TILE_SOUTH, TILE_WEST,
-    TILE_WHITE,
+    indicator_to_dora_for, is_dragon, is_green_tile, is_honor, is_simple, is_terminal,
+    is_terminal_or_honor, is_wind, tile_rank, tile_suit, HandCounts, NUM_TILES, TILE_1M, TILE_1P,
+    TILE_1S, TILE_9M, TILE_9P, TILE_9S, TILE_EAST, TILE_GREEN, TILE_NORTH, TILE_RED, TILE_SOUTH,
+    TILE_WEST, TILE_WHITE,
 };
 use serde::{Deserialize, Serialize};
 
@@ -230,12 +234,6 @@ pub const fn tsumo_total_from_base_for(base: u32, is_dealer: bool, sanma: bool) 
     }
 }
 
-/// Computes total 4-player Tsumo payout from base points `a`.
-#[inline]
-pub const fn tsumo_total_from_base(base: u32, is_dealer: bool) -> u32 {
-    tsumo_total_from_base_for(base, is_dealer, false)
-}
-
 /// Computes total Ron payout from base points `a`.
 #[inline]
 pub const fn ron_total_from_base(base: u32, is_dealer: bool) -> u32 {
@@ -400,6 +398,9 @@ pub fn count_dora(counts: &[u8; NUM_TILES], dora_indicators: &[u8]) -> u8 {
 
 /// Checks if a 14-tile hand is a valid Kokushi Musou win; returns `Some(is_13_wait)`.
 fn check_kokushi(counts: &[u8; NUM_TILES], win_tile: usize) -> Option<bool> {
+    if win_tile >= NUM_TILES || counts[win_tile] == 0 {
+        return None;
+    }
     const YAOCHUU: [usize; 13] = [
         TILE_1M, TILE_9M, TILE_1P, TILE_9P, TILE_1S, TILE_9S, TILE_EAST, TILE_SOUTH, TILE_WEST,
         TILE_NORTH, TILE_WHITE, TILE_GREEN, TILE_RED,
@@ -456,9 +457,67 @@ fn check_chuuren(counts: &[u8; NUM_TILES], win_tile: usize) -> Option<bool> {
     extra_rank.map(|er| er == tile_rank(win_tile))
 }
 
-fn is_green_tile(kind: usize) -> bool {
-    // 2s, 3s, 4s, 6s, 8s, Hatsu (Green dragon)
-    matches!(kind, 19 | 20 | 21 | 23 | 25 | TILE_GREEN)
+/// Appends situational yaku (Menzen Tsumo, Riichi/Double Riichi, Ippatsu, Haitei/Houtei,
+/// Rinshan Kaihou), enforcing Riichi mutual-exclusion rules (`is_rinshan` excludes `is_ippatsu`
+/// and `is_haitei`).
+fn append_situational_yaku(ctx: &WinContext, rules: &Rules, yaku: &mut Vec<YakuEntry>) -> u8 {
+    let mut han = 0u8;
+    let is_rinshan = ctx.is_rinshan && ctx.is_tsumo;
+
+    if ctx.is_tsumo {
+        yaku.push(YakuEntry {
+            yaku: Yaku::MenzenTsumo,
+            han: 1,
+        });
+        han += 1;
+    }
+
+    if ctx.is_riichi {
+        if ctx.is_double_riichi && rules.double_riichi {
+            yaku.push(YakuEntry {
+                yaku: Yaku::DoubleRiichi,
+                han: 2,
+            });
+            han += 2;
+        } else {
+            yaku.push(YakuEntry {
+                yaku: Yaku::Riichi,
+                han: 1,
+            });
+            han += 1;
+        }
+        // Calling Kan/Kita cancels Ippatsu, so Rinshan and Ippatsu are mutually exclusive.
+        if ctx.is_ippatsu && rules.ippatsu && !is_rinshan {
+            yaku.push(YakuEntry {
+                yaku: Yaku::Ippatsu,
+                han: 1,
+            });
+            han += 1;
+        }
+    }
+
+    // Haitei (last live-wall draw) and Rinshan (dead-wall replacement) are mutually exclusive.
+    if ctx.is_haitei && rules.haitei && !is_rinshan {
+        yaku.push(YakuEntry {
+            yaku: if ctx.is_tsumo {
+                Yaku::Haitei
+            } else {
+                Yaku::Houtei
+            },
+            han: 1,
+        });
+        han += 1;
+    }
+
+    if is_rinshan {
+        yaku.push(YakuEntry {
+            yaku: Yaku::RinshanKaihou,
+            han: 1,
+        });
+        han += 1;
+    }
+
+    han
 }
 
 /// Enumerates all valid `(4 - ankans.len())`-meld + 1-pair decompositions of the active closed
@@ -608,11 +667,27 @@ pub fn is_valid_riichi_ankan(
     true
 }
 
+/// Validates whether `Tenhou` is legally eligible (dealer first-draw Tsumo before any calls/Riichi/Kita/Rinshan).
+#[inline]
+fn is_valid_tenhou(ctx: &WinContext, rules: &Rules) -> bool {
+    ctx.is_tenhou
+        && ctx.is_tsumo
+        && rules.is_dealer()
+        && !ctx.is_riichi
+        && !ctx.is_rinshan
+        && ctx.ankan_count == 0
+        && (!rules.kita_enabled() || ctx.kita_dora == 0)
+}
+
 fn score_chiitoitsu(
     counts: &[u8; NUM_TILES],
     ctx: &WinContext,
     rules: &Rules,
 ) -> Option<ScoreResult> {
+    let win_u = ctx.win_tile as usize;
+    if win_u >= NUM_TILES || counts[win_u] == 0 {
+        return None;
+    }
     let mut pair_count = 0u8;
     for &c in counts {
         match c {
@@ -625,11 +700,11 @@ fn score_chiitoitsu(
         return None;
     }
 
-    // Check yakuman eligible on 7 pairs: Tenhou, Tsuuiisou
+    // Check yakuman eligible on 7 pairs: Tenhou (Tsumo-only), Tsuuiisou
     let mut yakuman_yaku = Vec::new();
     let mut yakuman_mult = 0u8;
 
-    if ctx.is_tenhou && rules.is_dealer() {
+    if is_valid_tenhou(ctx, rules) {
         yakuman_yaku.push(YakuEntry {
             yaku: Yaku::Tenhou,
             han: 13,
@@ -663,57 +738,7 @@ fn score_chiitoitsu(
     }
 
     let mut yaku = Vec::with_capacity(8);
-    let mut han = 0u8;
-
-    // Closed tsumo (only on Tsumo, never on Ron)
-    if ctx.is_tsumo {
-        yaku.push(YakuEntry {
-            yaku: Yaku::MenzenTsumo,
-            han: 1,
-        });
-        han += 1;
-    }
-
-    if ctx.is_riichi {
-        if ctx.is_double_riichi && rules.double_riichi {
-            yaku.push(YakuEntry {
-                yaku: Yaku::DoubleRiichi,
-                han: 2,
-            });
-            han += 2;
-        } else {
-            yaku.push(YakuEntry {
-                yaku: Yaku::Riichi,
-                han: 1,
-            });
-            han += 1;
-        }
-        if ctx.is_ippatsu && rules.ippatsu {
-            yaku.push(YakuEntry {
-                yaku: Yaku::Ippatsu,
-                han: 1,
-            });
-            han += 1;
-        }
-    }
-    if ctx.is_haitei && rules.haitei {
-        yaku.push(YakuEntry {
-            yaku: if ctx.is_tsumo {
-                Yaku::Haitei
-            } else {
-                Yaku::Houtei
-            },
-            han: 1,
-        });
-        han += 1;
-    }
-    if ctx.is_rinshan && ctx.is_tsumo {
-        yaku.push(YakuEntry {
-            yaku: Yaku::RinshanKaihou,
-            han: 1,
-        });
-        han += 1;
-    }
+    let mut han = append_situational_yaku(ctx, rules, &mut yaku);
 
     yaku.push(YakuEntry {
         yaku: Yaku::Chiitoitsu,
@@ -806,7 +831,7 @@ fn score_standard_decomp(
     let mut yakuman_yaku = Vec::new();
     let mut yakuman_mult = 0u8;
 
-    if ctx.is_tenhou && ctx.is_tsumo && rules.is_dealer() {
+    if is_valid_tenhou(ctx, rules) {
         yakuman_yaku.push(YakuEntry {
             yaku: Yaku::Tenhou,
             han: 13,
@@ -957,57 +982,7 @@ fn score_standard_decomp(
     let seat_wind_kind = rules.seat_wind.tile_kind();
     let pair_u = pair as usize;
 
-    // Closed tsumo (only on Tsumo, never on Ron)
-    if ctx.is_tsumo {
-        yaku.push(YakuEntry {
-            yaku: Yaku::MenzenTsumo,
-            han: 1,
-        });
-        han += 1;
-    }
-
-    if ctx.is_riichi {
-        if ctx.is_double_riichi && rules.double_riichi {
-            yaku.push(YakuEntry {
-                yaku: Yaku::DoubleRiichi,
-                han: 2,
-            });
-            han += 2;
-        } else {
-            yaku.push(YakuEntry {
-                yaku: Yaku::Riichi,
-                han: 1,
-            });
-            han += 1;
-        }
-        if ctx.is_ippatsu && rules.ippatsu {
-            yaku.push(YakuEntry {
-                yaku: Yaku::Ippatsu,
-                han: 1,
-            });
-            han += 1;
-        }
-    }
-
-    if ctx.is_haitei && rules.haitei {
-        yaku.push(YakuEntry {
-            yaku: if ctx.is_tsumo {
-                Yaku::Haitei
-            } else {
-                Yaku::Houtei
-            },
-            han: 1,
-        });
-        han += 1;
-    }
-
-    if ctx.is_rinshan && ctx.is_tsumo {
-        yaku.push(YakuEntry {
-            yaku: Yaku::RinshanKaihou,
-            han: 1,
-        });
-        han += 1;
-    }
+    han += append_situational_yaku(ctx, rules, &mut yaku);
 
     // Pinfu
     let is_value_pair = is_dragon(pair_u) || pair_u == round_wind_kind || pair_u == seat_wind_kind;
@@ -1337,15 +1312,27 @@ pub fn score_hand(
     rules: &Rules,
 ) -> Option<ScoreResult> {
     let win_tile = ctx.win_tile;
+    if (win_tile as usize) >= NUM_TILES || counts[win_tile as usize] == 0 {
+        return None;
+    }
     let double_val: u8 = if rules.double_yakuman { 2 } else { 1 };
     let ankans = ctx.locked_ankans();
+    // Reject out-of-range, duplicate, or hand-overlapping locked Ankan kinds before decomposing
+    let mut ankan_mask = 0u64;
+    for &ak in ankans {
+        let ku = ak as usize;
+        if ku >= NUM_TILES || counts[ku] > 0 || (ankan_mask & (1u64 << ku)) != 0 {
+            return None;
+        }
+        ankan_mask |= 1u64 << ku;
+    }
 
     // 1. Kokushi Musou & Chiitoitsu (only legal with 0 Kans)
     let mut best: Option<ScoreResult> = if ankans.is_empty() {
         if let Some(is_13_wait) = check_kokushi(counts, win_tile as usize) {
             let mut yaku = Vec::new();
             let mut mult = 0u8;
-            if ctx.is_tenhou && ctx.is_tsumo && rules.is_dealer() {
+            if is_valid_tenhou(ctx, rules) {
                 yaku.push(YakuEntry {
                     yaku: Yaku::Tenhou,
                     han: 13,
@@ -1400,10 +1387,10 @@ pub fn score_hand(
             if let Some(cand) =
                 score_standard_decomp(&full_counts, &melds, pair, WaitKind::Tanki, ctx, rules)
             {
-                if best
-                    .as_ref()
-                    .is_none_or(|b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
-                {
+                if best.as_ref().is_none_or(|b| {
+                    (cand.points, cand.yakuman_mult, cand.han, cand.fu)
+                        > (b.points, b.yakuman_mult, b.han, b.fu)
+                }) {
                     best = Some(cand);
                 }
             }
@@ -1427,10 +1414,10 @@ pub fn score_hand(
             if let Some(w) = wait {
                 if let Some(cand) = score_standard_decomp(&full_counts, &melds, pair, w, ctx, rules)
                 {
-                    if best
-                        .as_ref()
-                        .is_none_or(|b| (cand.points, cand.han, cand.fu) > (b.points, b.han, b.fu))
-                    {
+                    if best.as_ref().is_none_or(|b| {
+                        (cand.points, cand.yakuman_mult, cand.han, cand.fu)
+                            > (b.points, b.yakuman_mult, b.han, b.fu)
+                    }) {
                         best = Some(cand);
                     }
                 }
@@ -1893,5 +1880,70 @@ mod tests {
             &[],
             TILE_1M as u8
         ));
+    }
+
+    #[test]
+    fn test_scoring_edge_guards_tenhou_win_tile_and_mutual_exclusion() {
+        let rules = Rules::mahjong_soul();
+
+        // 1. Chiitoitsu must NOT award Tenhou on Ron
+        let chiitoi = HandCounts::from_mpsz("1133m5577p99s1133z").unwrap();
+        let mut ron_tenhou = base_ctx(TILE_WEST as u8);
+        ron_tenhou.is_tsumo = false;
+        ron_tenhou.is_tenhou = true;
+        let res = score_hand(&chiitoi.counts, &ron_tenhou, &rules).unwrap();
+        assert_eq!(res.yakuman_mult, 0);
+        assert!(!res.yaku.iter().any(|y| y.yaku == Yaku::Tenhou));
+
+        // 2. Chiitoitsu & Kokushi must reject a win_tile not present in hand counts
+        let bad_chiitoi = base_ctx(1); // 2m not in hand
+        assert!(score_hand(&chiitoi.counts, &bad_chiitoi, &rules).is_none());
+        let kokushi = HandCounts::from_mpsz("19m19p19s12345677z").unwrap();
+        let bad_kokushi = base_ctx(4); // 5m not in Kokushi hand
+        assert!(score_hand(&kokushi.counts, &bad_kokushi, &rules).is_none());
+
+        // 3. Rinshan excludes both Ippatsu and Haitei
+        let pinfu_ish = HandCounts::from_mpsz("123m456p789s234m88p").unwrap();
+        let mut excl_ctx = base_ctx(1); // 2m
+        excl_ctx.is_tsumo = true;
+        excl_ctx.is_riichi = true;
+        excl_ctx.is_ippatsu = true;
+        excl_ctx.is_haitei = true;
+        excl_ctx.is_rinshan = true;
+        let excl_res = score_hand(&pinfu_ish.counts, &excl_ctx, &rules).unwrap();
+        assert!(excl_res.yaku.iter().any(|y| y.yaku == Yaku::RinshanKaihou));
+        assert!(!excl_res.yaku.iter().any(|y| y.yaku == Yaku::Ippatsu));
+        assert!(!excl_res.yaku.iter().any(|y| y.yaku == Yaku::Haitei));
+
+        // 4. True Yakuman must beat an equal-point 13+ han Kazoe Yakuman decomposition
+        // 222333444m 555p 66s Tsumo on 4m with 9 dora: Suuankou (ym=1, 48000) vs Tanyao+Iipeikou+9 dora (ym=0, 48000)
+        let suu_vs_kazoe = HandCounts::from_mpsz("222333444m555p66s").unwrap();
+        let mut sk_ctx = base_ctx(3); // 4m
+        sk_ctx.is_tsumo = true;
+        sk_ctx.is_riichi = true;
+        sk_ctx.dora = 9;
+        let sk_res = score_hand(&suu_vs_kazoe.counts, &sk_ctx, &rules).unwrap();
+        assert_eq!(
+            sk_res.yakuman_mult, 1,
+            "True Yakuman must beat Kazoe Yakuman"
+        );
+        assert!(sk_res.yaku.iter().any(|y| y.yaku == Yaku::Suuankou));
+
+        // 5. Tenhou must be rejected after Riichi, Rinshan, Ankan, or 3P Kita; out-of-range ankans must return None (not panic)
+        let mut bad_tenhou = base_ctx(1);
+        bad_tenhou.is_tsumo = true;
+        bad_tenhou.is_tenhou = true;
+        bad_tenhou.is_riichi = true;
+        let bt_res = score_hand(&pinfu_ish.counts, &bad_tenhou, &rules).unwrap();
+        assert!(!bt_res.yaku.iter().any(|y| y.yaku == Yaku::Tenhou));
+
+        let mut bad_ankan = base_ctx(1);
+        bad_ankan.ankans = [99, 0, 0, 0];
+        bad_ankan.ankan_count = 1;
+        assert!(score_hand(&pinfu_ish.counts, &bad_ankan, &rules).is_none());
+
+        // 6. is_honor must reject out-of-range kinds >= 34
+        assert!(!crate::tile::is_honor(34));
+        assert!(!crate::tile::is_honor(999));
     }
 }

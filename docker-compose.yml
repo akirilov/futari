@@ -3,9 +3,11 @@ services:
     build: .
     container_name: futari
     restart: unless-stopped
-    # Expose internal HTTP on all host interfaces (restrict access to nginx via firewall / Tailscale)
+    # Publishes port 8080 dual-stack (IPv4 + IPv6) by default for local/Tailscale/nginx access;
+    # firewall port 8080 to nginx/Tailscale (or set FUTARI_PORT_BIND=127.0.0.1:8080:8080 in .env)
+    # so untrusted hosts cannot reach the container directly with spoofed proxy headers.
     ports:
-      - "8080:8080"
+      - "${FUTARI_PORT_BIND:-8080:8080}"
     environment:
       HOST: "0.0.0.0"
       PORT: "8080"
@@ -13,7 +15,7 @@ services:
       FUTARI_TRUST_PROXY: "true"
       # Allow Docker host gateway IPs (override in .env to include a remote nginx/Tailscale IP if needed)
       FUTARI_TRUSTED_PROXIES: "${FUTARI_TRUSTED_PROXIES:-127.0.0.1,::1,::ffff:127.0.0.1,172.17.0.1,172.18.0.1}"
-      FUTARI_MAX_STORAGE_MB: "250"
+      FUTARI_MAX_STORAGE_MB: "${FUTARI_MAX_STORAGE_MB:-250}"
       # Set a strong random token (>= 32 chars) in .env to enable the Admin Feedback Inbox:
       #   openssl rand -hex 32
       FUTARI_ADMIN_TOKEN: "${FUTARI_ADMIN_TOKEN:-}"
@@ -21,7 +23,9 @@ services:
       - futari_data:/data
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:noexec,nosuid,nodev,size=16m
+    mem_limit: 512m
+    pids_limit: 128
     security_opt:
       - no-new-privileges:true
     cap_drop:

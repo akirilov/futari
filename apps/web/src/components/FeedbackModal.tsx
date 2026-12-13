@@ -1,3 +1,12 @@
+/**
+ * User-facing feedback & bug-report modal (`POST /api/feedback`).
+ *
+ * Security invariants:
+ * - Restricts local preview attachments strictly to PNG/JPEG/WebP rendered via `<img>`.
+ * - Revokes all `blob:` preview URLs on remove, reset, close-after-submit, and unmount.
+ * - Keeps user text strictly in React state (no raw HTML interpolation).
+ */
+
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, ImagePlus, MessageSquarePlus, Send, Trash2, X } from 'lucide-react';
@@ -46,6 +55,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   const [submittedId, setSubmittedId] = useState<string | null>(null);
   const shotsRef = useRef<AttachedShot[]>([]);
   shotsRef.current = shots;
+  const submitAbortRef = useRef<AbortController | null>(null);
+  const openRef = useRef<boolean>(open);
+  openRef.current = open;
 
   const diagnosticContext = {
     route,
@@ -59,49 +71,52 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     appVersion: APP_VERSION,
   };
 
-  const addFiles = useCallback((fileList: FileList | File[]) => {
-    const incoming = Array.from(fileList);
-    const next = [...shotsRef.current];
-    let validationError: string | null = null;
+  const addFiles = useCallback(
+    (fileList: FileList | File[]) => {
+      const incoming = Array.from(fileList);
+      const next = [...shotsRef.current];
+      let validationError: string | null = null;
 
-    for (const file of incoming) {
-      if (next.length >= MAX_FILES) {
-        validationError = `Maximum ${MAX_FILES} screenshots allowed.`;
-        break;
+      for (const file of incoming) {
+        if (next.length >= MAX_FILES) {
+          validationError = t('common:feedback_err_max_files', { max: MAX_FILES });
+          break;
+        }
+        if (!ALLOWED_TYPES.has(file.type)) {
+          validationError = t('common:feedback_err_image_type');
+          continue;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          validationError = t('common:feedback_err_file_size', { name: file.name });
+          continue;
+        }
+        next.push({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2)}`,
+          file,
+          previewUrl: URL.createObjectURL(file),
+        });
       }
-      if (!ALLOWED_TYPES.has(file.type)) {
-        validationError = 'Only PNG, JPEG, and WebP screenshots are supported.';
-        continue;
-      }
-      if (file.size > MAX_FILE_BYTES) {
-        validationError = `"${file.name}" exceeds the 5 MB limit.`;
-        continue;
-      }
-      next.push({
-        id: `${Date.now()}_${Math.random().toString(36).slice(2)}`,
-        file,
-        previewUrl: URL.createObjectURL(file),
-      });
-    }
 
-    setError(validationError);
-    if (next.length !== shotsRef.current.length) {
-      shotsRef.current = next;
-      setShots(next);
-    }
-  }, []);
+      setError(validationError);
+      if (next.length !== shotsRef.current.length) {
+        shotsRef.current = next;
+        setShots(next);
+      }
+    },
+    [t],
+  );
 
   const removeShot = (id: string) => {
-    setShots((prev) => {
-      const target = prev.find((s) => s.id === id);
-      if (target) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((s) => s.id !== id);
-    });
+    const target = shotsRef.current.find((s) => s.id === id);
+    if (target) URL.revokeObjectURL(target.previewUrl);
+    const next = shotsRef.current.filter((s) => s.id !== id);
+    shotsRef.current = next;
+    setShots(next);
   };
 
-  // Support Ctrl+V pasting screenshots directly into the modal!
+  // Support Ctrl+V pasting screenshots while editing (inactive when submitting or on success view)
   useEffect(() => {
-    if (!open) return;
+    if (!open || submittedId || submitting) return;
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -119,17 +134,19 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [addFiles, open]);
+  }, [addFiles, open, submittedId, submitting]);
 
-  // Cleanup preview object URLs cleanly on unmount via ref (no stale closure)
+  // Cleanup preview object URLs & any in-flight request cleanly on unmount
   useEffect(() => {
     return () => {
+      submitAbortRef.current?.abort();
       for (const s of shotsRef.current) URL.revokeObjectURL(s.previewUrl);
     };
   }, []);
 
-  const resetForm = () => {
-    for (const s of shots) URL.revokeObjectURL(s.previewUrl);
+  const resetForm = useCallback(() => {
+    for (const s of shotsRef.current) URL.revokeObjectURL(s.previewUrl);
+    shotsRef.current = [];
     setShots([]);
     setTitle('');
     setDescription('');
@@ -137,21 +154,48 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     setWebsite('');
     setError(null);
     setSubmittedId(null);
-  };
+  }, []);
+
+  const handleClose = useCallback(() => {
+    if (submitting) {
+      submitAbortRef.current?.abort();
+      submitAbortRef.current = null;
+      setSubmitting(false);
+    }
+    if (submittedId) {
+      resetForm();
+    }
+    onClose();
+  }, [onClose, resetForm, submittedId, submitting]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        handleClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleClose, open]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
     if (title.trim().length < 3) {
-      setError('Please enter a short summary (at least 3 characters).');
+      setError(t('common:feedback_err_short_title'));
       return;
     }
     if (description.trim().length < 5) {
-      setError('Please enter a description (at least 5 characters).');
+      setError(t('common:feedback_err_short_desc'));
       return;
     }
 
+    submitAbortRef.current?.abort();
+    const controller = new AbortController();
+    submitAbortRef.current = controller;
     setSubmitting(true);
     try {
       const formData = new FormData();
@@ -170,50 +214,66 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       const res = await fetch('/api/feedback', {
         method: 'POST',
         body: formData,
+        signal: controller.signal,
       });
 
       const payload = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || !openRef.current) return;
       if (!res.ok) {
-        const msg =
+        const baseMsg =
           typeof payload?.error === 'string'
             ? payload.error
-            : `Submission failed (HTTP ${res.status}).`;
-        setError(msg);
+            : t('common:feedback_err_http', { status: res.status });
+        const details = Array.isArray(payload?.details)
+          ? payload.details.filter((d: unknown): d is string => typeof d === 'string').join('; ')
+          : '';
+        setError(details ? `${baseMsg}: ${details}` : baseMsg);
         return;
       }
 
       setSubmittedId(typeof payload?.id === 'string' ? payload.id : 'saved');
-      onNotify('Thank you! Your feedback has been submitted.');
-    } catch {
-      setError(
-        'Could not reach the feedback server (/api/feedback). In local Vite dev mode, start the Futari server to enable submissions.',
-      );
+      onNotify(t('common:feedback_toast_submitted'));
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError' || !openRef.current) return;
+      setError(t('common:feedback_err_network'));
     } finally {
-      setSubmitting(false);
+      if (submitAbortRef.current === controller) {
+        submitAbortRef.current = null;
+        setSubmitting(false);
+      }
     }
   };
 
   if (!open) return null;
 
+  const isLight = settings.theme === 'light';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="feedback-modal-title"
         className="futari-panel max-h-[92vh] w-full max-w-xl overflow-y-auto p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <MessageSquarePlus className="h-5 w-5 text-emerald-400" />
-            <h2 className="text-base font-bold">{t('common:feedback_title')}</h2>
+            <MessageSquarePlus
+              className={`h-5 w-5 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}
+            />
+            <h2 id="feedback-modal-title" className="text-base font-bold">
+              {t('common:feedback_title')}
+            </h2>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label={t('common:btn_close')}
-            className="rounded-lg bg-white/10 p-1.5 hover:bg-white/20"
+            className="rounded-lg bg-[var(--input-bg)] p-1.5 hover:opacity-80"
           >
             <X className="h-4 w-4" />
           </button>
@@ -221,9 +281,13 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
 
         {submittedId ? (
           <div className="space-y-4 py-6 text-center">
-            <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" />
+            <CheckCircle2
+              className={`mx-auto h-12 w-12 ${isLight ? 'text-emerald-600' : 'text-emerald-400'}`}
+            />
             <div>
-              <h3 className="text-base font-bold text-emerald-200">
+              <h3
+                className={`text-base font-bold ${isLight ? 'text-emerald-800' : 'text-emerald-200'}`}
+              >
                 {t('common:feedback_received')}
               </h3>
               <p className="mt-1 text-xs opacity-75">
@@ -252,7 +316,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             </div>
           </div>
         ) : (
-          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5 text-xs">
+          <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-3.5 text-xs">
             {/* Hidden honeypot */}
             <div className="hidden" aria-hidden="true">
               <label>
@@ -353,13 +417,19 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files);
                 }}
                 className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-3.5 text-center transition ${
-                  dragOver ? 'border-emerald-400 bg-emerald-500/15' : 'border-white/15 bg-black/20'
+                  dragOver
+                    ? 'border-emerald-400 bg-emerald-500/15'
+                    : 'border-[var(--border-subtle)] bg-[var(--input-bg)]'
                 }`}
               >
                 <ImagePlus className="mb-1 h-5 w-5 opacity-70" />
                 <span className="opacity-80">
                   {t('common:feedback_drop_hint')}{' '}
-                  <label className="cursor-pointer font-bold text-emerald-300 underline">
+                  <label
+                    className={`cursor-pointer font-bold underline ${
+                      isLight ? 'text-emerald-700' : 'text-emerald-300'
+                    }`}
+                  >
                     {t('common:feedback_browse_files')}
                     <input
                       type="file"
@@ -380,7 +450,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   {shots.map((s) => (
                     <div
                       key={s.id}
-                      className="relative overflow-hidden rounded-lg border border-white/15 bg-black/40"
+                      className="relative overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--input-bg)]"
                     >
                       <img
                         src={s.previewUrl}
@@ -390,7 +460,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                       <button
                         type="button"
                         onClick={() => removeShot(s.id)}
-                        aria-label="Remove screenshot"
+                        aria-label={t('common:feedback_remove_screenshot')}
                         className="absolute top-1 right-1 rounded bg-black/75 p-1 text-rose-300 hover:bg-rose-600 hover:text-white"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -405,7 +475,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             </div>
 
             {/* Diagnostic Context Toggle */}
-            <div className="rounded-lg border border-white/10 bg-white/5 p-2.5">
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--input-bg)] p-2.5">
               <label className="flex cursor-pointer items-center gap-2 font-medium">
                 <input
                   type="checkbox"
@@ -423,7 +493,11 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             </div>
 
             {error && (
-              <div className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-rose-200">
+              <div
+                className={`rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 ${
+                  isLight ? 'text-rose-800' : 'text-rose-200'
+                }`}
+              >
                 {error}
               </div>
             )}
@@ -431,7 +505,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 className="futari-btn-secondary px-4 py-1.5 text-xs"
               >
                 {t('common:btn_cancel')}

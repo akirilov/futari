@@ -1,3 +1,8 @@
+/**
+ * Interactive round/seat wind indicator badge and table-wind progression modal
+ * supporting Fixed, Random, Tonpuu (4P/3P), and Hanchan (4P/3P) match loops.
+ */
+
 import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Crown, RotateCcw, Shuffle, X } from 'lucide-react';
@@ -58,7 +63,7 @@ export const TableWindBadge: React.FC<TableWindBadgeProps> = ({
         {windMode === 'random' && (
           <span
             className="inline-flex items-center gap-1 rounded-full border border-violet-400/50 bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-200"
-            title="Random round & seat wind every hand"
+            title={t('mahjong:wind_random_tooltip')}
           >
             <Shuffle className="h-2.5 w-2.5" aria-hidden="true" />
             {t('mahjong:wind_mode_random')}
@@ -73,8 +78,16 @@ export const TableWindBadge: React.FC<TableWindBadgeProps> = ({
             }`}
             title={
               windMode === 'tonpuu'
-                ? `Tonpuu (East-only): ${kyokuSlot.fullLabel} (${windKyokuIndex + 1}/${seq.length})`
-                : `Hanchan (East-South): ${kyokuSlot.fullLabel} (${windKyokuIndex + 1}/${seq.length})`
+                ? t('mahjong:wind_tonpuu_tooltip', {
+                    label: kyokuSlot.fullLabel,
+                    index: windKyokuIndex + 1,
+                    total: seq.length,
+                  })
+                : t('mahjong:wind_hanchan_tooltip', {
+                    label: kyokuSlot.fullLabel,
+                    index: windKyokuIndex + 1,
+                    total: seq.length,
+                  })
             }
           >
             <span>
@@ -130,7 +143,7 @@ export const TableWindBadge: React.FC<TableWindBadgeProps> = ({
           {isDoubleWind && (
             <span
               className="rounded-full border border-emerald-400/40 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200"
-              title={`${roundName} triplet is worth 2 Han (Round + Seat)`}
+              title={t('mahjong:wind_double_tooltip', { wind: roundName })}
             >
               2×
             </span>
@@ -293,7 +306,11 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
               <button
                 type="button"
                 onClick={() => selectMode('random')}
-                className="inline-flex items-center gap-1 rounded-md border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-200 hover:bg-violet-500/25 cursor-pointer"
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold cursor-pointer ${
+                  theme === 'light'
+                    ? 'border-violet-600/35 bg-violet-100 text-violet-900 hover:bg-violet-200'
+                    : 'border-violet-400/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25'
+                }`}
               >
                 <Shuffle className="h-3 w-3" />
                 {t('mahjong:wind_reroll')}
@@ -303,7 +320,7 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
               <button
                 type="button"
                 onClick={() => selectMode(windMode, true)}
-                className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/10 px-2 py-0.5 text-[11px] font-semibold hover:bg-white/20 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--input-bg)] px-2 py-0.5 text-[11px] font-semibold hover:opacity-85 cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
                 {t('mahjong:wind_restart_e1')}
@@ -355,7 +372,11 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                   }`}
                 >
                   <div className="flex items-center gap-1.5 font-bold">
-                    {opt.id === 'random' && <Shuffle className="h-3.5 w-3.5 text-violet-300" />}
+                    {opt.id === 'random' && (
+                      <Shuffle
+                        className={`h-3.5 w-3.5 ${theme === 'light' ? 'text-violet-700' : 'text-violet-300'}`}
+                      />
+                    )}
                     <span>{opt.label}</span>
                   </div>
                   <div className="mt-0.5 text-[10px] opacity-70">{opt.sub}</div>
@@ -381,13 +402,18 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
                         windKyokuIndex: idx,
                       })
                     }
-                    title={`${slot.fullLabel} — Seat: ${t(`mahjong:wind_${slot.seatWind}`)}`}
+                    title={t('mahjong:wind_slot_tooltip', {
+                      label: slot.fullLabel,
+                      seat: t(`mahjong:wind_${slot.seatWind}`),
+                    })}
                     className={`rounded-md border px-2 py-0.5 text-[11px] font-bold transition cursor-pointer ${
                       isCurrent
                         ? 'border-emerald-400 bg-emerald-500 text-slate-950 shadow'
                         : isPast
-                          ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200/80'
-                          : 'border-white/10 bg-white/5 opacity-70 hover:opacity-100'
+                          ? theme === 'light'
+                            ? 'border-emerald-600/30 bg-emerald-100 text-emerald-900'
+                            : 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200/80'
+                          : 'border-[var(--border-subtle)] bg-[var(--input-bg)] opacity-75 hover:opacity-100'
                     }`}
                   >
                     {slot.shortLabel}
@@ -511,7 +537,10 @@ export const TableWindModal: React.FC<TableWindModalProps> = ({
             <span className="opacity-50">·</span>
             <span>
               {seatName} {t('mahjong:wind_seat_short')} (
-              {isDealer ? `${t('mahjong:wind_dealer')}, 1.5× pts` : t('mahjong:wind_non_dealer')})
+              {isDealer
+                ? `${t('mahjong:wind_dealer')}, 1.5× ${t('mahjong:unit_pts')}`
+                : t('mahjong:wind_non_dealer')}
+              )
             </span>
           </div>
           <div className="text-[11px] opacity-75">

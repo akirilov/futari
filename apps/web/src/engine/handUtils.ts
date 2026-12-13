@@ -1,3 +1,8 @@
+/**
+ * Pure tile, visibility-accounting, Ankan-quad, and turn-log grading utilities shared by
+ * PlayView, HandReviewView, HandEditorView, and DetailedAnalysisView.
+ */
+
 import { kindToMpsz, tileAkadoraBit, type HandRecord, type Tile, type TurnLogEntry } from './types';
 
 /** Default maximum shanten for analytical EV review. */

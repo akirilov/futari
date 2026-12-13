@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -24,11 +27,11 @@ jobs:
       - name: Check rustfmt
         run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run Rust unit tests
-        run: cargo test --release
+        run: cargo test --release --locked
       - name: Verify WASM target compiles
-        run: cargo build -p mahjong-wasm --target wasm32-unknown-unknown --release
+        run: cargo build -p mahjong-wasm --target wasm32-unknown-unknown --release --locked
 
   web-and-server:
     name: Web & Server (ESLint, Prettier, tests, build)
@@ -66,6 +69,8 @@ jobs:
         run: npm run test:web
       - name: Build WASM + Vite production bundle
         run: npm run build
+      - name: Run differential scoring tests
+        run: npm run test:diff
 
   python:
     name: Python (Ruff lint & 2-space format)

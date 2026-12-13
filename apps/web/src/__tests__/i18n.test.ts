@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import i18n, { applyLanguageAndTerminology } from '../i18n/i18n';
 import {
   computePackCompletion,
   createMissingKeysTemplate,
@@ -137,5 +138,30 @@ describe('Language Pack Schema, Security & Translator Tools', () => {
     expect(Object.keys(jaMahjong).sort()).toEqual(Object.keys(enMahjong).sort());
     expect(Object.keys(jaYaku).sort()).toEqual(Object.keys(enYaku).sort());
     expect(Object.keys(jaGlossary).sort()).toEqual(Object.keys(enGlossary).sort());
+  });
+
+  it('is idempotent when re-applying the active language and terminology (no store churn)', async () => {
+    await applyLanguageAndTerminology('en', 'romaji');
+    let storeEvents = 0;
+    const onStore = () => {
+      storeEvents += 1;
+    };
+    i18n.store.on('added', onStore);
+    i18n.store.on('removed', onStore);
+    try {
+      await applyLanguageAndTerminology('en', 'romaji');
+      expect(storeEvents).toBe(0);
+
+      await applyLanguageAndTerminology('en', 'translated');
+      expect(storeEvents).toBeGreaterThan(0);
+
+      const afterSwitch = storeEvents;
+      await applyLanguageAndTerminology('en', 'translated');
+      expect(storeEvents).toBe(afterSwitch);
+    } finally {
+      i18n.store.off('added', onStore);
+      i18n.store.off('removed', onStore);
+      await applyLanguageAndTerminology('en', 'romaji');
+    }
   });
 });

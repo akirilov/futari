@@ -1,60 +1,61 @@
-import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
-import { VitePWA } from 'vite-plugin-pwa';
-import path from 'node:path';
+/**
+ * Vite build, dev-server proxy, and PWA (Workbox) configuration for `@futari/web`.
+ */
 
-const isTauri = Boolean(process.env.TAURI_ENV_PLATFORM);
+import path from 'node:path';
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
-    ...(!isTauri
-      ? [
-          VitePWA({
-            registerType: 'autoUpdate',
-            includeAssets: [
-              'favicon.ico',
-              'favicon.svg',
-              'icon-192.png',
-              'icon-512.png',
-              'tiles/**/*.svg',
-            ],
-            manifest: {
-              name: 'Futari — Solo Riichi Mahjong Trainer',
-              short_name: 'Futari',
-              description:
-                'Cleanroom modern solo Riichi Mahjong trainer with exact analytical EV, 4 practice modes, and 6-tab analytics.',
-              theme_color: '#0f2922',
-              background_color: '#0b1e19',
-              display: 'standalone',
-              icons: [
-                {
-                  src: '/icon-192.png',
-                  sizes: '192x192',
-                  type: 'image/png',
-                },
-                {
-                  src: '/icon-512.png',
-                  sizes: '512x512',
-                  type: 'image/png',
-                },
-              ],
-            },
-            workbox: {
-              maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-              navigateFallbackDenylist: [/^\/api\//],
-              runtimeCaching: [
-                {
-                  urlPattern: /^\/api\//,
-                  handler: 'NetworkOnly',
-                },
-              ],
-            },
-          }),
-        ]
-      : []),
+    VitePWA({
+      registerType: 'prompt',
+      includeAssets: [
+        'favicon.ico',
+        'favicon.svg',
+        'icon-192.png',
+        'icon-512.png',
+        'tiles/**/*.svg',
+      ],
+      manifest: {
+        name: 'Futari — Solo Riichi Mahjong Trainer',
+        short_name: 'Futari',
+        description:
+          'Cleanroom modern solo Riichi Mahjong trainer with exact analytical EV, 4 practice modes, and 7-tab analytics.',
+        theme_color: '#0f2922',
+        background_color: '#0b1e19',
+        display: 'standalone',
+        icons: [
+          {
+            src: '/icon-192.png',
+            sizes: '192x192',
+            type: 'image/png',
+          },
+          {
+            src: '/icon-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+          },
+        ],
+      },
+      workbox: {
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        importScripts: ['/sw-migrate.js'],
+        globIgnores: ['sw-migrate.js'],
+        navigateFallbackDenylist: [/^\/api\//],
+        runtimeCaching: [
+          {
+            // RegExpRoute matches full url.href, so use a predicate on url.pathname
+            urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+            handler: 'NetworkOnly',
+          },
+        ],
+      },
+    }),
   ],
   resolve: {
     alias: {
@@ -66,7 +67,7 @@ export default defineConfig({
   },
   server: {
     fs: {
-      allow: [path.resolve(__dirname, '../..')],
+      allow: [__dirname, path.resolve(__dirname, '../../locales')],
     },
     proxy: {
       '/api': {

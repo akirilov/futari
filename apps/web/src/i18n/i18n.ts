@@ -1,3 +1,8 @@
+/**
+ * i18next + ICU MessageFormat initialization, built-in EN/JA bundle registration,
+ * terminology preset switching, and IndexedDB-backed external language pack management.
+ */
+
 import i18n from 'i18next';
 import ICU from 'i18next-icu';
 import { initReactI18next } from 'react-i18next';
@@ -136,20 +141,22 @@ export async function initI18n(
   await applyLanguageAndTerminology(initialLanguage, initialTerminology);
 }
 
+let lastAppliedKey: string | null = 'en::romaji';
+
 function registerPackInMemory(pack: LanguagePack, terminology: TerminologyPreset): void {
   const id = pack.manifest.id;
   registry.set(id, pack);
-  if (pack.namespaces.common) {
-    i18n.addResourceBundle(id, 'common', pack.namespaces.common, true, true);
-  }
-  if (pack.namespaces.mahjong) {
-    i18n.addResourceBundle(id, 'mahjong', pack.namespaces.mahjong, true, true);
-  }
-  if (pack.namespaces.yaku) {
-    i18n.addResourceBundle(id, 'yaku', pack.namespaces.yaku, true, true);
+  for (const ns of ['common', 'mahjong', 'yaku'] as const) {
+    i18n.removeResourceBundle(id, ns);
+    const data = pack.namespaces[ns];
+    if (data) {
+      i18n.addResourceBundle(id, ns, data, false, true);
+    }
   }
   const termMap = pack.terms?.[terminology] ?? EN_TERMS_BY_PRESET[terminology];
-  i18n.addResourceBundle(id, 'terms', termMap, true, true);
+  i18n.removeResourceBundle(id, 'terms');
+  i18n.addResourceBundle(id, 'terms', termMap, false, true);
+  lastAppliedKey = null;
 }
 
 export async function applyLanguageAndTerminology(
@@ -158,13 +165,19 @@ export async function applyLanguageAndTerminology(
 ): Promise<void> {
   const activeId = registry.has(languageId) ? languageId : 'en';
   const pack = registry.get(activeId)!;
+  const applyKey = `${activeId}::${terminology}`;
 
-  // Update active terminology bundle for both en fallback and active language
-  i18n.addResourceBundle('en', 'terms', EN_TERMS_BY_PRESET[terminology], true, true);
-  const packTerms = pack.terms?.[terminology] ?? EN_TERMS_BY_PRESET[terminology];
-  i18n.addResourceBundle(activeId, 'terms', packTerms, true, true);
+  if (lastAppliedKey !== applyKey || i18n.language !== activeId) {
+    // Replace active terminology bundles cleanly so partial packs never retain stale keys
+    i18n.removeResourceBundle('en', 'terms');
+    i18n.addResourceBundle('en', 'terms', EN_TERMS_BY_PRESET[terminology], false, true);
+    const packTerms = pack.terms?.[terminology] ?? EN_TERMS_BY_PRESET[terminology];
+    i18n.removeResourceBundle(activeId, 'terms');
+    i18n.addResourceBundle(activeId, 'terms', packTerms, false, true);
 
-  await i18n.changeLanguage(activeId);
+    await i18n.changeLanguage(activeId);
+    lastAppliedKey = applyKey;
+  }
 
   if (typeof document !== 'undefined') {
     document.documentElement.lang = pack.manifest.bcp47;
@@ -198,11 +211,16 @@ export async function removeExternalLanguagePack(
   terminology: TerminologyPreset,
 ): Promise<void> {
   if (BUILTIN_PACK_IDS.has(id.toLowerCase())) return;
-  await db.languagePacks.delete(id);
+  try {
+    await db.languagePacks.delete(id);
+  } catch {
+    // Continue cleaning in-memory registry even if IndexedDB is restricted
+  }
   registry.delete(id);
   for (const ns of ['common', 'mahjong', 'yaku', 'terms']) {
     i18n.removeResourceBundle(id, ns);
   }
+  lastAppliedKey = null;
   if (i18n.language === id) {
     await applyLanguageAndTerminology('en', terminology);
   }
@@ -234,17 +252,6 @@ export function getGlossaryEntry(termId: string, languageId: string): GlossaryEn
   }
   const enGloss = registry.get('en')?.namespaces.glossary;
   return enGloss && Object.hasOwn(enGloss, termId) ? enGloss[termId] : undefined;
-}
-
-export function isKeyMissingInPack(
-  ns: 'common' | 'mahjong' | 'yaku',
-  key: string,
-  languageId: string,
-): boolean {
-  if (languageId === 'en') return false;
-  const pack = registry.get(languageId);
-  const val = pack?.namespaces[ns]?.[key];
-  return typeof val !== 'string' || val.trim().length === 0;
 }
 
 export default i18n;

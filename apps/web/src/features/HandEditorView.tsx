@@ -1,12 +1,20 @@
+/**
+ * Visual 37-tile Hand & Scenario Editor supporting standing hand, locked Ankans (0–4),
+ * multi-dora indicators (1–5), discard river, 4P/3P Sanma, round/seat winds, 3P Kita,
+ * MPSZ / `.hmr` paste & file import, and shareable position / Quiz URL generation.
+ */
+
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ClipboardPaste, Link2, Play, Share2, Trash2, Upload } from 'lucide-react';
 import { getEngine } from '../engine/adapter';
 import { buildAnkanQuad, encodeAnkansMpsz } from '../engine/handUtils';
+import { getModeCapabilities, isKindAllowedInDeck } from '../engine/modeCapabilities';
 import {
   encodeQuizUrl,
   kindToMpsz,
   sortTiles,
+  tileAkadoraBit,
   type CustomScenario,
   type Tile,
   type Wind,
@@ -77,9 +85,37 @@ const WIND_OPTIONS: { value: Wind; kanji: string }[] = [
   { value: 'west', kanji: '西' },
   { value: 'north', kanji: '北' },
 ];
+const ROUND_WIND_OPTIONS = WIND_OPTIONS.slice(0, 2);
 
 function isDisallowedInSanma(tile: Tile): boolean {
   return tile.kind >= 1 && tile.kind <= 7;
+}
+
+function validateTilePool(
+  tiles: Tile[],
+  kitaCount: number,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string | null {
+  const counts = new Array<number>(34).fill(0);
+  let redMask = 0;
+  for (const tile of tiles) {
+    if (tile.kind < 0 || tile.kind >= 34) return t('mahjong:editor_err_invalid_tile');
+    counts[tile.kind] += 1;
+    if (counts[tile.kind] > 4) {
+      return t('mahjong:editor_err_too_many_copies', { tile: kindToMpsz(tile.kind, false) });
+    }
+    const rBit = tileAkadoraBit(tile);
+    if (rBit !== 0) {
+      if ((redMask & rBit) !== 0) {
+        return t('mahjong:editor_err_dup_red', { tile: kindToMpsz(tile.kind, true) });
+      }
+      redMask |= rBit;
+    }
+  }
+  if (counts[30] + kitaCount > 4) {
+    return t('mahjong:editor_err_too_many_north');
+  }
+  return null;
 }
 
 export const HandEditorView: React.FC<HandEditorViewProps> = ({
@@ -91,15 +127,21 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
   const engine = useMemo(() => getEngine(), []);
-  const maxTurns = Math.max(1, Math.min(24, settings.rules.max_turns || 18));
-  const maxDiscards = Math.max(0, maxTurns - 1);
-
   const [isSanma, setIsSanma] = useState<boolean>(
     () => initialScenario?.sanma ?? Boolean(settings.rules.sanma),
   );
-  const [roundWind, setRoundWind] = useState<Wind>(
-    () => initialScenario?.round_wind ?? settings.rules.round_wind,
+  const editorCaps = useMemo(
+    () => getModeCapabilities(settings, { rules: { ...settings.rules, sanma: isSanma } }),
+    [isSanma, settings],
   );
+  const ankanEnabled = editorCaps.ankanEnabled;
+  const maxTurns = editorCaps.effectiveMaxTurns;
+  const maxDiscards = Math.max(0, maxTurns - 1);
+
+  const [roundWind, setRoundWind] = useState<Wind>(() => {
+    const raw = initialScenario?.round_wind ?? settings.rules.round_wind;
+    return raw === 'south' ? 'south' : 'east';
+  });
   const [seatWind, setSeatWind] = useState<Wind>(() => {
     const startSanma = initialScenario?.sanma ?? Boolean(settings.rules.sanma);
     const raw = initialScenario?.seat_wind ?? settings.rules.seat_wind;
@@ -107,20 +149,43 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   });
   const [target, setTarget] = useState<EditTarget>('hand');
   const [ankans, setAnkans] = useState<Tile[][]>(() =>
-    initialScenario?.ankans ? initialScenario.ankans.slice(0, 4).map((q) => [...q]) : [],
+    ankanEnabled && initialScenario?.ankans
+      ? initialScenario.ankans.slice(0, 4).map((q) => [...q])
+      : [],
   );
   const [hand, setHand] = useState<Tile[]>(() => {
-    const startAnkans = initialScenario?.ankans?.slice(0, 4) ?? [];
+    const startSanma = initialScenario?.sanma ?? Boolean(settings.rules.sanma);
+    const droppedAnkans = !ankanEnabled && (initialScenario?.ankans?.length ?? 0) > 0;
+    const startAnkans = ankanEnabled ? (initialScenario?.ankans?.slice(0, 4) ?? []) : [];
     const startMaxHand = Math.max(2, 14 - 3 * startAnkans.length);
-    if (initialScenario && initialScenario.hand.length > 0) {
+    if (!droppedAnkans && initialScenario && initialScenario.hand.length > 0) {
       return initialScenario.hand.slice(0, startMaxHand);
     }
-    const startSanma = initialScenario?.sanma ?? Boolean(settings.rules.sanma);
     return startSanma ? SANMA_DEFAULT_HAND : FOUR_P_DEFAULT_HAND;
   });
+  const pickFallbackDora = (placed: Tile[], sanmaFlag: boolean): Tile => {
+    const counts = new Array<number>(34).fill(0);
+    for (const tile of placed) {
+      counts[tile.kind] += 1;
+    }
+    const preferred = sanmaFlag ? 9 : 3; // 1p in 3P, 4m in 4P
+    if (counts[preferred] < 4) {
+      return { kind: preferred, is_red: false };
+    }
+    for (let k = 0; k < 34; k++) {
+      if (isKindAllowedInDeck(k, 'normal', sanmaFlag) && counts[k] < 4) {
+        return { kind: k, is_red: false };
+      }
+    }
+    return { kind: preferred, is_red: false };
+  };
+
   const [doraIndicators, setDoraIndicators] = useState<Tile[]>(() => {
     if (initialScenario && initialScenario.dora_indicators.length > 0) {
-      return initialScenario.dora_indicators.slice(0, 5);
+      const droppedAnkans = !ankanEnabled && (initialScenario.ankans?.length ?? 0) > 0;
+      return droppedAnkans
+        ? [initialScenario.dora_indicators[0]]
+        : initialScenario.dora_indicators.slice(0, 5);
     }
     const startSanma = initialScenario?.sanma ?? Boolean(settings.rules.sanma);
     return [startSanma ? { kind: 9, is_red: false } : { kind: 3, is_red: false }];
@@ -158,9 +223,14 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         setAnkans((prev) => prev.filter((q) => !q.some(isDisallowedInSanma)));
       }
       if (badDoraCount > 0) {
+        const remainingPlaced = [
+          ...hand.filter((tile) => !isDisallowedInSanma(tile)),
+          ...ankans.filter((q) => !q.some(isDisallowedInSanma)).flat(),
+          ...discards.filter((tile) => !isDisallowedInSanma(tile)),
+        ];
         setDoraIndicators((prev) => {
           const kept = prev.filter((tile) => !isDisallowedInSanma(tile));
-          return kept.length > 0 ? kept : [{ kind: 9, is_red: false }];
+          return kept.length > 0 ? kept : [pickFallbackDora(remainingPlaced, true)];
         });
       }
       if (removedHand + removedDiscards + removedAnkans + badDoraCount > 0) {
@@ -182,7 +252,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   );
 
   // Count all tiles currently used across hand + ankans + dora indicators + discards (+ extracted Kita in 3P)
-  const effectiveKitaCount = isSanma ? kitaCount : 0;
+  const effectiveKitaCount = editorCaps.kitaEnabled ? kitaCount : 0;
   const usedCounts = useMemo(() => {
     const counts = new Array<number>(34).fill(0);
     const handCounts = new Array<number>(34).fill(0);
@@ -202,9 +272,16 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     return { counts, handCounts, redUsed };
   }, [ankans, discards, doraIndicators, effectiveKitaCount, hand]);
 
+  useEffect(() => {
+    if (!ankanEnabled) {
+      if (target === 'ankan') setTarget('hand');
+      if (ankans.length > 0) setAnkans([]);
+    }
+  }, [ankanEnabled, ankans.length, target]);
+
   // 4-of-a-kind groups currently in standing hand that can be promoted directly into a locked Ankan
   const promotableHandQuads = useMemo(() => {
-    if (ankans.length >= 4) return [] as number[];
+    if (!ankanEnabled || ankans.length >= 4) return [] as number[];
     const counts = new Array<number>(34).fill(0);
     for (const tile of hand) counts[tile.kind] += 1;
     const lockedKinds = new Set(ankans.map((q) => q[0].kind));
@@ -215,13 +292,16 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       }
     }
     return quads;
-  }, [ankans, hand]);
+  }, [ankanEnabled, ankans, hand]);
+
+  const isFiveWithAkadora = (kind: number): boolean =>
+    Boolean(settings.rules.akadora) && ((!isSanma && kind === 4) || kind === 13 || kind === 22);
 
   const promoteHandQuadToAnkan = (kind: number) => {
-    if (ankans.length >= 4) return;
+    if (!ankanEnabled || ankans.length >= 4) return;
     const matching = hand.filter((tile) => tile.kind === kind);
     if (matching.length !== 4) return;
-    const hasRed = matching.some((tile) => tile.is_red);
+    const hasRed = matching.some((tile) => tile.is_red) || isFiveWithAkadora(kind);
     setHand((prev) => sortTiles(prev.filter((tile) => tile.kind !== kind)));
     setAnkans((prev) => [...prev, buildAnkanQuad({ kind, is_red: hasRed })]);
   };
@@ -265,6 +345,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 
   const addPaletteTile = (tile: Tile) => {
     if (target === 'ankan') {
+      if (!ankanEnabled) return;
       if (ankans.length >= 4) {
         onNotify(t('mahjong:editor_ankan_max_error'));
         return;
@@ -275,7 +356,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         return;
       }
       const matching = hand.filter((t) => t.kind === tile.kind);
-      const hasRed = tile.is_red || matching.some((t) => t.is_red);
+      const hasRed = tile.is_red || matching.some((t) => t.is_red) || isFiveWithAkadora(tile.kind);
       if (matching.length > 0) {
         setHand((prev) => sortTiles(prev.filter((t) => t.kind !== tile.kind)));
       }
@@ -288,19 +369,19 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         return;
       }
       if (!canAddTile(tile)) {
-        onNotify('All 4 copies (or red 5) of this tile are already placed.');
+        onNotify(t('mahjong:editor_err_all_copies_placed'));
         return;
       }
       setDoraIndicators((prev) => [...prev, tile]);
       return;
     }
     if (!canAddTile(tile)) {
-      onNotify('All 4 copies (or red 5) of this tile are already placed.');
+      onNotify(t('mahjong:editor_err_all_copies_placed'));
       return;
     }
     if (target === 'hand') {
       if (hand.length >= maxHandTiles) {
-        onNotify(`Hand already has ${maxHandTiles} tiles. Click a tile in the hand to remove it.`);
+        onNotify(t('mahjong:editor_err_hand_full', { max: maxHandTiles }));
         return;
       }
       setHand((prev) =>
@@ -315,30 +396,45 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
   const applyScenarioText = async (raw: string, sourceLabel?: string) => {
     const trimmed = raw.trim();
     if (!trimmed) {
-      onNotify('Paste an MPSZ hand (e.g. 1111m22334p56788s) or .hmr scenario first.');
+      onNotify(t('mahjong:editor_err_paste_empty'));
       return;
     }
     try {
       const sc = await engine.parseScenario(trimmed);
       const imported = sc.hand.slice(0, 14);
+      const importedDiscards = sc.discards.slice(0, maxDiscards);
+      const importedDora =
+        sc.dora_indicators.length > 0
+          ? sc.dora_indicators.slice(0, 5)
+          : [pickFallbackDora([...imported, ...importedDiscards], isSanma)];
       if (
         isSanma &&
-        [...imported, ...sc.dora_indicators, ...sc.discards].some(isDisallowedInSanma)
+        [...imported, ...importedDora, ...importedDiscards].some(isDisallowedInSanma)
       ) {
         onNotify(t('mahjong:editor_sanma_invalid_tiles'));
         return;
       }
+      const poolErr = validateTilePool([...imported, ...importedDora, ...importedDiscards], 0, t);
+      if (poolErr) {
+        onNotify(poolErr);
+        return;
+      }
       setAnkans([]);
+      setKitaCount(0);
       setHand(
         imported.length === 14
           ? [...sortTiles(imported.slice(0, 13)), imported[13]]
           : sortTiles(imported),
       );
-      if (sc.dora_indicators.length > 0) setDoraIndicators(sc.dora_indicators.slice(0, 5));
-      setDiscards(sc.discards.slice(0, maxDiscards));
-      onNotify(sourceLabel ? `Imported ${sourceLabel}` : 'Loaded scenario from MPSZ!');
+      setDoraIndicators(importedDora);
+      setDiscards(importedDiscards);
+      onNotify(
+        sourceLabel
+          ? t('mahjong:editor_toast_imported_file', { name: sourceLabel })
+          : t('mahjong:editor_toast_loaded_mpsz'),
+      );
     } catch (err) {
-      onNotify(`Parse error: ${String(err)}`);
+      onNotify(t('mahjong:editor_err_parse', { error: String(err) }));
     }
   };
 
@@ -352,7 +448,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       setTextInput(clip);
       await applyScenarioText(clip);
     } catch {
-      onNotify('Clipboard read unavailable; paste directly into the MPSZ box.');
+      onNotify(t('mahjong:editor_err_clipboard_read'));
     }
   };
 
@@ -360,7 +456,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 32 * 1024) {
-      onNotify('Scenario file exceeds 32 KB limit.');
+      onNotify(t('mahjong:editor_err_file_too_large'));
       e.target.value = '';
       return;
     }
@@ -379,7 +475,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
               excess: hand.length - maxHandTiles,
               max: maxHandTiles,
             })
-          : `Please place ${minHandTiles} or ${maxHandTiles} tiles in the hand.`,
+          : t('mahjong:editor_err_place_hand', { min: minHandTiles, max: maxHandTiles }),
       );
       return;
     }
@@ -403,6 +499,20 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       onNotify(t('mahjong:editor_sanma_invalid_tiles'));
       return;
     }
+    const launchPoolErr = validateTilePool(
+      [...hand, ...ankans.flat(), ...doraIndicators, ...discards],
+      effectiveKitaCount,
+      t,
+    );
+    if (launchPoolErr) {
+      onNotify(launchPoolErr);
+      return;
+    }
+    const allPlaced = [...hand, ...ankans.flat(), ...doraIndicators, ...discards];
+    const fitsActiveMode = allPlaced.every((tile) =>
+      isKindAllowedInDeck(tile.kind, settings.rules.mode, isSanma),
+    );
+    const launchMode = fitsActiveMode ? settings.rules.mode : 'normal';
     onLoadScenario(
       {
         hand,
@@ -410,7 +520,8 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         discards,
         turn,
         kita_count: effectiveKitaCount > 0 ? effectiveKitaCount : undefined,
-        ankans: ankans.length > 0 ? ankans : undefined,
+        ankans: ankanEnabled && ankans.length > 0 ? ankans : undefined,
+        mode: launchMode,
         sanma: isSanma,
         round_wind: roundWind,
         seat_wind: isSanma && seatWind === 'north' ? 'west' : seatWind,
@@ -428,7 +539,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
               excess: hand.length - maxHandTiles,
               max: maxHandTiles,
             })
-          : `Place ${maxHandTiles} tiles in hand to generate a shareable position link.`,
+          : t('mahjong:editor_err_share_hand', { max: maxHandTiles }),
       );
       return;
     }
@@ -452,21 +563,43 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       onNotify(t('mahjong:editor_sanma_invalid_tiles'));
       return;
     }
+    const sharePoolErr = validateTilePool(
+      [...hand, ...ankans.flat(), ...doraIndicators, ...discards],
+      effectiveKitaCount,
+      t,
+    );
+    if (sharePoolErr) {
+      onNotify(sharePoolErr);
+      return;
+    }
     const standing = hand.slice(0, maxHandTiles - 1);
     const drawnTile = hand[maxHandTiles - 1];
     const handMpsz = `${standing.length > 0 ? await engine.formatMpsz(standing) : ''}${kindToMpsz(drawnTile.kind, drawnTile.is_red)}`;
     const doraMpsz = doraIndicators.map((d) => kindToMpsz(d.kind, d.is_red)).join('');
     const discardsMpsz = discards.map((t) => kindToMpsz(t.kind, t.is_red)).join('');
+    const allPlacedShare = [...hand, ...ankans.flat(), ...doraIndicators, ...discards];
+    const fitsActiveModeShare = allPlacedShare.every((tile) =>
+      isKindAllowedInDeck(tile.kind, settings.rules.mode, isSanma),
+    );
+    const shareMode = fitsActiveModeShare ? settings.rules.mode : 'normal';
     const ankansMpsz = encodeAnkansMpsz(ankans);
+    const sharePreset =
+      ankansMpsz && settings.rules.preset === 'classic_hmr' ? 'custom' : settings.rules.preset;
+    const shareEvModel =
+      shareMode === 'normal'
+        ? ankansMpsz && effectiveEvModel(settings) === 'solo'
+          ? 'realistic_4p'
+          : effectiveEvModel(settings)
+        : 'solo';
     const url = encodeQuizUrl({
       handMpsz,
       doraMpsz,
       turn,
-      preset: settings.rules.preset,
+      preset: sharePreset,
       quiz: quizMode,
       discardsMpsz: discardsMpsz || undefined,
-      mode: settings.rules.mode,
-      evModel: effectiveEvModel(settings),
+      mode: shareMode,
+      evModel: shareEvModel,
       roundWind,
       seatWind: isSanma && seatWind === 'north' ? 'west' : seatWind,
       sanma: isSanma || undefined,
@@ -477,9 +610,11 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
       await navigator.clipboard.writeText(url);
       onNotify(quizMode ? t('common:copied_quiz_toast') : t('common:copied_position_toast'));
     } catch {
-      onNotify('Clipboard unavailable; copy the URL from the address bar.');
+      onNotify(t('common:toast_clipboard_copy_url'));
     }
   };
+
+  const isLight = settings.theme === 'light';
 
   return (
     <div className="mx-auto max-w-5xl space-y-4">
@@ -491,7 +626,9 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
             <div
               role="group"
               aria-label={t('mahjong:players_toggle_label')}
-              className="inline-flex h-7 items-stretch overflow-hidden rounded-lg border border-white/15 bg-black/25 p-0.5"
+              className={`inline-flex h-7 items-stretch overflow-hidden rounded-lg border p-0.5 ${
+                isLight ? 'border-slate-900/15 bg-slate-900/5' : 'border-white/15 bg-black/25'
+              }`}
             >
               <button
                 type="button"
@@ -501,7 +638,9 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                 className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
                   !isSanma
                     ? 'bg-emerald-400 text-slate-950 shadow-sm'
-                    : 'text-slate-200/80 hover:bg-white/10'
+                    : isLight
+                      ? 'text-slate-700 hover:bg-slate-900/10'
+                      : 'text-slate-200/80 hover:bg-white/10'
                 }`}
               >
                 4P
@@ -514,7 +653,9 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                 className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
                   isSanma
                     ? 'bg-amber-400 text-slate-950 shadow-sm'
-                    : 'text-slate-200/80 hover:bg-white/10'
+                    : isLight
+                      ? 'text-slate-700 hover:bg-slate-900/10'
+                      : 'text-slate-200/80 hover:bg-white/10'
                 }`}
               >
                 3P
@@ -534,7 +675,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                   aria-label={t('mahjong:wind_round_short')}
                   className="futari-select h-7 py-0 text-xs font-semibold"
                 >
-                  {WIND_OPTIONS.map((w) => (
+                  {ROUND_WIND_OPTIONS.map((w) => (
                     <option key={w.value} value={w.value}>
                       {w.kanji} {t(`mahjong:wind_${w.value}`)}
                     </option>
@@ -632,7 +773,11 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         {/* Target Switcher & Turn Spinner */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1.5">
-            {(['hand', 'ankan', 'dora', 'discards'] as EditTarget[]).map((tg) => (
+            {(
+              (ankanEnabled
+                ? ['hand', 'ankan', 'dora', 'discards']
+                : ['hand', 'dora', 'discards']) as EditTarget[]
+            ).map((tg) => (
               <button
                 key={tg}
                 type="button"
@@ -647,7 +792,9 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                       ? settings.theme === 'light'
                         ? 'border border-amber-600/70 bg-amber-500/20 text-amber-950 hover:bg-amber-500/30'
                         : 'border border-amber-400/70 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
-                      : 'bg-white/10 hover:bg-white/20'
+                      : isLight
+                        ? 'bg-slate-900/10 hover:bg-slate-900/15'
+                        : 'bg-white/10 hover:bg-white/20'
                 }`}
               >
                 {tg === 'hand'
@@ -697,7 +844,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                 {turn} / {maxTurns}
               </span>
             </span>
-            {isSanma && settings.rules.sanma_kita && (
+            {editorCaps.kitaEnabled && (
               <label className="inline-flex items-center gap-2">
                 <span className="opacity-75">{t('mahjong:kita_zone_label')}:</span>
                 <select
@@ -751,13 +898,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                 })}
               </span>
               {excessHandTiles > 0 && (
-                <span
-                  className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
-                    settings.theme === 'light'
-                      ? 'border-amber-600/60 bg-amber-500/20 text-amber-950'
-                      : 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-                  }`}
-                >
+                <span className="rounded border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
                   {t('mahjong:editor_hand_excess_badge', { excess: excessHandTiles })}
                 </span>
               )}
@@ -872,11 +1013,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setTarget('dora')}
-                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold cursor-pointer ${
-                      settings.theme === 'light'
-                        ? 'border-amber-600/60 bg-amber-500/20 text-amber-950 hover:bg-amber-500/30'
-                        : 'border-amber-400/60 bg-amber-500/20 text-amber-200 hover:bg-amber-400/30'
-                    }`}
+                    className="rounded border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-400/30 cursor-pointer"
                   >
                     {ankans.length === 0
                       ? t('mahjong:editor_dora_required_badge')
@@ -916,11 +1053,7 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
                       onClick={() => setTarget('dora')}
                       title={slotHint}
                       aria-label={slotHint}
-                      className={`flex h-12 w-9 items-center justify-center rounded-md border-2 border-dashed text-sm font-bold transition cursor-pointer ${
-                        settings.theme === 'light'
-                          ? 'border-amber-600/80 bg-amber-500/15 text-amber-950 hover:border-amber-700 hover:bg-amber-500/25'
-                          : 'border-amber-400/80 bg-amber-500/15 text-amber-200 hover:border-amber-300 hover:bg-amber-400/30'
-                      }`}
+                      className="flex h-12 w-9 items-center justify-center rounded-md border-2 border-dashed border-amber-400/80 bg-amber-500/15 text-sm font-bold text-amber-200 transition hover:border-amber-300 hover:bg-amber-400/30 cursor-pointer"
                     >
                       +
                     </button>
@@ -953,7 +1086,10 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
         </div>
 
         {/* 37-Tile Visual Picker Palette */}
-        <div className="space-y-2 rounded-xl bg-black/20 p-3" dir="ltr">
+        <div
+          className={`space-y-2 rounded-xl p-3 ${isLight ? 'bg-[var(--input-bg)]' : 'bg-black/20'}`}
+          dir="ltr"
+        >
           <div className="text-xs font-semibold opacity-75">
             {t('mahjong:editor_palette_hint', {
               target:

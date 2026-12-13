@@ -1,3 +1,15 @@
+/**
+ * Security primitives for Futari's internal HTTP server (`apps/server`).
+ *
+ * Covers:
+ * - Structural image verification (PNG, JPEG SOF/SOS, WebP VP8/VP8L/VP8X) with
+ *   decompression-bomb dimension caps (`MAX_IMAGE_DIM = 16384`).
+ * - Constant-time Bearer token verification (SHA-256 + `timingSafeEqual`).
+ * - Safe path resolution & reverse-proxy socket/IP validation (with `::ffff:` normalization).
+ * - Bounded sliding-window `RateLimiter` with non-blocked-first LRU eviction.
+ * - Strict CSP / response security headers and C0/C1/BiDi text sanitization.
+ */
+
 import crypto from 'node:crypto';
 import net from 'node:net';
 import path from 'node:path';
@@ -8,6 +20,201 @@ export const SCREENSHOT_FILENAME_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}_[0-2]\.(png|jpg|webp)$/;
 
 const MAX_IMAGE_DIM = 16384;
+
+const JPEG_SOF_MARKERS = new Set([
+  0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+]);
+
+function isValidImageDim(width, height) {
+  return width > 0 && height > 0 && width <= MAX_IMAGE_DIM && height <= MAX_IMAGE_DIM;
+}
+
+/**
+ * Walks JPEG marker segments from SOI (`FF D8`) through SOS (`FF DA`) to verify
+ * structural integrity and enforce `MAX_IMAGE_DIM` on the SOF frame header.
+ */
+function parseSafeJpeg(buf) {
+  if (buf.length < 24) return false;
+  if (buf[0] !== 0xff || buf[1] !== 0xd8) return false;
+  if (buf[buf.length - 2] !== 0xff || buf[buf.length - 1] !== 0xd9) return false;
+
+  let pos = 2;
+  let hasSof = false;
+  let hasSos = false;
+  const endLimit = buf.length - 2; // Trailing EOI (FF D9)
+
+  while (pos < endLimit) {
+    if (buf[pos] !== 0xff) return false;
+    while (pos < endLimit && buf[pos] === 0xff) pos += 1;
+    if (pos >= endLimit) return false;
+
+    const marker = buf[pos];
+    pos += 1;
+
+    // Standalone markers without payload length
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (marker === 0xd9) return false; // Premature EOI before SOS
+
+    if (pos + 2 > endLimit) return false;
+    const segLen = buf.readUInt16BE(pos);
+    if (segLen < 2 || pos + segLen > endLimit) return false;
+
+    if (JPEG_SOF_MARKERS.has(marker)) {
+      if (segLen < 7) return false;
+      const height = buf.readUInt16BE(pos + 3);
+      const width = buf.readUInt16BE(pos + 5);
+      if (!isValidImageDim(width, height)) return false;
+      hasSof = true;
+    } else if (marker === 0xda) {
+      // Start of Scan: entropy-coded scan data runs until trailing EOI (FF D9).
+      hasSos = true;
+      break;
+    }
+
+    pos += segLen;
+  }
+
+  return hasSof && hasSos;
+}
+
+/** Validates a `VP8 ` bitstream chunk at `dataStart..dataEnd` and returns its dimensions. */
+function parseVp8BitstreamDims(buf, dataStart, chunkSize) {
+  if (chunkSize < 10 || dataStart + 10 > buf.length) return null;
+  // Bit 0 of frame tag must be 0 for a keyframe; start code 9D 01 2A at +3..+5
+  if ((buf[dataStart] & 1) !== 0) return null;
+  if (buf[dataStart + 3] !== 0x9d || buf[dataStart + 4] !== 0x01 || buf[dataStart + 5] !== 0x2a) {
+    return null;
+  }
+  return {
+    width: buf.readUInt16LE(dataStart + 6) & 0x3fff,
+    height: buf.readUInt16LE(dataStart + 8) & 0x3fff,
+  };
+}
+
+/** Validates a `VP8L` bitstream chunk at `dataStart..dataEnd` and returns its dimensions. */
+function parseVp8lBitstreamDims(buf, dataStart, chunkSize) {
+  if (chunkSize < 5 || dataStart + 5 > buf.length || buf[dataStart] !== 0x2f) return null;
+  const bits = buf.readUInt32LE(dataStart + 1);
+  return {
+    width: (bits & 0x3fff) + 1,
+    height: ((bits >>> 14) & 0x3fff) + 1,
+  };
+}
+
+/**
+ * Validates WebP RIFF container length, full RIFF chunk structure (no trailing payload),
+ * presence of image bitstream data, and canvas/frame dimensions from lossy (`VP8 `),
+ * lossless (`VP8L`), or extended (`VP8X`) containers.
+ */
+function parseSafeWebp(buf) {
+  if (buf.length < 25) return false;
+  const riffSize = buf.readUInt32LE(4);
+  if (riffSize + 8 !== buf.length) return false;
+
+  const fourCC = buf.toString('ascii', 12, 16);
+  const chunkSize = buf.readUInt32LE(16);
+  const paddedChunkEnd = 20 + chunkSize + (chunkSize & 1);
+  if (paddedChunkEnd > buf.length) return false;
+
+  if (fourCC === 'VP8 ') {
+    if (paddedChunkEnd !== buf.length) return false;
+    const dims = parseVp8BitstreamDims(buf, 20, chunkSize);
+    return Boolean(dims && isValidImageDim(dims.width, dims.height));
+  }
+
+  if (fourCC === 'VP8L') {
+    if (paddedChunkEnd !== buf.length) return false;
+    const dims = parseVp8lBitstreamDims(buf, 20, chunkSize);
+    return Boolean(dims && isValidImageDim(dims.width, dims.height));
+  }
+
+  if (fourCC === 'VP8X') {
+    if (buf.length < 30 || chunkSize !== 10) return false;
+    const canvasW = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+    const canvasH = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+    if (!isValidImageDim(canvasW, canvasH)) return false;
+
+    const hasAnimationFlag = (buf[20] & 0x02) !== 0;
+    let pos = paddedChunkEnd;
+    let hasImageChunk = false;
+    let sawAnim = false;
+    while (pos + 8 <= buf.length) {
+      const subFourCC = buf.toString('ascii', pos, pos + 4);
+      const subSize = buf.readUInt32LE(pos + 4);
+      const subDataStart = pos + 8;
+      const subEnd = subDataStart + subSize + (subSize & 1);
+      if (subEnd > buf.length) return false;
+
+      if (subFourCC === 'VP8 ') {
+        const dims = parseVp8BitstreamDims(buf, subDataStart, subSize);
+        if (!dims || !isValidImageDim(dims.width, dims.height)) return false;
+        hasImageChunk = true;
+      } else if (subFourCC === 'VP8L') {
+        const dims = parseVp8lBitstreamDims(buf, subDataStart, subSize);
+        if (!dims || !isValidImageDim(dims.width, dims.height)) return false;
+        hasImageChunk = true;
+      } else if (subFourCC === 'ANIM') {
+        if (subSize !== 6) return false;
+        sawAnim = true;
+      } else if (subFourCC === 'ANMF') {
+        if (!hasAnimationFlag || !sawAnim || subSize < 16) return false;
+        const frameW =
+          1 +
+          (buf[subDataStart + 6] | (buf[subDataStart + 7] << 8) | (buf[subDataStart + 8] << 16));
+        const frameH =
+          1 +
+          (buf[subDataStart + 9] | (buf[subDataStart + 10] << 8) | (buf[subDataStart + 11] << 16));
+        if (!isValidImageDim(frameW, frameH)) return false;
+        hasImageChunk = true;
+      } else if (
+        subFourCC !== 'ICCP' &&
+        subFourCC !== 'ALPH' &&
+        subFourCC !== 'EXIF' &&
+        subFourCC !== 'XMP '
+      ) {
+        return false;
+      }
+      pos = subEnd;
+    }
+    return pos === buf.length && hasImageChunk;
+  }
+
+  return false;
+}
+
+/**
+ * Walks PNG chunks from `IHDR` through `IEND` to verify structural integrity,
+ * require at least one `IDAT` image chunk, and enforce `MAX_IMAGE_DIM`.
+ */
+function parseSafePng(buf) {
+  // Minimum PNG: 8 sig + 25 IHDR + 12 IEND = 45 bytes
+  if (buf.length < 45) return false;
+  if (buf.readUInt32BE(8) !== 13 || buf.toString('ascii', 12, 16) !== 'IHDR') return false;
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  if (!isValidImageDim(width, height)) return false;
+
+  let pos = 8;
+  let hasIdat = false;
+  let sawIend = false;
+  while (pos + 12 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString('ascii', pos + 4, pos + 8);
+    const nextPos = pos + 12 + len;
+    if (nextPos > buf.length) return false;
+    if (type === 'IDAT') {
+      hasIdat = true;
+    } else if (type === 'IEND') {
+      if (len !== 0 || nextPos !== buf.length) return false;
+      const iend = Buffer.from('0000000049454e44ae426082', 'hex');
+      if (!buf.subarray(pos, nextPos).equals(iend)) return false;
+      sawIend = true;
+      break;
+    }
+    pos = nextPos;
+  }
+  return hasIdat && sawIend;
+}
 
 /**
  * Fast header-only check on the first >= 12 bytes during streaming to abort invalid uploads immediately.
@@ -49,12 +256,13 @@ export function hasValidImagePrefix(buf) {
 
 /**
  * Strict structural image verification for PNG, JPEG, and WebP.
- * Blocks SVG, HTML, GIF, decompression bombs (>16384px), and trivial magic-byte polyglots.
+ * Blocks SVG, HTML, GIF, decompression bombs (>16384px across all three formats),
+ * and trivial magic-byte polyglots.
  */
 export function detectSafeImageType(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 24) return null;
 
-  // PNG: 8-byte signature + IHDR chunk + sane dimensions + IEND trailer
+  // PNG: 8-byte signature + valid chunk chain (IHDR <= 16384px, >= 1 IDAT, exact IEND)
   if (
     buf[0] === 0x89 &&
     buf[1] === 0x50 &&
@@ -65,30 +273,15 @@ export function detectSafeImageType(buf) {
     buf[6] === 0x1a &&
     buf[7] === 0x0a
   ) {
-    if (buf.length < 33) return null;
-    // IHDR chunk length must be 13, type = "IHDR"
-    if (buf.readUInt32BE(8) !== 13 || buf.toString('ascii', 12, 16) !== 'IHDR') return null;
-    const width = buf.readUInt32BE(16);
-    const height = buf.readUInt32BE(20);
-    if (width === 0 || height === 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
-      return null;
-    }
-    // Must end with IEND chunk (00 00 00 00 49 45 4E 44 AE 42 60 82)
-    const iend = Buffer.from('0000000049454e44ae426082', 'hex');
-    if (!buf.subarray(buf.length - 12).equals(iend)) return null;
-    return { ext: 'png', mime: 'image/png' };
+    return parseSafePng(buf) ? { ext: 'png', mime: 'image/png' } : null;
   }
 
-  // JPEG: SOI (FF D8 FF xx) + valid EOI (FF D9) at end (no trailing polyglot data)
+  // JPEG: SOI + valid marker chain through SOF (<= 16384px) & SOS + trailing EOI
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff && buf[3] >= 0xc0 && buf[3] <= 0xfe) {
-    if (buf[buf.length - 2] !== 0xff || buf[buf.length - 1] !== 0xd9) return null;
-    // Verify at least one valid marker segment length parses cleanly
-    const segLen = buf.readUInt16BE(4);
-    if (segLen < 2 || 4 + segLen > buf.length) return null;
-    return { ext: 'jpg', mime: 'image/jpeg' };
+    return parseSafeJpeg(buf) ? { ext: 'jpg', mime: 'image/jpeg' } : null;
   }
 
-  // WebP: RIFF <size> WEBP + VP8 / VP8L / VP8X FourCC and matching RIFF container length
+  // WebP: RIFF <size> WEBP + VP8 / VP8L / VP8X header with sane dimensions
   if (
     buf[0] === 0x52 &&
     buf[1] === 0x49 &&
@@ -99,21 +292,20 @@ export function detectSafeImageType(buf) {
     buf[10] === 0x42 &&
     buf[11] === 0x50
   ) {
-    const riffSize = buf.readUInt32LE(4);
-    if (riffSize + 8 !== buf.length) return null;
-    const fourCC = buf.toString('ascii', 12, 16);
-    if (fourCC !== 'VP8 ' && fourCC !== 'VP8L' && fourCC !== 'VP8X') return null;
-    return { ext: 'webp', mime: 'image/webp' };
+    return parseSafeWebp(buf) ? { ext: 'webp', mime: 'image/webp' } : null;
   }
 
   return null;
 }
 
 /**
- * Constant-time token verification using SHA-256 digests (prevents both timing and length leaks).
+ * Constant-time Bearer token verification using SHA-256 digests (prevents timing and length leaks).
+ * Trims both `expectedToken` (guards against trailing `\r`/whitespace in `.env`) and `provided`.
  */
 export function verifyAdminToken(expectedToken, authHeader) {
-  if (!expectedToken || expectedToken.length < 16) return false;
+  if (typeof expectedToken !== 'string') return false;
+  const trimmedExpected = expectedToken.trim();
+  if (trimmedExpected.length < 16) return false;
   if (typeof authHeader !== 'string') return false;
 
   const prefix = 'Bearer ';
@@ -121,7 +313,7 @@ export function verifyAdminToken(expectedToken, authHeader) {
   const provided = authHeader.slice(prefix.length).trim();
   if (!provided) return false;
 
-  const hExpected = crypto.createHash('sha256').update(expectedToken, 'utf8').digest();
+  const hExpected = crypto.createHash('sha256').update(trimmedExpected, 'utf8').digest();
   const hProvided = crypto.createHash('sha256').update(provided, 'utf8').digest();
   return crypto.timingSafeEqual(hExpected, hProvided);
 }
@@ -139,11 +331,31 @@ export function safeResolveInside(baseDir, ...segments) {
   return resolvedTarget;
 }
 
+/**
+ * Normalizes IPv4-mapped IPv6 addresses (`::ffff:127.0.0.1` -> `127.0.0.1`) so proxy allowlists
+ * match dual-stack Node sockets reliably.
+ */
+export function normalizeIp(ip) {
+  if (typeof ip !== 'string') return '';
+  const trimmed = ip.trim();
+  return trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+}
+
 const DEFAULT_TRUSTED_PROXIES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
+/**
+ * Returns true if the TCP socket peer address belongs to `trustedProxies` (normalizing `::ffff:`).
+ */
 export function isTrustedProxySocket(req, trustedProxies = DEFAULT_TRUSTED_PROXIES) {
   const remote = req.socket?.remoteAddress || '';
-  return trustedProxies.has(remote);
+  if (!remote) return false;
+  if (trustedProxies.has(remote)) return true;
+  const normalized = normalizeIp(remote);
+  if (trustedProxies.has(normalized)) return true;
+  for (const entry of trustedProxies) {
+    if (normalizeIp(entry) === normalized) return true;
+  }
+  return false;
 }
 
 /**
@@ -153,18 +365,18 @@ export function isTrustedProxySocket(req, trustedProxies = DEFAULT_TRUSTED_PROXI
  * - Validates extracted IP with `net.isIP()`.
  */
 export function getClientIp(req, trustProxy, trustedProxies = DEFAULT_TRUSTED_PROXIES) {
-  const remote = (req.socket?.remoteAddress || 'unknown').slice(0, 64);
+  const remote = normalizeIp((req.socket?.remoteAddress || 'unknown').slice(0, 64));
   if (trustProxy && isTrustedProxySocket(req, trustedProxies)) {
     const xRealIp = req.headers['x-real-ip'];
     if (typeof xRealIp === 'string') {
-      const cand = xRealIp.trim();
+      const cand = normalizeIp(xRealIp.trim());
       if (net.isIP(cand) !== 0) return cand;
     }
     const xff = req.headers['x-forwarded-for'];
     if (typeof xff === 'string') {
       const parts = xff
         .split(',')
-        .map((s) => s.trim())
+        .map((s) => normalizeIp(s.trim()))
         .filter(Boolean);
       // Take the rightmost IP appended by our trusted reverse proxy
       for (let i = parts.length - 1; i >= 0; i--) {
@@ -215,15 +427,31 @@ export class RateLimiter {
       this.buckets.delete(key);
       return [];
     }
-    // Refresh LRU order
-    this.buckets.delete(key);
-    this.buckets.set(key, active);
     return active;
+  }
+
+  _ensureCapacity(now) {
+    if (this.buckets.size < this.maxTrackedKeys) return;
+    this.pruneExpired(now);
+    if (this.buckets.size < this.maxTrackedKeys) return;
+    // Evict oldest non-blocked key first so blocked attackers stay locked out
+    for (const [k, list] of this.buckets) {
+      if (list.length < this.maxRequests) {
+        this.buckets.delete(k);
+        return;
+      }
+    }
+    const oldest = this.buckets.keys().next().value;
+    if (oldest !== undefined) this.buckets.delete(oldest);
   }
 
   /** Read-only check: returns whether `key` is already at or above limit without consuming a slot. */
   isBlocked(key, now = Date.now()) {
     const active = this._getFresh(key, now);
+    if (active.length > 0) {
+      this.buckets.delete(key);
+      this.buckets.set(key, active);
+    }
     if (active.length >= this.maxRequests) {
       const retryAfterSec = Math.max(1, Math.ceil((active[0] + this.windowMs - now) / 1000));
       return { blocked: true, retryAfterSec };
@@ -234,23 +462,8 @@ export class RateLimiter {
   /** Records an event for `key` (e.g., failed auth attempt) and returns updated block status. */
   record(key, now = Date.now()) {
     const active = this._getFresh(key, now);
-    if (active.length === 0 && this.buckets.size >= this.maxTrackedKeys) {
-      this.pruneExpired(now);
-      if (this.buckets.size >= this.maxTrackedKeys) {
-        // Evict oldest non-blocked key first so blocked attackers stay locked out
-        let evicted = false;
-        for (const [k, list] of this.buckets) {
-          if (list.length < this.maxRequests) {
-            this.buckets.delete(k);
-            evicted = true;
-            break;
-          }
-        }
-        if (!evicted) {
-          const oldest = this.buckets.keys().next().value;
-          if (oldest !== undefined) this.buckets.delete(oldest);
-        }
-      }
+    if (active.length === 0) {
+      this._ensureCapacity(now);
     }
     active.push(now);
     this.buckets.delete(key);
@@ -263,19 +476,33 @@ export class RateLimiter {
     return { allowed: true, retryAfterSec: 0 };
   }
 
-  /** Atomic check + record for regular rate-limited endpoints. */
+  /** Single-pass check + record for regular rate-limited endpoints. */
   check(key, now = Date.now()) {
-    const status = this.isBlocked(key, now);
-    if (status.blocked) {
-      return { allowed: false, retryAfterSec: status.retryAfterSec };
+    const active = this._getFresh(key, now);
+    if (active.length >= this.maxRequests) {
+      this.buckets.delete(key);
+      this.buckets.set(key, active);
+      const retryAfterSec = Math.max(1, Math.ceil((active[0] + this.windowMs - now) / 1000));
+      return { allowed: false, retryAfterSec };
     }
-    this.record(key, now);
+    if (active.length === 0) {
+      this._ensureCapacity(now);
+    }
+    active.push(now);
+    this.buckets.delete(key);
+    this.buckets.set(key, active);
     return { allowed: true, retryAfterSec: 0 };
   }
 }
 
 /**
  * Standard security headers applied to every response.
+ *
+ * CSP rationale for `mode: 'static'`:
+ * - `'wasm-unsafe-eval'` is required by WebAssembly instantiation of `mahjong_wasm`.
+ * - `style-src-attr 'unsafe-inline'` allows React inline `style={{ ... }}` attributes while
+ *   blocking `<style>` tags (`style-src 'self'`) and all inline scripts (`script-src 'self'`).
+ * - `img-src 'self' data: blob:` permits tile SVGs, canvas exports, and quarantined `blob:` previews.
  */
 export function applySecurityHeaders(res, { mode = 'api' } = {}) {
   let csp;

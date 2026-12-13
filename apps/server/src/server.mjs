@@ -1,4 +1,24 @@
+/**
+ * Minimal internal HTTP server for Futari (static SPA bundle + quarantined feedback API).
+ *
+ * Trust boundaries & deployment assumptions:
+ * - Intended to run behind a TLS-terminating reverse proxy (e.g., nginx) on localhost or a
+ *   private interface. Proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Host`) are
+ *   honored ONLY when `FUTARI_TRUST_PROXY=true` AND the TCP peer is in `FUTARI_TRUSTED_PROXIES`.
+ * - `POST /api/feedback` is public, rate-limited, same-origin checked, honeypot-protected, and
+ *   streams multipart image uploads through structural PNG/JPEG/WebP validation into `FeedbackStore`.
+ * - `/api/admin/*` fails closed (`503`) unless `FUTARI_ADMIN_TOKEN` is >= 16 characters, and
+ *   checks per-IP brute-force lockouts BEFORE token verification.
+ * - Client IP hashes use an ephemeral per-process random salt (`ipHashSalt`) so raw IPs are
+ *   never stored on disk.
+ *
+ * Environment variables:
+ *   HOST, PORT, FUTARI_DIST_DIR, FUTARI_DATA_DIR, FUTARI_ADMIN_TOKEN,
+ *   FUTARI_TRUST_PROXY, FUTARI_TRUSTED_PROXIES, FUTARI_MAX_STORAGE_MB
+ */
+
 import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -47,15 +67,33 @@ const MIME_BY_EXT = {
   '.md': 'text/markdown; charset=utf-8',
 };
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, { closeConnection = false, req = null } = {}) {
+  const hasPendingBody =
+    Boolean(req) &&
+    !req.complete &&
+    (Boolean(req.headers['transfer-encoding']) ||
+      (req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0'));
+  const shouldClose = closeConnection || hasPendingBody;
   const body = JSON.stringify(payload);
-  res.writeHead(statusCode, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
-  });
+  };
+  if (shouldClose) {
+    headers.Connection = 'close';
+  }
+  res.writeHead(statusCode, headers);
+  if (shouldClose && req) {
+    res.once('finish', () => {
+      req.destroy();
+    });
+  }
   res.end(body);
 }
 
+/**
+ * Reads and parses a size-bounded JSON request body (used for admin `PATCH` requests).
+ */
 async function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -65,9 +103,9 @@ async function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
     const fail = (statusCode, message) => {
       if (settled) return;
       settled = true;
-      req.resume();
       const err = new Error(message);
       err.statusCode = statusCode;
+      err.closeConnection = statusCode === 413;
       reject(err);
     };
 
@@ -100,12 +138,18 @@ async function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
   });
 }
 
+/**
+ * Streams a `multipart/form-data` feedback submission through a 16 MB total byte cap,
+ * Busboy field/file limits, early 12-byte magic-header checks, and full structural image validation.
+ * Rejections mark `err.closeConnection = true` so the caller closes keep-alive sockets cleanly.
+ */
 function parseMultipartFeedback(req) {
   return new Promise((resolve, reject) => {
     const contentLength = Number(req.headers['content-length'] || '0');
     if (Number.isFinite(contentLength) && contentLength > MAX_TOTAL_BODY_BYTES) {
       const err = new Error('Payload too large (max 16 MB)');
       err.statusCode = 413;
+      err.closeConnection = true;
       reject(err);
       return;
     }
@@ -116,9 +160,10 @@ function parseMultipartFeedback(req) {
         headers: req.headers,
         limits: {
           files: MAX_FILES,
-          fileSize: MAX_FILE_BYTES,
+          // Busboy@1.6 fires `limit` at `===` rather than `>`, so allow +1 and enforce `>` below
+          fileSize: MAX_FILE_BYTES + 1,
           fields: 20,
-          fieldSize: 16 * 1024,
+          fieldSize: 16 * 1024 + 1,
           parts: 25,
           headerPairs: 100,
         },
@@ -126,6 +171,7 @@ function parseMultipartFeedback(req) {
     } catch {
       const err = new Error('Invalid multipart/form-data header');
       err.statusCode = 400;
+      err.closeConnection = true;
       reject(err);
       return;
     }
@@ -158,9 +204,10 @@ function parseMultipartFeedback(req) {
       activeStreams.clear();
       byteLimiter.destroy();
       busboy.destroy();
-      req.resume();
+      req.pause();
       const err = new Error(message);
       err.statusCode = statusCode;
+      err.closeConnection = true;
       reject(err);
     };
 
@@ -175,7 +222,7 @@ function parseMultipartFeedback(req) {
 
     busboy.on('field', (name, value, info) => {
       if (settled) return;
-      if (info.valueTruncated) {
+      if (info.valueTruncated || Buffer.byteLength(value, 'utf8') > 16 * 1024) {
         fail(400, `Field "${String(name).slice(0, 64)}" exceeds size limit`);
         return;
       }
@@ -209,6 +256,13 @@ function parseMultipartFeedback(req) {
         }
         chunks.push(chunk);
         receivedLen += chunk.length;
+        if (receivedLen > MAX_FILE_BYTES) {
+          truncated = true;
+          chunks.length = 0;
+          activeStreams.delete(fileStream);
+          fail(413, 'Screenshot exceeds 5 MB limit');
+          return;
+        }
 
         // Early magic-byte rejection as soon as first 12+ bytes arrive
         if (!prefixVerified && receivedLen >= 12) {
@@ -271,16 +325,41 @@ function parseMultipartFeedback(req) {
   });
 }
 
+/**
+ * Extracts the expected `Host` for same-origin verification, honoring the rightmost
+ * `X-Forwarded-Host` entry only when the peer socket is a trusted reverse proxy.
+ */
+function resolveExpectedHost(req, trustProxy, trustedProxies) {
+  const canTrustHostHeader = trustProxy && isTrustedProxySocket(req, trustedProxies);
+  if (canTrustHostHeader && typeof req.headers['x-forwarded-host'] === 'string') {
+    const parts = req.headers['x-forwarded-host']
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return parts[parts.length - 1];
+    }
+  }
+  return String(req.headers.host || '').trim();
+}
+
+/**
+ * Creates Futari's HTTP server and attached `FeedbackStore` instance (exported for testing).
+ */
 export function createFutariServer(options = {}) {
   const distDir = path.resolve(options.distDir || process.env.FUTARI_DIST_DIR || DEFAULT_DIST_DIR);
   const dataDir = path.resolve(options.dataDir || process.env.FUTARI_DATA_DIR || DEFAULT_DATA_DIR);
-  const adminToken = options.adminToken ?? process.env.FUTARI_ADMIN_TOKEN ?? '';
+  const adminToken = (options.adminToken ?? process.env.FUTARI_ADMIN_TOKEN ?? '').trim();
   const trustProxy =
     options.trustProxy ??
     (process.env.FUTARI_TRUST_PROXY === 'true' || process.env.FUTARI_TRUST_PROXY === '1');
 
-  const rawStorageMb = Number(options.maxStorageMb ?? process.env.FUTARI_MAX_STORAGE_MB ?? '250');
-  const maxStorageMb = Number.isFinite(rawStorageMb) ? Math.max(10, rawStorageMb) : 250;
+  const storageRaw = options.maxStorageMb ?? process.env.FUTARI_MAX_STORAGE_MB;
+  const parsedStorageMb =
+    storageRaw === undefined || storageRaw === null || String(storageRaw).trim() === ''
+      ? 250
+      : Number(storageRaw);
+  const maxStorageMb = Number.isFinite(parsedStorageMb) ? Math.max(10, parsedStorageMb) : 250;
 
   const rawProxies = options.trustedProxies ?? process.env.FUTARI_TRUSTED_PROXIES;
   const trustedProxies = rawProxies
@@ -307,15 +386,12 @@ export function createFutariServer(options = {}) {
   });
 
   let inFlightUploads = 0;
-  let cachedRealDistDir = null;
 
   async function getRealDistDir() {
-    if (!cachedRealDistDir) {
-      cachedRealDistDir = await fs.realpath(distDir);
-    }
-    return cachedRealDistDir;
+    return fs.realpath(distDir);
   }
 
+  /** Serves static assets from `distDir` via streams with dotfile, traversal, and symlink guards. */
   async function serveStaticFile(req, res, pathname) {
     if (pathname.includes('\0') || pathname.includes('\\')) {
       applySecurityHeaders(res, { mode: 'api' });
@@ -339,7 +415,6 @@ export function createFutariServer(options = {}) {
     }
 
     const relPath = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
-    // Reject dotfiles (both Unix and Windows separators)
     if (relPath.split(/[/\\]/).some((seg) => seg.startsWith('.'))) {
       applySecurityHeaders(res, { mode: 'api' });
       sendJson(res, 404, { error: 'Not found' });
@@ -385,8 +460,17 @@ export function createFutariServer(options = {}) {
     }
 
     // Verify canonical realpath stays inside distDir (blocks symlink escape)
-    const realBase = await getRealDistDir();
-    const realFile = await fs.realpath(candidate);
+    let realFile;
+    let realBase;
+    try {
+      realBase = await getRealDistDir();
+      realFile = await fs.realpath(candidate);
+    } catch {
+      applySecurityHeaders(res, { mode: 'api' });
+      sendJson(res, 404, { error: 'Not found' });
+      return;
+    }
+
     const relReal = path.relative(realBase, realFile).replace(/\\/g, '/');
     if (relReal.startsWith('..') || path.isAbsolute(relReal)) {
       applySecurityHeaders(res, { mode: 'api' });
@@ -410,25 +494,285 @@ export function createFutariServer(options = {}) {
       'Cache-Control',
       isHashedAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
     );
+    res.setHeader('Content-Length', stat.size);
 
     if (req.method === 'HEAD') {
-      res.setHeader('Content-Length', stat.size);
       res.writeHead(200);
       res.end();
       return;
     }
 
-    const buf = await fs.readFile(realFile);
-    res.setHeader('Content-Length', buf.length);
-    res.writeHead(200);
-    res.end(buf);
+    await new Promise((resolve, reject) => {
+      const stream = createReadStream(realFile);
+      stream.on('error', (err) => {
+        if (!res.headersSent) {
+          reject(err);
+        } else {
+          res.destroy();
+          resolve();
+        }
+      });
+      res.on('close', () => {
+        stream.destroy();
+        resolve();
+      });
+      res.on('finish', resolve);
+      res.writeHead(200);
+      stream.pipe(res);
+    });
+  }
+
+  /** Handles `POST /api/feedback` multipart submissions. */
+  async function handleFeedbackPost(req, res) {
+    applySecurityHeaders(res, { mode: 'api' });
+
+    if (req.headers['sec-fetch-site'] === 'cross-site') {
+      sendJson(res, 403, { error: 'Cross-site feedback submission rejected' }, { req });
+      return;
+    }
+
+    const origin = req.headers.origin;
+    const rawHost = resolveExpectedHost(req, trustProxy, trustedProxies);
+    if (origin && rawHost) {
+      try {
+        const originUrl = new URL(origin);
+        const originHost = originUrl.host.toLowerCase();
+        const expectedHost = new URL(`${originUrl.protocol}//${rawHost}`).host.toLowerCase();
+        if (originHost !== expectedHost) {
+          sendJson(res, 403, { error: 'Cross-origin feedback submission rejected' }, { req });
+          return;
+        }
+      } catch {
+        sendJson(res, 400, { error: 'Invalid Origin header' }, { req });
+        return;
+      }
+    }
+
+    // Validate Content-Type & concurrency capacity BEFORE consuming a rate-limit slot
+    const ct = String(req.headers['content-type'] || '');
+    if (!ct.toLowerCase().startsWith('multipart/form-data')) {
+      sendJson(res, 415, { error: 'Expected multipart/form-data' }, { req });
+      return;
+    }
+
+    if (inFlightUploads >= MAX_CONCURRENT_UPLOADS) {
+      res.setHeader('Retry-After', '5');
+      sendJson(
+        res,
+        503,
+        { error: 'Server busy processing uploads. Please retry shortly.' },
+        { req },
+      );
+      return;
+    }
+
+    const ip = getClientIp(req, trustProxy, trustedProxies);
+    const rate = feedbackLimiter.check(ip);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      sendJson(
+        res,
+        429,
+        {
+          error: `Too many feedback submissions. Please try again in ${rate.retryAfterSec}s.`,
+        },
+        { req },
+      );
+      return;
+    }
+
+    inFlightUploads += 1;
+    let parsed;
+    try {
+      parsed = await parseMultipartFeedback(req);
+    } finally {
+      inFlightUploads -= 1;
+    }
+
+    const { rawFields, files } = parsed;
+
+    let parsedContext;
+    if (rawFields.context) {
+      try {
+        parsedContext = JSON.parse(rawFields.context);
+      } catch {
+        sendJson(res, 400, { error: 'Invalid context JSON' });
+        return;
+      }
+    }
+
+    const validated = validateFeedbackFields({
+      category: rawFields.category,
+      title: rawFields.title,
+      description: rawFields.description,
+      contact: rawFields.contact ?? '',
+      website: rawFields.website ?? '',
+      context: parsedContext,
+    });
+
+    if (!validated.ok) {
+      sendJson(res, 400, {
+        error: 'Invalid feedback fields',
+        details: validated.errors,
+      });
+      return;
+    }
+
+    // Silent honeypot discard (returns 201 without storing spam)
+    if (validated.data.website && validated.data.website.length > 0) {
+      sendJson(res, 201, { id: crypto.randomUUID(), saved: true });
+      return;
+    }
+
+    const clientIpHash = crypto
+      .createHmac('sha256', ipHashSalt)
+      .update(ip)
+      .digest('hex')
+      .slice(0, 16);
+
+    const created = await store.createReport({
+      fields: validated.data,
+      screenshots: files,
+      clientIpHash,
+      userAgent: String(req.headers['user-agent'] || ''),
+    });
+
+    sendJson(res, 201, {
+      id: created.id,
+      createdAt: created.createdAt,
+      screenshots: created.screenshots.length,
+    });
+  }
+
+  /** Handles authenticated `/api/admin/*` feedback triage endpoints. */
+  async function handleAdminRequest(req, res, url, pathname, method) {
+    applySecurityHeaders(res, { mode: 'api' });
+
+    if (!adminToken || adminToken.length < 16) {
+      sendJson(
+        res,
+        503,
+        {
+          error: 'Admin API is disabled. Configure FUTARI_ADMIN_TOKEN (>= 16 chars).',
+        },
+        { req },
+      );
+      return;
+    }
+
+    // Check brute-force lockout BEFORE verifying token
+    const ip = getClientIp(req, trustProxy, trustedProxies);
+    const lockState = adminAuthFailLimiter.isBlocked(ip);
+    if (lockState.blocked) {
+      res.setHeader('Retry-After', String(lockState.retryAfterSec));
+      sendJson(res, 429, { error: 'Too many failed admin authentication attempts' }, { req });
+      return;
+    }
+
+    if (!verifyAdminToken(adminToken, req.headers.authorization)) {
+      const rec = adminAuthFailLimiter.record(ip);
+      console.warn(`[futari-server] Failed admin auth attempt from ${ip}`);
+      if (!rec.allowed) {
+        res.setHeader('Retry-After', String(rec.retryAfterSec));
+        sendJson(res, 429, { error: 'Too many failed admin authentication attempts' }, { req });
+        return;
+      }
+      sendJson(res, 401, { error: 'Unauthorized' }, { req });
+      return;
+    }
+
+    // GET /api/admin/feedback
+    if (pathname === '/api/admin/feedback' && method === 'GET') {
+      const statusFilter = url.searchParams.get('status') || undefined;
+      if (statusFilter && !FEEDBACK_STATUSES.includes(statusFilter)) {
+        sendJson(res, 400, { error: 'Invalid status filter' });
+        return;
+      }
+      const limitParam = url.searchParams.get('limit');
+      const offsetParam = url.searchParams.get('offset');
+      const limit = limitParam !== null ? Number(limitParam) : 200;
+      const offset = offsetParam !== null ? Number(offsetParam) : 0;
+      const reports = await store.listReports({ status: statusFilter, limit, offset });
+      const diskBytes = await store.getTotalDiskUsageBytes();
+      sendJson(res, 200, { reports, diskBytes });
+      return;
+    }
+
+    // GET /api/admin/feedback/:id/screenshot/:filename
+    const shotMatch = pathname.match(/^\/api\/admin\/feedback\/([^/]+)\/screenshot\/([^/]+)$/);
+    if (shotMatch && method === 'GET') {
+      const [, reportId, filename] = shotMatch;
+      if (!UUID_V4_RE.test(reportId) || !SCREENSHOT_FILENAME_RE.test(filename)) {
+        sendJson(res, 400, { error: 'Invalid screenshot identifier' });
+        return;
+      }
+      const file = await store.readScreenshot(reportId, filename);
+      if (!file) {
+        sendJson(res, 404, { error: 'Screenshot not found' });
+        return;
+      }
+      applySecurityHeaders(res, { mode: 'screenshot' });
+      res.writeHead(200, {
+        'Content-Type': file.mime,
+        'Content-Length': file.buffer.length,
+        'Content-Disposition': `attachment; filename="${file.filename}"`,
+        'Cache-Control': 'private, no-store',
+      });
+      res.end(file.buffer);
+      return;
+    }
+
+    // PATCH or DELETE /api/admin/feedback/:id
+    const itemMatch = pathname.match(/^\/api\/admin\/feedback\/([^/]+)$/);
+    if (itemMatch) {
+      const reportId = itemMatch[1];
+      if (!UUID_V4_RE.test(reportId)) {
+        sendJson(res, 400, { error: 'Invalid report ID' }, { req });
+        return;
+      }
+      if (method === 'PATCH') {
+        const body = await readJsonBody(req);
+        if (!body || typeof body !== 'object' || !FEEDBACK_STATUSES.includes(body.status)) {
+          sendJson(res, 400, { error: 'Status must be open, reviewed, or resolved' });
+          return;
+        }
+        const updated = await store.updateStatus(reportId, body.status);
+        if (!updated) {
+          sendJson(res, 404, { error: 'Report not found' });
+          return;
+        }
+        sendJson(res, 200, { report: updated });
+        return;
+      }
+      if (method === 'DELETE') {
+        const deleted = await store.deleteReport(reportId);
+        if (!deleted) {
+          sendJson(res, 404, { error: 'Report not found' });
+          return;
+        }
+        sendJson(res, 200, { deleted: true });
+        return;
+      }
+    }
+
+    sendJson(res, 404, { error: 'Admin endpoint not found' });
   }
 
   const server = http.createServer(async (req, res) => {
     try {
       const rawUrl = req.url || '/';
-      // Reject non-origin-form or protocol-relative URLs (blocks reverse-proxy ACL bypass)
-      if (!rawUrl.startsWith('/') || rawUrl.startsWith('//')) {
+      const hasControlChar = [...rawUrl].some((ch) => {
+        const code = ch.charCodeAt(0);
+        return code <= 0x1f || code === 0x7f;
+      });
+      // Reject non-origin-form, protocol-relative, backslash (`/\host/...`), or control-char URLs
+      // (blocks WHATWG URL host-override reverse-proxy ACL bypasses).
+      if (
+        !rawUrl.startsWith('/') ||
+        rawUrl.startsWith('//') ||
+        rawUrl.includes('\\') ||
+        hasControlChar
+      ) {
         applySecurityHeaders(res, { mode: 'api' });
         sendJson(res, 400, { error: 'Invalid request URL' });
         return;
@@ -442,252 +786,47 @@ export function createFutariServer(options = {}) {
         sendJson(res, 400, { error: 'Malformed request URL' });
         return;
       }
+      if (url.origin !== 'http://localhost') {
+        applySecurityHeaders(res, { mode: 'api' });
+        sendJson(res, 400, { error: 'Invalid request URL' });
+        return;
+      }
 
       const pathname = url.pathname;
       const method = req.method || 'GET';
 
-      // Minimal health check endpoint (no sensitive config disclosure)
-      if (pathname === '/api/health' && method === 'GET') {
+      // Minimal health check endpoint (supports GET and HEAD, no config disclosure)
+      if (pathname === '/api/health' && (method === 'GET' || method === 'HEAD')) {
         applySecurityHeaders(res, { mode: 'api' });
-        sendJson(res, 200, { status: 'ok' });
+        if (method === 'HEAD') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end();
+        } else {
+          sendJson(res, 200, { status: 'ok' });
+        }
         return;
       }
 
-      // Public Feedback Submission
       if (pathname === '/api/feedback' && method === 'POST') {
-        applySecurityHeaders(res, { mode: 'api' });
-
-        // Reject cross-site fetch metadata when present
-        if (req.headers['sec-fetch-site'] === 'cross-site') {
-          sendJson(res, 403, { error: 'Cross-site feedback submission rejected' });
-          return;
-        }
-
-        // Enforce same-origin when Origin header is present
-        const origin = req.headers.origin;
-        const canTrustHostHeader = trustProxy && isTrustedProxySocket(req, trustedProxies);
-        const rawHost = canTrustHostHeader
-          ? String(req.headers['x-forwarded-host'] || req.headers.host || '')
-              .split(',')[0]
-              .trim()
-          : String(req.headers.host || '').trim();
-
-        if (origin && rawHost) {
-          try {
-            const originHost = new URL(origin).host.toLowerCase();
-            if (originHost !== rawHost.toLowerCase()) {
-              sendJson(res, 403, { error: 'Cross-origin feedback submission rejected' });
-              return;
-            }
-          } catch {
-            sendJson(res, 400, { error: 'Invalid Origin header' });
-            return;
-          }
-        }
-
-        const ip = getClientIp(req, trustProxy, trustedProxies);
-        const rate = feedbackLimiter.check(ip);
-        if (!rate.allowed) {
-          res.setHeader('Retry-After', String(rate.retryAfterSec));
-          sendJson(res, 429, {
-            error: `Too many feedback submissions. Please try again in ${rate.retryAfterSec}s.`,
-          });
-          return;
-        }
-
-        const ct = String(req.headers['content-type'] || '');
-        if (!ct.toLowerCase().startsWith('multipart/form-data')) {
-          sendJson(res, 415, { error: 'Expected multipart/form-data' });
-          return;
-        }
-
-        if (inFlightUploads >= MAX_CONCURRENT_UPLOADS) {
-          res.setHeader('Retry-After', '5');
-          sendJson(res, 503, { error: 'Server busy processing uploads. Please retry shortly.' });
-          return;
-        }
-
-        inFlightUploads += 1;
-        let parsed;
-        try {
-          parsed = await parseMultipartFeedback(req);
-        } finally {
-          inFlightUploads -= 1;
-        }
-
-        const { rawFields, files } = parsed;
-
-        let parsedContext;
-        if (rawFields.context) {
-          try {
-            parsedContext = JSON.parse(rawFields.context);
-          } catch {
-            sendJson(res, 400, { error: 'Invalid context JSON' });
-            return;
-          }
-        }
-
-        const validated = validateFeedbackFields({
-          category: rawFields.category,
-          title: rawFields.title,
-          description: rawFields.description,
-          contact: rawFields.contact ?? '',
-          website: rawFields.website ?? '',
-          context: parsedContext,
-        });
-
-        if (!validated.ok) {
-          sendJson(res, 400, {
-            error: 'Invalid feedback fields',
-            details: validated.errors,
-          });
-          return;
-        }
-
-        // Silent honeypot discard (returns 201 without storing spam)
-        if (validated.data.website && validated.data.website.length > 0) {
-          sendJson(res, 201, { id: crypto.randomUUID(), saved: true });
-          return;
-        }
-
-        const clientIpHash = crypto
-          .createHmac('sha256', ipHashSalt)
-          .update(ip)
-          .digest('hex')
-          .slice(0, 16);
-
-        const created = await store.createReport({
-          fields: validated.data,
-          screenshots: files,
-          clientIpHash,
-          userAgent: String(req.headers['user-agent'] || ''),
-        });
-
-        sendJson(res, 201, {
-          id: created.id,
-          createdAt: created.createdAt,
-          screenshots: created.screenshots.length,
-        });
+        await handleFeedbackPost(req, res);
         return;
       }
 
-      // Admin Feedback Review API (Fail-closed unless FUTARI_ADMIN_TOKEN >= 16 chars)
       if (pathname.startsWith('/api/admin/')) {
-        applySecurityHeaders(res, { mode: 'api' });
-
-        if (!adminToken || adminToken.length < 16) {
-          sendJson(res, 503, {
-            error: 'Admin API is disabled. Configure FUTARI_ADMIN_TOKEN (>= 16 chars).',
-          });
-          return;
-        }
-
-        // CRITICAL: Check brute-force lockout BEFORE verifying token!
-        const ip = getClientIp(req, trustProxy, trustedProxies);
-        const lockState = adminAuthFailLimiter.isBlocked(ip);
-        if (lockState.blocked) {
-          res.setHeader('Retry-After', String(lockState.retryAfterSec));
-          sendJson(res, 429, { error: 'Too many failed admin authentication attempts' });
-          return;
-        }
-
-        if (!verifyAdminToken(adminToken, req.headers.authorization)) {
-          const rec = adminAuthFailLimiter.record(ip);
-          console.warn(`[futari-server] Failed admin auth attempt from ${ip}`);
-          if (!rec.allowed) {
-            res.setHeader('Retry-After', String(rec.retryAfterSec));
-            sendJson(res, 429, { error: 'Too many failed admin authentication attempts' });
-            return;
-          }
-          sendJson(res, 401, { error: 'Unauthorized' });
-          return;
-        }
-
-        // GET /api/admin/feedback
-        if (pathname === '/api/admin/feedback' && method === 'GET') {
-          const statusFilter = url.searchParams.get('status') || undefined;
-          if (statusFilter && !FEEDBACK_STATUSES.includes(statusFilter)) {
-            sendJson(res, 400, { error: 'Invalid status filter' });
-            return;
-          }
-          const limit = Number(url.searchParams.get('limit') || '200');
-          const offset = Number(url.searchParams.get('offset') || '0');
-          const reports = await store.listReports({ status: statusFilter, limit, offset });
-          const diskBytes = await store.getTotalDiskUsageBytes();
-          sendJson(res, 200, { reports, diskBytes });
-          return;
-        }
-
-        // GET /api/admin/feedback/:id/screenshot/:filename
-        const shotMatch = pathname.match(/^\/api\/admin\/feedback\/([^/]+)\/screenshot\/([^/]+)$/);
-        if (shotMatch && method === 'GET') {
-          const [, reportId, filename] = shotMatch;
-          if (!UUID_V4_RE.test(reportId) || !SCREENSHOT_FILENAME_RE.test(filename)) {
-            sendJson(res, 400, { error: 'Invalid screenshot identifier' });
-            return;
-          }
-          const file = await store.readScreenshot(reportId, filename);
-          if (!file) {
-            sendJson(res, 404, { error: 'Screenshot not found' });
-            return;
-          }
-          applySecurityHeaders(res, { mode: 'screenshot' });
-          res.writeHead(200, {
-            'Content-Type': file.mime,
-            'Content-Length': file.buffer.length,
-            'Content-Disposition': `attachment; filename="${file.filename}"`,
-            'Cache-Control': 'private, no-store',
-          });
-          res.end(file.buffer);
-          return;
-        }
-
-        // PATCH or DELETE /api/admin/feedback/:id
-        const itemMatch = pathname.match(/^\/api\/admin\/feedback\/([^/]+)$/);
-        if (itemMatch) {
-          const reportId = itemMatch[1];
-          if (!UUID_V4_RE.test(reportId)) {
-            sendJson(res, 400, { error: 'Invalid report ID' });
-            return;
-          }
-          if (method === 'PATCH') {
-            const body = await readJsonBody(req);
-            if (!body || typeof body !== 'object' || !FEEDBACK_STATUSES.includes(body.status)) {
-              sendJson(res, 400, { error: 'Status must be open, reviewed, or resolved' });
-              return;
-            }
-            const updated = await store.updateStatus(reportId, body.status);
-            if (!updated) {
-              sendJson(res, 404, { error: 'Report not found' });
-              return;
-            }
-            sendJson(res, 200, { report: updated });
-            return;
-          }
-          if (method === 'DELETE') {
-            const deleted = await store.deleteReport(reportId);
-            if (!deleted) {
-              sendJson(res, 404, { error: 'Report not found' });
-              return;
-            }
-            sendJson(res, 200, { deleted: true });
-            return;
-          }
-        }
-
-        sendJson(res, 404, { error: 'Admin endpoint not found' });
+        await handleAdminRequest(req, res, url, pathname, method);
         return;
       }
 
       if (pathname.startsWith('/api/')) {
         applySecurityHeaders(res, { mode: 'api' });
-        sendJson(res, 404, { error: 'API route not found' });
+        sendJson(res, 404, { error: 'API route not found' }, { req });
         return;
       }
 
       if (method !== 'GET' && method !== 'HEAD') {
         applySecurityHeaders(res, { mode: 'api' });
-        sendJson(res, 405, { error: 'Method not allowed' });
+        res.setHeader('Allow', 'GET, HEAD');
+        sendJson(res, 405, { error: 'Method not allowed' }, { req });
         return;
       }
 
@@ -700,7 +839,12 @@ export function createFutariServer(options = {}) {
       if (!res.headersSent) {
         applySecurityHeaders(res, { mode: 'api' });
         const message = status >= 500 ? 'Internal server error' : err.message || 'Bad request';
-        sendJson(res, status, { error: message });
+        sendJson(
+          res,
+          status,
+          { error: message },
+          { closeConnection: Boolean(err?.closeConnection), req },
+        );
       } else {
         res.destroy();
       }
@@ -725,7 +869,13 @@ export function createFutariServer(options = {}) {
 // Direct CLI execution
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const host = process.env.HOST || '127.0.0.1';
-  const port = Number(process.env.PORT || '8080');
+  const rawPort = process.env.PORT || '8080';
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error(`[futari-server] Invalid PORT "${rawPort}": expected integer 1..65535`);
+    process.exit(1);
+  }
+
   const { server, store } = createFutariServer();
 
   await store.init();
@@ -736,7 +886,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`[futari-server] Feedback store: ${store.baseDir}`);
   });
 
+  let shuttingDown = false;
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log('[futari-server] Shutting down gracefully...');
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 5_000).unref();

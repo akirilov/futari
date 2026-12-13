@@ -1,4 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+/**
+ * COM Batch Simulation runner (`SimulationView`).
+ *
+ * Runs deterministic chunks on the `heavy` Web Worker, stops cleanly on unmount,
+ * and saves benchmark runs to IndexedDB for comparison in `DetailedAnalysisView`.
+ */
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Cpu, Play, Save, Square } from 'lucide-react';
 import { getEngine } from '../engine/adapter';
@@ -27,6 +34,15 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
   const [report, setReport] = useState<DetailedAnalysisReport | null>(null);
 
   const stopRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopRef.current = true;
+    };
+  }, []);
 
   const runSimulation = async () => {
     stopRef.current = false;
@@ -37,7 +53,20 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
 
     const baseSeed = Math.floor(Math.random() * 1_000_000_000) + 1;
     const chunkSize = evThreshold >= 2 ? 10 : 40;
+    const previewInterval = Math.max(chunkSize * 4, Math.floor(numHands / 5));
+    let nextPreviewAt = previewInterval;
     const collected: HandRecord[] = [];
+    const emptyFilter = {
+      recent_n: null,
+      mode: null,
+      min_start_shanten: null,
+      max_start_shanten: null,
+      min_end_shanten: null,
+      max_end_shanten: null,
+      riichi: null,
+      required_yaku: [],
+      yaku_logic: 'and' as const,
+    };
 
     try {
       for (let start = 0; start < numHands; start += chunkSize) {
@@ -50,61 +79,64 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
           count,
           baseSeed,
         );
+        if (stopRef.current || !mountedRef.current) break;
         collected.push(...chunk);
         setDoneCount(collected.length);
 
-        // Periodic intermediate summary
-        if (collected.length % (chunkSize * 2) === 0 || collected.length === numHands) {
-          const rep = await engine.computeDetailedAnalysis(collected, {
-            recent_n: null,
-            mode: null,
-            min_start_shanten: null,
-            max_start_shanten: null,
-            min_end_shanten: null,
-            max_end_shanten: null,
-            riichi: null,
-            required_yaku: [],
-            yaku_logic: 'and',
-          });
+        if (collected.length >= nextPreviewAt && collected.length < numHands) {
+          nextPreviewAt += previewInterval;
+          const rep = await engine.computeDetailedAnalysis(collected, emptyFilter);
+          if (!mountedRef.current) break;
           setReport(rep);
         }
       }
 
+      if (!mountedRef.current) return;
       setRecords(collected);
       if (collected.length > 0) {
-        const finalRep = await engine.computeDetailedAnalysis(collected, {
-          recent_n: null,
-          mode: null,
-          min_start_shanten: null,
-          max_start_shanten: null,
-          min_end_shanten: null,
-          max_end_shanten: null,
-          riichi: null,
-          required_yaku: [],
-          yaku_logic: 'and',
-        });
-        setReport(finalRep);
+        const finalRep = await engine.computeDetailedAnalysis(collected, emptyFilter);
+        if (mountedRef.current) {
+          setReport(finalRep);
+        }
       }
     } finally {
-      setRunning(false);
+      if (mountedRef.current) {
+        setRunning(false);
+      }
     }
   };
 
   const handleSaveBenchmark = async () => {
     if (records.length === 0) return;
     const isSanma = Boolean(settings.rules.sanma);
-    await saveComBenchmark(settings.rules.preset, settings.rules.mode, records, isSanma);
+    const saved = await saveComBenchmark(
+      settings.rules.preset,
+      settings.rules.mode,
+      records,
+      isSanma,
+    );
+    if (!saved) {
+      onNotify(t('mahjong:sim_save_error'));
+      return;
+    }
     onBenchmarkSaved();
     onNotify(
-      `Saved ${records.length.toLocaleString()} COM hands as benchmark for ${settings.rules.preset} (${settings.rules.mode}, ${isSanma ? '3P' : '4P'})!`,
+      t('mahjong:sim_save_success', {
+        count: records.length.toLocaleString(),
+        preset: settings.rules.preset,
+        mode: t(`mahjong:mode_${settings.rules.mode}`, { defaultValue: settings.rules.mode }),
+        players: isSanma ? '3P' : '4P',
+      }),
     );
   };
+
+  const isLight = settings.theme === 'light';
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">
       <div className="futari-panel p-5 space-y-4">
         <div className="flex items-center gap-2.5">
-          <Cpu className="h-5 w-5 text-emerald-400" />
+          <Cpu className={`h-5 w-5 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`} />
           <div>
             <h2 className="flex items-center gap-2 text-lg font-bold">
               <span>{t('mahjong:sim_title')}</span>
@@ -112,10 +144,12 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
                 className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
                   settings.rules.sanma
                     ? 'bg-amber-400 text-slate-950'
-                    : 'bg-emerald-500/25 text-emerald-200'
+                    : isLight
+                      ? 'bg-emerald-100 text-emerald-900'
+                      : 'bg-emerald-500/25 text-emerald-200'
                 }`}
               >
-                {settings.rules.sanma ? '3P SANMA' : '4P'}
+                {settings.rules.sanma ? t('mahjong:badge_3p_sanma') : '4P'}
               </span>
             </h2>
             <p className="text-xs opacity-75">{t('mahjong:sim_description')}</p>
@@ -185,7 +219,9 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
               <span>{t('mahjong:sim_progress', { done: doneCount, total: numHands })}</span>
               <span>{Math.round((doneCount / numHands) * 100)}%</span>
             </div>
-            <div className="h-2.5 overflow-hidden rounded-full bg-white/10">
+            <div
+              className={`h-2.5 overflow-hidden rounded-full ${isLight ? 'bg-slate-900/10' : 'bg-white/10'}`}
+            >
               <div
                 className="h-full bg-emerald-400 transition-all duration-150"
                 style={{ width: `${Math.min(100, (doneCount / numHands) * 100)}%` }}
@@ -196,26 +232,30 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
 
         {/* Simulation Summary Preview */}
         {report && report.hands_played > 0 && (
-          <div className="space-y-4 border-t border-white/10 pt-4 tabular-nums">
+          <div className="space-y-4 border-t border-[var(--border-subtle)] pt-4 tabular-nums">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-xl bg-white/5 p-3">
+              <div className="rounded-xl bg-[var(--input-bg)] p-3">
                 <div className="text-[11px] opacity-70">{t('mahjong:metric_ev')}</div>
-                <div className="text-xl font-black text-emerald-300">
-                  {Math.round(report.expected_value).toLocaleString()} pts
+                <div
+                  className={`text-xl font-black ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`}
+                >
+                  {Math.round(report.expected_value).toLocaleString()} {t('mahjong:unit_pts')}
                 </div>
               </div>
-              <div className="rounded-xl bg-white/5 p-3">
+              <div className="rounded-xl bg-[var(--input-bg)] p-3">
                 <div className="text-[11px] opacity-70">{t('mahjong:metric_win_rate')}</div>
                 <div className="text-xl font-black">{(report.win_rate * 100).toFixed(2)}%</div>
               </div>
-              <div className="rounded-xl bg-white/5 p-3">
+              <div className="rounded-xl bg-[var(--input-bg)] p-3">
                 <div className="text-[11px] opacity-70">{t('mahjong:metric_tenpai_rate')}</div>
                 <div className="text-xl font-black">{(report.tenpai_rate * 100).toFixed(2)}%</div>
               </div>
-              <div className="rounded-xl bg-white/5 p-3">
+              <div className="rounded-xl bg-[var(--input-bg)] p-3">
                 <div className="text-[11px] opacity-70">{t('mahjong:metric_avg_score')}</div>
-                <div className="text-xl font-black text-amber-300">
-                  {Math.round(report.avg_win_score).toLocaleString()} pts
+                <div
+                  className={`text-xl font-black ${isLight ? 'text-amber-700' : 'text-amber-300'}`}
+                >
+                  {Math.round(report.avg_win_score).toLocaleString()} {t('mahjong:unit_pts')}
                 </div>
               </div>
             </div>

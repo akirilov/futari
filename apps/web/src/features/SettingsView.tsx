@@ -1,3 +1,8 @@
+/**
+ * Rules presets, Classic/Realistic EV calibration controls, tile set/back theme pickers,
+ * language & runtime JSON language-pack manager, multi-user profiles, and Admin Inbox trigger.
+ */
+
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -41,6 +46,7 @@ import {
   removeExternalLanguagePack,
 } from '../i18n/i18n';
 import { MAX_LANGUAGE_PACK_BYTES } from '../i18n/schema';
+import { getModeCapabilities } from '../engine/modeCapabilities';
 import { db, listProfiles, type AppSettings, type UserProfile } from '../storage/db';
 
 interface SettingsViewProps {
@@ -73,6 +79,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const completion = getPackCompletion(settings.language);
 
   const isSanma = Boolean(settings.rules.sanma);
+  const caps = getModeCapabilities(settings);
 
   const selectPreset = (preset: Exclude<RulePreset, 'custom'>) => {
     onUpdateSettings({
@@ -124,11 +131,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ? `profile_${crypto.randomUUID()}`
         : `profile_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const prof: UserProfile = { id, name: trimmed, createdAt: Date.now() };
-    await db.profiles.put(prof);
+    try {
+      await db.profiles.put(prof);
+    } catch {
+      onNotify(t('common:profile_save_error'));
+      return;
+    }
     setProfiles((p) => [...p, prof]);
     setNewProfileName('');
     onUpdateSettings({ activeProfileId: id });
-    onNotify(`Switched to profile: ${trimmed}`);
+    onNotify(t('common:profile_switched', { name: trimmed }));
   };
 
   const handleLanguageChange = async (langId: string) => {
@@ -154,9 +166,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handlePackFile = async (file: File) => {
     if (file.size > MAX_LANGUAGE_PACK_BYTES) {
-      onNotify(
-        t('common:pack_import_error', { error: 'File exceeds 512 KB maximum language pack size.' }),
-      );
+      onNotify(t('common:pack_import_error', { error: t('common:pack_import_too_large') }));
       return;
     }
     const raw = await file.text();
@@ -174,6 +184,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const isLight = settings.theme === 'light';
+
   return (
     <div className="mx-auto max-w-5xl space-y-5">
       {/* 1. Rules & Presets */}
@@ -189,7 +201,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                   settings.rules.preset === p
                     ? 'bg-emerald-500 text-slate-950 shadow'
-                    : 'bg-white/10 hover:bg-white/20'
+                    : 'bg-[var(--input-bg)] hover:opacity-85'
                 }`}
               >
                 {t(`mahjong:preset_${p}`)}
@@ -209,7 +221,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>{t('mahjong:rule_sanma')}</span>
           </label>
           <label
-            className={`flex items-center gap-2 rounded-lg bg-white/5 px-3 py-2 ${
+            className={`flex items-center gap-2 rounded-lg bg-[var(--input-bg)] px-3 py-2 ${
               isSanma ? 'cursor-pointer' : 'opacity-45'
             }`}
           >
@@ -227,17 +239,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>{t('mahjong:rule_sanma_kita')}</span>
           </label>
           <label
-            className="flex cursor-pointer items-center gap-2 rounded-lg bg-white/5 px-3 py-2"
+            className={`flex items-center gap-2 rounded-lg bg-[var(--input-bg)] px-3 py-2 ${
+              caps.isClassic ? 'opacity-45' : 'cursor-pointer'
+            }`}
             title={t('mahjong:rule_ankan_hint')}
           >
             <input
               type="checkbox"
+              disabled={caps.isClassic}
               checked={settings.rules.ankan !== false}
-              onChange={(e) =>
-                onUpdateSettings({
-                  rules: { ...settings.rules, ankan: e.target.checked },
-                })
-              }
+              onChange={(e) => updateRule('ankan', e.target.checked)}
               className="rounded accent-violet-400"
             />
             <span>{t('mahjong:rule_ankan')}</span>
@@ -257,7 +268,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ).map(([key, labelKey]) => (
             <label
               key={key}
-              className="flex cursor-pointer items-center gap-2 rounded-lg bg-white/5 px-3 py-2"
+              className="flex cursor-pointer items-center gap-2 rounded-lg bg-[var(--input-bg)] px-3 py-2"
             >
               <input
                 type="checkbox"
@@ -323,7 +334,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       ? opt.id === 'random'
                         ? 'bg-violet-400 text-slate-950 shadow'
                         : 'bg-emerald-500 text-slate-950 shadow'
-                      : 'bg-white/10 hover:bg-white/20'
+                      : 'bg-[var(--input-bg)] hover:opacity-85'
                   }`}
                 >
                   {opt.label}
@@ -398,6 +409,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="rounded accent-amber-400"
               />
               <span>{t('mahjong:furiten_classic_settings_title')}</span>
+              {caps.isClassic && (
+                <span className="rounded-full bg-emerald-400 px-1.5 py-0.5 text-[9px] font-black uppercase text-slate-950">
+                  {t('common:active_badge')}
+                </span>
+              )}
             </label>
 
             <label className="inline-flex items-center gap-2">
@@ -430,6 +446,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-bold">{t('mahjong:realistic_settings_card_title')}</span>
+                {caps.isRealistic && (
+                  <span className="rounded-full bg-sky-400 px-1.5 py-0.5 text-[9px] font-black uppercase text-slate-950">
+                    {t('common:active_badge')}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] opacity-75 tabular-nums">
                 {(() => {
@@ -459,9 +480,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
             </div>
             {realisticExpanded ? (
-              <ChevronUp className="h-4 w-4 shrink-0 text-sky-300" />
+              <ChevronUp
+                className={`h-4 w-4 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-300'}`}
+              />
             ) : (
-              <ChevronDown className="h-4 w-4 shrink-0 text-sky-300" />
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-300'}`}
+              />
             )}
           </button>
 
@@ -661,7 +686,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             aria-expanded={engineExpanded}
             onClick={() => setEngineExpanded((v) => !v)}
-            className="flex w-full items-center justify-between gap-3 p-3.5 text-left transition hover:bg-white/5 cursor-pointer"
+            className="flex w-full items-center justify-between gap-3 p-3.5 text-left transition hover:bg-[var(--input-bg)] cursor-pointer"
           >
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -736,13 +761,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span className="mb-1 block opacity-75">{t('common:terminology_label')}</span>
             <select
               value={settings.terminology}
+              disabled={settings.language === 'ja'}
               onChange={(e) => void handleTerminologyChange(e.target.value as TerminologyPreset)}
-              className="futari-select w-full"
+              className="futari-select w-full disabled:opacity-50"
             >
               <option value="romaji">{t('common:terminology_romaji')}</option>
               <option value="translated">{t('common:terminology_translated')}</option>
               <option value="jp_kanji">{t('common:terminology_jp_kanji')}</option>
             </select>
+            {settings.language === 'ja' && (
+              <span className="mt-1 block text-[11px] opacity-60">
+                {t('common:terminology_ja_note')}
+              </span>
+            )}
           </label>
         </div>
 
@@ -769,8 +800,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {settings.translatorMode && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs">
-            <span className="font-semibold text-amber-200">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs">
+            <span className={`font-semibold ${isLight ? 'text-amber-900' : 'text-amber-200'}`}>
               {t('common:translator_completion', {
                 percent: completion.percent,
                 missing: completion.missingCount,
@@ -801,7 +832,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             if (file) void handlePackFile(file);
           }}
           className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-5 text-center text-xs transition ${
-            dragActive ? 'border-emerald-400 bg-emerald-500/15' : 'border-white/15 bg-black/15'
+            dragActive
+              ? 'border-emerald-400 bg-emerald-500/15'
+              : 'border-[var(--border-subtle)] bg-[var(--input-bg)]'
           }`}
         >
           <Upload className="mb-2 h-5 w-5 opacity-70" />
@@ -839,7 +872,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               .map((p) => (
                 <div
                   key={p.id}
-                  className="flex items-center justify-between rounded-lg bg-white/5 px-3 py-2"
+                  className="flex items-center justify-between rounded-lg bg-[var(--input-bg)] px-3 py-2"
                 >
                   <span>
                     <strong>{p.nativeName}</strong> ({p.englishName}) · {p.bcp47}
@@ -851,7 +884,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       setPacks(listInstalledPacks());
                       if (settings.language === p.id) onUpdateSettings({ language: 'en' });
                     }}
-                    className="inline-flex items-center gap-1 text-rose-300 hover:text-rose-200"
+                    className={`inline-flex items-center gap-1 ${
+                      isLight
+                        ? 'text-rose-700 hover:text-rose-800'
+                        : 'text-rose-300 hover:text-rose-200'
+                    }`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     {t('common:pack_import_remove')}
@@ -1039,7 +1076,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>{t('common:sound_label')}</span>
           </label>
 
-          <div className="space-y-2 border-t border-white/10 pt-3">
+          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
             <label className="flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
@@ -1054,7 +1091,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onClick={onOpenChangelog}
               className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             >
-              <History className="h-3.5 w-3.5 text-emerald-300" />
+              <History
+                className={`h-3.5 w-3.5 ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`}
+              />
               {t('common:settings_changelog_view', { version: APP_VERSION })}
             </button>
           </div>
@@ -1101,7 +1140,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
-          <div className="border-t border-white/10 pt-4">
+          <div className="border-t border-[var(--border-subtle)] pt-4">
             <div className="mb-1.5 flex items-center gap-1.5 font-bold">
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
               <span>{t('common:settings_admin_title')}</span>

@@ -1,3 +1,17 @@
+/**
+ * Unified Web Worker engine adapter for Futari (`apps/web`).
+ *
+ * Uses three dedicated Web Workers to isolate latency-sensitive gameplay from heavy compute:
+ * - `interactive`: instant gameplay operations (`dealHand`, `computeShanten`, `scoreHand`,
+ *   `findIsolatedHonor`, MPSZ/scenario parsing) so clicking tiles never stalls.
+ * - `heavy`: long-running analytics, Monte Carlo Yaku Odds, batch simulations, and popover
+ *   yaku/wait explanations (`explainDiscardYaku`), isolated from both gameplay and live DP.
+ * - `analysis`: preemptible EV DP worker (`analyzeDiscards`, `evaluateRiichi`,
+ *   `evaluateRiichiAnkan`). All in-flight calls are tracked in `pendingAnalysisCalls` so
+ *   `abortActiveAnalysis()` cleanly rejects every pending Comlink promise with
+ *   `AnalysisCancelledError` before releasing the proxy and terminating the worker.
+ */
+
 import * as Comlink from 'comlink';
 import type { FutariWorkerApi } from './worker';
 
@@ -34,163 +48,144 @@ function spawnWorker(): { worker: Worker; proxy: Comlink.Remote<FutariWorkerApi>
   return { worker, proxy: Comlink.wrap<FutariWorkerApi>(worker) };
 }
 
-/**
- * Unified engine adapter backed by two dedicated Web Workers:
- * - `fastWorker`: handles UI-critical interactive operations (dealing, shanten, ukeire, scoring,
- *   MPSZ parsing, detailed analytics, Yaku Odds, batch sim) so gameplay never stalls behind heavy DP.
- * - `analysisWorker`: handles potentially expensive EV DP jobs (`analyzeDiscards`, `evaluateRiichi`,
- *   `evaluateRiichiAnkan`) and is immediately terminated + respawned whenever a new analysis request
- *   supersedes an in-flight one (e.g., turning Deep Tegawari off, discarding, or starting Next Hand).
- */
 export function getEngine(): EngineAdapter {
   if (singleton) return singleton;
 
-  const fast = spawnWorker();
+  const interactive = spawnWorker();
+  const heavy = spawnWorker();
   let analysis: { worker: Worker; proxy: Comlink.Remote<FutariWorkerApi> } | null = null;
-  let analysisGeneration = 0;
-  let activeAnalyze: {
-    id: number;
-    reject: (err: Error) => void;
-  } | null = null;
+  const pendingAnalysisCalls = new Map<number, (err: Error) => void>();
+  let nextJobId = 0;
 
-  const ensureAnalysis = (): {
-    gen: number;
-    proxy: Comlink.Remote<FutariWorkerApi>;
-  } => {
+  const ensureAnalysis = (): Comlink.Remote<FutariWorkerApi> => {
     if (!analysis) {
       analysis = spawnWorker();
-      analysisGeneration += 1;
     }
-    return { gen: analysisGeneration, proxy: analysis.proxy };
+    return analysis.proxy;
   };
 
   const abortActiveAnalysis = (reason: string): void => {
-    if (activeAnalyze) {
-      const pending = activeAnalyze;
-      activeAnalyze = null;
-      pending.reject(new AnalysisCancelledError(reason));
+    const cancelErr = new AnalysisCancelledError(reason);
+    for (const reject of pendingAnalysisCalls.values()) {
+      reject(cancelErr);
     }
+    pendingAnalysisCalls.clear();
+
     if (analysis) {
-      analysis.worker.terminate();
+      const dead = analysis;
       analysis = null;
-      analysisGeneration += 1;
+      try {
+        dead.proxy[Comlink.releaseProxy]();
+      } catch {
+        // Ignore release errors on terminating worker
+      }
+      dead.worker.terminate();
     }
   };
 
   const cancelAnalysis = (): void => {
-    if (activeAnalyze) {
+    if (pendingAnalysisCalls.size > 0) {
       abortActiveAnalysis('Analysis cancelled');
     }
   };
 
-  let nextJobId = 0;
+  const runTrackedAnalysis = <T>(
+    invoke: (proxy: Comlink.Remote<FutariWorkerApi>) => Promise<T>,
+  ): Promise<T> => {
+    const proxy = ensureAnalysis();
+    const jobId = ++nextJobId;
+
+    return new Promise<T>((resolve, reject) => {
+      pendingAnalysisCalls.set(jobId, reject);
+      invoke(proxy)
+        .then((res) => {
+          if (pendingAnalysisCalls.delete(jobId)) {
+            resolve(res);
+          }
+        })
+        .catch((err) => {
+          if (pendingAnalysisCalls.delete(jobId)) {
+            reject(err);
+          }
+        });
+    });
+  };
 
   singleton = {
     async init() {
-      const a = ensureAnalysis();
-      await Promise.all([fast.proxy.init(), a.proxy.init()]);
+      const aProxy = ensureAnalysis();
+      await Promise.all([interactive.proxy.init(), heavy.proxy.init(), aProxy.init()]);
     },
 
     dealHand(rules, seed) {
-      return fast.proxy.dealHand(rules, seed);
+      return interactive.proxy.dealHand(rules, seed);
+    },
+
+    dealContinuationWall(params) {
+      return interactive.proxy.dealContinuationWall(params);
     },
 
     computeShanten(tiles, lockedMelds) {
-      return fast.proxy.computeShanten(tiles, lockedMelds);
+      return interactive.proxy.computeShanten(tiles, lockedMelds);
     },
 
     computeUkeire(tiles, visibleOutside, lockedMelds) {
-      return fast.proxy.computeUkeire(tiles, visibleOutside, lockedMelds);
+      return interactive.proxy.computeUkeire(tiles, visibleOutside, lockedMelds);
     },
 
     checkRiichiAnkan(hand13, ankans, drawnKind) {
-      return fast.proxy.checkRiichiAnkan(hand13, ankans, drawnKind);
+      return interactive.proxy.checkRiichiAnkan(hand13, ankans, drawnKind);
     },
 
     scoreHand(params) {
-      return fast.proxy.scoreHand(params);
+      return interactive.proxy.scoreHand(params);
     },
 
     findIsolatedHonor(hand14, doraIndicators, sanma, kitaEnabled) {
-      return fast.proxy.findIsolatedHonor(hand14, doraIndicators, sanma, kitaEnabled);
+      return interactive.proxy.findIsolatedHonor(hand14, doraIndicators, sanma, kitaEnabled);
     },
 
     parseMpsz(input) {
-      return fast.proxy.parseMpsz(input);
+      return interactive.proxy.parseMpsz(input);
     },
 
     formatMpsz(tiles) {
-      return fast.proxy.formatMpsz(tiles);
+      return interactive.proxy.formatMpsz(tiles);
     },
 
     parseScenario(text) {
-      return fast.proxy.parseScenario(text);
+      return interactive.proxy.parseScenario(text);
     },
 
     simulateChunk(rules, evShantenThreshold, startIndex, count, baseSeed) {
-      return fast.proxy.simulateChunk(rules, evShantenThreshold, startIndex, count, baseSeed);
+      return heavy.proxy.simulateChunk(rules, evShantenThreshold, startIndex, count, baseSeed);
     },
 
     computeDetailedAnalysis(records, filter) {
-      return fast.proxy.computeDetailedAnalysis(records, filter);
+      return heavy.proxy.computeDetailedAnalysis(records, filter);
     },
 
     estimateYakuOdds(params) {
-      return fast.proxy.estimateYakuOdds(params);
+      return heavy.proxy.estimateYakuOdds(params);
     },
 
     explainDiscardYaku(params) {
-      return fast.proxy.explainDiscardYaku(params);
+      return heavy.proxy.explainDiscardYaku(params);
     },
 
     analyzeDiscards(params) {
-      if (activeAnalyze) {
+      if (pendingAnalysisCalls.size > 0) {
         abortActiveAnalysis('Superseded by newer analysis request');
       }
-      const { proxy } = ensureAnalysis();
-      const jobId = ++nextJobId;
-
-      return new Promise((resolve, reject) => {
-        activeAnalyze = { id: jobId, reject };
-        proxy
-          .analyzeDiscards(params)
-          .then((res) => {
-            if (activeAnalyze?.id === jobId) {
-              activeAnalyze = null;
-              resolve(res);
-            }
-          })
-          .catch((err) => {
-            if (activeAnalyze?.id === jobId) {
-              activeAnalyze = null;
-              reject(err);
-            }
-          });
-      });
+      return runTrackedAnalysis((proxy) => proxy.analyzeDiscards(params));
     },
 
-    async evaluateRiichi(params) {
-      const { gen, proxy } = ensureAnalysis();
-      try {
-        return await proxy.evaluateRiichi(params);
-      } catch (err) {
-        if (analysisGeneration !== gen) {
-          throw new AnalysisCancelledError('Riichi evaluation cancelled');
-        }
-        throw err;
-      }
+    evaluateRiichi(params) {
+      return runTrackedAnalysis((proxy) => proxy.evaluateRiichi(params));
     },
 
-    async evaluateRiichiAnkan(params) {
-      const { gen, proxy } = ensureAnalysis();
-      try {
-        return await proxy.evaluateRiichiAnkan(params);
-      } catch (err) {
-        if (analysisGeneration !== gen) {
-          throw new AnalysisCancelledError('Riichi Ankan evaluation cancelled');
-        }
-        throw err;
-      }
+    evaluateRiichiAnkan(params) {
+      return runTrackedAnalysis((proxy) => proxy.evaluateRiichiAnkan(params));
     },
 
     cancelAnalysis,

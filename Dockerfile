@@ -7,10 +7,10 @@ WORKDIR /src
 RUN rustup target add wasm32-unknown-unknown && \
     cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-RUN cargo build -p mahjong-wasm --target wasm32-unknown-unknown --release && \
+RUN cargo build -p mahjong-wasm --target wasm32-unknown-unknown --release --locked && \
     mkdir -p /wasm-out && \
     wasm-bindgen target/wasm32-unknown-unknown/release/mahjong_wasm.wasm \
       --target web --out-dir /wasm-out --out-name mahjong_wasm
@@ -36,7 +36,7 @@ ENV NODE_ENV=production \
     PORT=8080 \
     FUTARI_DIST_DIR=/app/dist \
     FUTARI_DATA_DIR=/data \
-    FUTARI_TRUST_PROXY=true
+    FUTARI_TRUST_PROXY=false
 
 COPY apps/server/package.json apps/server/package-lock.json ./apps/server/
 RUN npm --prefix ./apps/server ci --omit=dev && \
@@ -52,6 +52,6 @@ EXPOSE 8080
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 CMD ["node", "/app/apps/server/src/server.mjs"]

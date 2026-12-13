@@ -1,3 +1,12 @@
+//! Tile coordinate system, MPSZ notation parser/formatter, bit-packed hand keys,
+//! and custom scenario (`.hmr` / MPSZ / tile-ID) loader.
+//!
+//! Tile kinds `0..=33` map to:
+//! - `0..=8`   : Manzu (`1m..9m`)
+//! - `9..=17`  : Pinzu (`1p..9p`)
+//! - `18..=26` : Souzu (`1s..9s`)
+//! - `27..=33` : Honors (`1z..7z` = East, South, West, North, Haku, Hatsu, Chun)
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -134,7 +143,7 @@ pub const fn tile_rank(kind: usize) -> usize {
 
 #[inline]
 pub const fn is_honor(kind: usize) -> bool {
-    kind >= 27
+    kind >= 27 && kind < NUM_TILES
 }
 
 #[inline]
@@ -507,6 +516,12 @@ pub struct CustomScenario {
     pub turn: u8,
 }
 
+/// Returns true if `kind` is one of the six All-Green (Ryuuiisou) tiles: `2s, 3s, 4s, 6s, 8s, 6z`.
+#[inline]
+pub const fn is_green_tile(kind: usize) -> bool {
+    matches!(kind, 19 | 20 | 21 | 23 | 25 | TILE_GREEN)
+}
+
 /// Best-effort importer for legacy `.hmr` text files or plain MPSZ lines.
 /// Accepts either:
 /// - Key-value text lines (`hand=...`, `dora=...`, `discards=...`, `turn=...`)
@@ -545,7 +560,7 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
                         let parsed = val
                             .parse::<u8>()
                             .map_err(|_| format!("Invalid turn value '{}'", val))?;
-                        turn = Some(parsed.clamp(1, 18));
+                        turn = Some(parsed.clamp(1, 24));
                     }
                     _ => {}
                 }
@@ -554,10 +569,10 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
         if hand.is_empty() {
             return Err("Scenario missing hand tiles".to_string());
         }
-        discards.truncate(17);
+        discards.truncate(24);
         let resolved_turn = turn
-            .unwrap_or((discards.len() + 1).clamp(1, 18) as u8)
-            .clamp(1, 18);
+            .unwrap_or((discards.len() + 1).clamp(1, 24) as u8)
+            .clamp(1, 24);
         return Ok(CustomScenario {
             hand: hand.into_iter().take(14).collect(),
             dora_indicators: dora.into_iter().take(5).collect(),
@@ -578,11 +593,11 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
             Vec::new()
         };
         let discards: Vec<Tile> = if lines.len() >= 3 {
-            parse_mpsz_tiles(lines[2])?.into_iter().take(17).collect()
+            parse_mpsz_tiles(lines[2])?.into_iter().take(24).collect()
         } else {
             Vec::new()
         };
-        let turn = (discards.len() + 1).clamp(1, 18) as u8;
+        let turn = (discards.len() + 1).clamp(1, 24) as u8;
         return Ok(CustomScenario {
             hand,
             dora_indicators: dora,
@@ -591,8 +606,9 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
         });
     }
 
-    // Fallback: integer token IDs (0..33)
-    let nums: Result<Vec<u8>, _> = text
+    // Fallback: integer token IDs (0..33), parsed from comment-filtered lines
+    let filtered_text = lines.join(" ");
+    let nums: Result<Vec<u8>, _> = filtered_text
         .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
         .filter(|s| !s.is_empty())
         .map(|s| s.parse::<u8>())
@@ -602,28 +618,30 @@ pub fn parse_scenario_text(text: &str) -> Result<CustomScenario, String> {
     if nums.len() < 13 {
         return Err("Scenario must contain at least 13 hand tiles".to_string());
     }
-    let mut hand = Vec::new();
-    for &n in &nums[..14.min(nums.len())] {
+    for &n in &nums {
         if (n as usize) >= NUM_TILES {
             return Err(format!("Tile ID {} out of range 0..33", n));
         }
-        hand.push(Tile::normal(n));
     }
-    let dora = if nums.len() >= 15 && (nums[14] as usize) < NUM_TILES {
+    let hand: Vec<Tile> = nums[..14.min(nums.len())]
+        .iter()
+        .map(|&n| Tile::normal(n))
+        .collect();
+    let dora = if nums.len() >= 15 {
         vec![Tile::normal(nums[14])]
     } else {
         Vec::new()
     };
-    let discards = if nums.len() > 15 {
+    let discards: Vec<Tile> = if nums.len() > 15 {
         nums[15..]
             .iter()
-            .filter(|&&n| (n as usize) < NUM_TILES)
+            .take(24)
             .map(|&n| Tile::normal(n))
             .collect()
     } else {
         Vec::new()
     };
-    let turn = (discards.len() + 1).clamp(1, 18) as u8;
+    let turn = (discards.len() + 1).clamp(1, 24) as u8;
 
     Ok(CustomScenario {
         hand,
@@ -665,5 +683,34 @@ mod tests {
         let h2 = HandCounts::from_mpsz("123m05p789s11223z").unwrap();
         assert_ne!(h1.to_u128_key(0), h2.to_u128_key(0));
         assert_ne!(h1.to_u128_key(0), h1.to_u128_key(1));
+    }
+
+    #[test]
+    fn test_parse_scenario_text_formats_and_validation() {
+        // Key-value format with comments
+        let kv = "# header comment\nhand=123m456p789s11223z\ndora=1z\ndiscards=9m9p\nturn=5\n";
+        let sc = parse_scenario_text(kv).unwrap();
+        assert_eq!(sc.hand.len(), 14);
+        assert_eq!(sc.dora_indicators.len(), 1);
+        assert_eq!(sc.discards.len(), 2);
+        assert_eq!(sc.turn, 5);
+
+        // Integer fallback ignores comments and truncates discards to 24
+        let mut ids = String::from("# integer format\n");
+        for i in 0..14 {
+            ids.push_str(&format!("{} ", i));
+        }
+        ids.push_str("27 "); // dora
+        for _ in 0..30 {
+            ids.push_str("0 ");
+        }
+        let int_sc = parse_scenario_text(&ids).unwrap();
+        assert_eq!(int_sc.hand.len(), 14);
+        assert_eq!(int_sc.dora_indicators[0].kind, 27);
+        assert_eq!(int_sc.discards.len(), 24);
+
+        // Out-of-range integer ID in dora/discards must error
+        let bad_ids = "0 1 2 3 4 5 6 7 8 9 10 11 12 13 99";
+        assert!(parse_scenario_text(bad_ids).is_err());
     }
 }

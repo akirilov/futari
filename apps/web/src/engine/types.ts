@@ -1,3 +1,8 @@
+/**
+ * Core TypeScript domain types, Riichi rule presets (`mahjong_soul`, `tenhou`, `classic_hmr`),
+ * tile helpers, and frontend mirrors of Rust Houou 4P/3P calibration formulas.
+ */
+
 export type RulePreset = 'mahjong_soul' | 'tenhou' | 'classic_hmr' | 'custom';
 export type PracticeMode = 'normal' | 'chinitsu' | 'honitsu' | 'kokushi';
 export type Wind = 'east' | 'south' | 'west' | 'north';
@@ -359,6 +364,7 @@ export interface HandRecord {
   ev_model?: EvModel;
   sanma?: boolean;
   kita_count?: number;
+  ankan_count?: number;
   preset_name: string;
   starting_shanten: number;
   ending_shanten: number;
@@ -468,6 +474,7 @@ export interface CustomScenario {
   sanma?: boolean;
   round_wind?: Wind;
   seat_wind?: Wind;
+  ev_model?: EvModel;
 }
 
 export const GRADE_SYMBOLS: Record<AssistGrade, string> = {
@@ -540,17 +547,6 @@ export function sortTiles(tiles: Tile[]): Tile[] {
   return [...tiles].sort((a, b) => a.kind - b.kind || Number(b.is_red) - Number(a.is_red));
 }
 
-export function indicatorToDoraKind(ind: number, sanma = false): number {
-  if (ind < 9) {
-    if (sanma && ind === 0) return 8;
-    return ind === 8 ? 0 : ind + 1;
-  }
-  if (ind < 18) return ind === 17 ? 9 : ind + 1;
-  if (ind < 27) return ind === 26 ? 18 : ind + 1;
-  if (ind < 31) return ind === 30 ? 27 : ind + 1;
-  return ind === 33 ? 31 : ind + 1;
-}
-
 /**
  * Mirrors Rust's 2-opponent scaling of the Realistic draw factor `k` in 3-player Sanma:
  * `k_3p = clamp(1 + (k_4p - 1) * (2/3), 1.0, 3.0)`.
@@ -581,93 +577,7 @@ export function effectiveRealisticKRiichi(
   return Math.max(1.0, Math.min(4.0, 1.0 + (clamped - 1.0) * scale));
 }
 
-export interface QuizUrlParams {
-  handMpsz: string;
-  doraMpsz: string;
-  turn: number;
-  preset: RulePreset;
-  quiz: boolean;
-  discardsMpsz?: string;
-  mode?: PracticeMode;
-  evModel?: EvModel;
-  roundWind?: Wind;
-  seatWind?: Wind;
-  sanma?: boolean;
-  kitaCount?: number;
-  ankansMpsz?: string;
-}
-
-export function encodeQuizUrl(params: QuizUrlParams): string {
-  const sp = new URLSearchParams();
-  sp.set('h', params.handMpsz);
-  sp.set('d', params.doraMpsz);
-  sp.set('t', String(params.turn));
-  sp.set('p', params.preset);
-  if (params.discardsMpsz) sp.set('r', params.discardsMpsz);
-  if (params.mode && params.mode !== 'normal') sp.set('m', params.mode);
-  if (params.evModel && (params.evModel !== 'solo' || (params.mode ?? 'normal') === 'normal')) {
-    sp.set('e', params.evModel);
-  }
-  if (params.roundWind && params.roundWind !== 'east') sp.set('rw', params.roundWind);
-  if (params.seatWind && params.seatWind !== 'east') sp.set('sw', params.seatWind);
-  if (params.sanma) sp.set('s', '1');
-  if (params.kitaCount && params.kitaCount > 0) sp.set('k', String(Math.min(4, params.kitaCount)));
-  if (params.ankansMpsz) sp.set('ak', params.ankansMpsz);
-  if (params.quiz) sp.set('quiz', '1');
-  return `${window.location.origin}${window.location.pathname}#${sp.toString()}`;
-}
-
-export function parseQuizHash(hash: string): QuizUrlParams | null {
-  const clean = hash.replace(/^#/, '');
-  if (clean.length > 512 || !clean.includes('h=')) return null;
-  const sp = new URLSearchParams(clean);
-  const handMpsz = (sp.get('h') || '').trim();
-  if (!handMpsz || handMpsz.length > 64) return null;
-  const doraMpsz = (sp.get('d') || '1m').trim().slice(0, 24);
-  const parsedTurn = Math.trunc(Number(sp.get('t') || '6'));
-  const turn = Number.isFinite(parsedTurn) ? Math.max(1, Math.min(18, parsedTurn)) : 6;
-  const presetRaw = sp.get('p') as RulePreset | null;
-  const preset: RulePreset =
-    presetRaw && ['mahjong_soul', 'tenhou', 'classic_hmr'].includes(presetRaw)
-      ? presetRaw
-      : 'mahjong_soul';
-  const quiz = sp.get('quiz') === '1';
-
-  const result: QuizUrlParams = { handMpsz, doraMpsz, turn, preset, quiz };
-
-  const discardsMpsz = (sp.get('r') || '').trim();
-  if (discardsMpsz && discardsMpsz.length <= 96) {
-    result.discardsMpsz = discardsMpsz;
-  }
-  const modeRaw = sp.get('m') as PracticeMode | null;
-  if (modeRaw && ['normal', 'chinitsu', 'honitsu', 'kokushi'].includes(modeRaw)) {
-    result.mode = modeRaw;
-  }
-  const evRaw = sp.get('e');
-  if (evRaw === 'realistic_4p' || evRaw === 'solo') {
-    result.evModel = evRaw;
-  }
-  const rwRaw = sp.get('rw') as Wind | null;
-  if (rwRaw && ['east', 'south', 'west', 'north'].includes(rwRaw)) {
-    result.roundWind = rwRaw;
-  }
-  const swRaw = sp.get('sw') as Wind | null;
-  if (swRaw && ['east', 'south', 'west', 'north'].includes(swRaw)) {
-    result.seatWind = swRaw;
-  }
-  if (sp.get('s') === '1') {
-    result.sanma = true;
-  }
-  const kitaRaw = Math.trunc(Number(sp.get('k') || '0'));
-  if (Number.isFinite(kitaRaw) && kitaRaw > 0) {
-    result.kitaCount = Math.min(4, kitaRaw);
-  }
-  const ankansMpsz = (sp.get('ak') || '').trim();
-  if (ankansMpsz && ankansMpsz.length <= 16) {
-    result.ankansMpsz = ankansMpsz;
-  }
-  return result;
-}
+export { encodeQuizUrl, parseQuizHash, type QuizUrlParams } from './quizUrl';
 
 export interface YakuDiscardCandidate {
   discard: Tile;
@@ -794,6 +704,7 @@ export const ALL_YAKU_KEYS = [
   'chiitoitsu',
   'toitoi',
   'sanankou',
+  'sankantsu',
   'sanshoku_doukou',
   'honroutou',
   'shousangen',
@@ -814,4 +725,5 @@ export const ALL_YAKU_KEYS = [
   'ryuuiisou',
   'chuuren_poutou',
   'junsei_chuuren',
+  'suukantsu',
 ] as const;

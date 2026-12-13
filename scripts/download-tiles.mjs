@@ -1,3 +1,18 @@
+/**
+ * Downloads CC0 Riichi Mahjong tile SVGs (Regular & Black sets) from
+ * `FluffyStuff/riichi-mahjong-tiles` into `apps/web/public/tiles/`.
+ *
+ * Enforces per-request timeouts, size caps, and static checks rejecting active
+ * SVG content (`<script>`, inline event handlers, `<foreignObject>`, `javascript:`).
+ *
+ * Usage:
+ *   npm run download:tiles
+ *
+ * Exit codes:
+ *   0  All tile SVGs present or downloaded cleanly.
+ *   1  Network, size, or SVG safety check failure.
+ */
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +21,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const tilesDir = path.resolve(__dirname, '..', 'apps', 'web', 'public', 'tiles');
 
 const BASE_URL = 'https://raw.githubusercontent.com/FluffyStuff/riichi-mahjong-tiles/master';
+const FETCH_TIMEOUT_MS = 15_000;
+const ACTIVE_SVG_RE = /<script\b|<foreignObject\b|\bon[a-z]+\s*=|javascript:/i;
 
 const TILE_FILES = [
   'Man1.svg',
@@ -62,7 +79,7 @@ async function downloadVariant(variant) {
         return;
       }
       const url = `${BASE_URL}/${variant}/${file}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (!res.ok) {
         throw new Error(`Failed to fetch ${url}: ${res.status}`);
       }
@@ -74,6 +91,9 @@ async function downloadVariant(variant) {
       if (!trimmed.startsWith('<?xml') && !trimmed.startsWith('<svg')) {
         throw new Error(`Invalid SVG payload for ${file}`);
       }
+      if (ACTIVE_SVG_RE.test(svg)) {
+        throw new Error(`Rejected active SVG content in ${file}`);
+      }
       fs.writeFileSync(dest, svg, 'utf8');
     }),
   );
@@ -82,9 +102,9 @@ async function downloadVariant(variant) {
 
 async function main() {
   fs.mkdirSync(tilesDir, { recursive: true });
-  const licRes = await fetch(
-    'https://raw.githubusercontent.com/FluffyStuff/riichi-mahjong-tiles/master/LICENSE.md',
-  );
+  const licRes = await fetch(`${BASE_URL}/LICENSE.md`, {
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
   if (licRes.ok) {
     fs.writeFileSync(path.join(tilesDir, 'LICENSE-CC0.md'), await licRes.text(), 'utf8');
   }

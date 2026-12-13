@@ -1,3 +1,7 @@
+/**
+ * Zero-asset Web Audio API synthesizer for tile discard, Riichi declaration, and Tsumo win audio cues.
+ */
+
 let audioCtx: AudioContext | null = null;
 
 function getCtx(): AudioContext | null {

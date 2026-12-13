@@ -1,4 +1,11 @@
+/**
+ * Reusable Mahjong tile renderer supporting 6 CC0 SVG tile sets, 6 independent tile backs,
+ * corner index overlays, colorblind red-5 markers, EV grade badges, furiten markers,
+ * Riichi rotation, and long-press mobile Riichi gestures.
+ */
+
 import React, { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   GRADE_SYMBOLS,
   tileAccessibleName,
@@ -96,6 +103,7 @@ export const TileView: React.FC<TileViewProps> = ({
 
   useEffect(() => clearLongPress, []);
   const effectiveSet: TileSetId = tileSet ?? (theme === 'dark' ? 'black' : 'classic');
+  const { t } = useTranslation(['mahjong']);
   const setDir = effectiveSet === 'classic' ? 'regular' : effectiveSet;
   const isDarkFace = effectiveSet === 'black' || effectiveSet === 'midnight_jade';
   const file = faceDown || !tile ? 'Back.svg' : tileSvgFilename(tile);
@@ -156,7 +164,7 @@ export const TileView: React.FC<TileViewProps> = ({
       )}
       <img
         src={mainSrc}
-        alt={faceDown || !tile ? 'Tile back' : tileAccessibleName(tile)}
+        alt={faceDown || !tile ? t('mahjong:tile_back_alt') : tileAccessibleName(tile)}
         draggable={false}
         className={`pointer-events-none relative object-contain ${
           faceDown || !tile ? 'h-full w-full drop-shadow' : 'h-[88%] w-[88%]'
@@ -179,7 +187,7 @@ export const TileView: React.FC<TileViewProps> = ({
       {colorblindMarkers && !faceDown && tile?.is_red && (
         <span
           aria-hidden="true"
-          title="Red Five (Akadora)"
+          title={t('mahjong:tile_red_five_title')}
           className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-3 w-3 items-center justify-center rounded-full bg-fuchsia-600 text-[8px] font-black text-white shadow"
         >
           ◆
@@ -256,6 +264,11 @@ export const TileView: React.FC<TileViewProps> = ({
                 navigator.vibrate(25);
               }
               onLongPress();
+              // Reset guard shortly after so a long-press without a synthetic browser click
+              // never swallows a subsequent keyboard Enter/Space activation.
+              window.setTimeout(() => {
+                longPressTriggeredRef.current = false;
+              }, 500);
             }, 450);
           }
         }}
@@ -286,18 +299,20 @@ export const TileView: React.FC<TileViewProps> = ({
         }}
         aria-label={
           faceDown || !tile
-            ? 'Tile back'
+            ? t('mahjong:tile_back_alt')
             : furitenRisk === 'guaranteed'
-              ? `${tileAccessibleName(tile)} (Furiten)`
+              ? `${tileAccessibleName(tile)} (${t('mahjong:furiten_badge')})`
               : furitenRisk === 'likely'
-                ? `${tileAccessibleName(tile)} (Likely furiten ${Math.round((furitenProb ?? 0) * 100)}%)`
+                ? `${tileAccessibleName(tile)} (${t('mahjong:tile_likely_furiten_aria', { pct: Math.round((furitenProb ?? 0) * 100) })})`
                 : tileAccessibleName(tile)
         }
         title={
           furitenRisk === 'guaranteed'
-            ? 'Furiten wait (Tsumo-only)'
+            ? t('mahjong:tile_furiten_wait_title')
             : furitenRisk === 'likely'
-              ? `Likely furiten (~${Math.round((furitenProb ?? 0) * 100)}% of optimal tenpai paths)`
+              ? t('mahjong:tile_likely_furiten_title', {
+                  pct: Math.round((furitenProb ?? 0) * 100),
+                })
               : undefined
         }
         className={`group ${wrapperClass} cursor-pointer select-none touch-manipulation bg-transparent p-0 border-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}

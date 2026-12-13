@@ -1,3 +1,19 @@
+//! Core pure-Rust Riichi Mahjong engine for Futari.
+//!
+//! Workspace safety invariants:
+//! - `unsafe_code = "forbid"` across the entire crate.
+//! - Deterministic PRNG (`SmallRng` seeded explicitly) and no fallible `.unwrap()`/`.expect()`
+//!   calls in production paths.
+//!
+//! Module layout:
+//! - `tile`: 34-kind tile coordinates, MPSZ notation, bit-packed hand keys, scenario parser.
+//! - `rules`: 4P/3P rule presets (`MahjongSoul`, `Tenhou`, `ClassicHmr`), deck modes, winds.
+//! - `shanten`: MPHF exact shanten & ukeire lookup tables (standard, Chiitoitsu, Kokushi).
+//! - `scoring`: Exact Han/Fu/Yaku/Yakuman scoring and unknown-indicator (uradora/kandora) EV.
+//! - `ev`: Analytical DP EV solver, Riichi vs. Dama / Pure Dama DP, Kita/Ankan, and yaku/wait explanations.
+//! - `yaku_odds`: CRN Monte Carlo target-yaku probability estimator.
+//! - `sim`: Wall dealing, continuation walls, COM batch simulation, and detailed analytics.
+
 pub mod ev;
 pub mod rules;
 pub mod scoring;
@@ -10,14 +26,14 @@ pub use ev::{
     analyze_discards, analyze_discards_full, analyze_discards_with_kita, effective_cutoff_hazard,
     effective_realistic_k_riichi, evaluate_riichi_ankan_decision, evaluate_riichi_decision,
     evaluate_riichi_decision_full, evaluate_riichi_decision_with_kita, explain_discard_yaku,
-    explain_discard_yaku_with_pure_dama,
-    furiten_penalty_ratio, houou_opponent_cutoff_hazard, houou_sanma_opponent_cutoff_hazard,
-    is_tenpai_furiten, is_tenpai_furiten_with_melds, wait_ron_weight, AnkanAnalysis, AssistGrade,
-    DiscardAnalysis, DiscardYakuBreakdown, EvModel, EvOptions, ExplainActionKind, FuritenMode,
-    HandAnalysisResult, KitaAnalysis, RiichiAnkanDecisionResult, RiichiDecisionResult,
-    WaitBreakdownItem, YakuBreakdownItem, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP,
-    DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI, KO_CUTOFF_SCALE, KO_K_RIICHI_OPP_SCALE,
-    OYA_CUTOFF_SCALE, OYA_K_RIICHI_OPP_SCALE, RIICHI_STICK_COST,
+    explain_discard_yaku_with_pure_dama, furiten_penalty_ratio, houou_opponent_cutoff_hazard,
+    houou_sanma_opponent_cutoff_hazard, is_tenpai_furiten, is_tenpai_furiten_with_melds,
+    wait_ron_weight, AnkanAnalysis, AssistGrade, DiscardAnalysis, DiscardYakuBreakdown, EvModel,
+    EvOptions, ExplainActionKind, FuritenMode, HandAnalysisResult, KitaAnalysis,
+    RiichiAnkanDecisionResult, RiichiDecisionResult, WaitBreakdownItem, YakuBreakdownItem,
+    DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA,
+    DEFAULT_REALISTIC_K_RIICHI, KO_CUTOFF_SCALE, KO_K_RIICHI_OPP_SCALE, OYA_CUTOFF_SCALE,
+    OYA_K_RIICHI_OPP_SCALE, RIICHI_STICK_COST,
 };
 pub use rules::{PracticeMode, RulePreset, Rules, Wind};
 pub use scoring::{
@@ -32,10 +48,10 @@ pub use shanten::{
     ukeire_from_hand_with_melds, ukeire_with_melds, UkeireResult, UkeireTile,
 };
 pub use sim::{
-    compute_detailed_analysis, deal_hand, find_isolated_non_dora_honor,
+    compute_detailed_analysis, deal_continuation_wall, deal_hand, find_isolated_non_dora_honor,
     find_isolated_non_dora_honor_for, run_batch_simulation, simulate_single_hand, AnalysisFilter,
-    DealtHand, DetailedAnalysisReport, HandRecord, ScoreBucket, SimulationConfig, TileStatRow,
-    YakuFilterLogic, YakuStatRow,
+    ContinuationWall, DealtHand, DetailedAnalysisReport, HandRecord, ScoreBucket, SimulationConfig,
+    TileStatRow, YakuFilterLogic, YakuStatRow,
 };
 pub use tile::{
     dora_to_indicator, dora_to_indicator_for, indicator_to_dora, indicator_to_dora_for,

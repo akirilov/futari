@@ -1,3 +1,8 @@
+/**
+ * Right-hand "What to Discard?" analytical EV table panel rendered inside `PlayView`,
+ * showing ranked discard, Kita, and Ankan rows with hoverable Avg Win, Tenpai Wait, and Ukeire popovers.
+ */
+
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flame } from 'lucide-react';
@@ -19,6 +24,7 @@ import {
   type EnrichedHandAnalysis,
 } from '../../engine/riichiAnalysis';
 import { effectiveEvModel, type AppSettings } from '../../storage/db';
+import { getModeCapabilities } from '../../engine/modeCapabilities';
 import { TileView } from '../../components/TileView';
 import { UkeirePopover } from '../../components/UkeirePopover';
 import { AvgWinPopover } from '../../components/AvgWinPopover';
@@ -32,6 +38,7 @@ interface DiscardTablePanelProps {
   showEvPanel: boolean;
   currentEnriched: EnrichedHandAnalysis | null;
   currentRemainingByKind?: number[];
+  showFuritenBadges?: boolean;
   isDoubleRiichiEligible?: boolean;
   explainContextKey?: string;
   onExplainYaku?: (
@@ -53,6 +60,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   showEvPanel,
   currentEnriched,
   currentRemainingByKind,
+  showFuritenBadges,
   isDoubleRiichiEligible = false,
   explainContextKey = '',
   onExplainYaku,
@@ -63,6 +71,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
   const currentAnalysis = currentEnriched?.analysis ?? null;
+  const furitenBadgesEnabled = showFuritenBadges ?? getModeCapabilities(settings).showFuritenBadges;
   const isLight = settings.theme === 'light';
   const riichiBadgeLabel = isDoubleRiichiEligible
     ? t('mahjong:ev_double_riichi_badge')
@@ -125,8 +134,8 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
 
   return (
     <div className="futari-panel flex flex-col p-4 xl:col-span-5">
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
           <h2 className="text-sm font-bold tracking-wide">
             {t('mahjong:btn_what_to_discard')} —{' '}
             <Term id="ev" showTooltip={settings.glossaryTooltips} />
@@ -195,18 +204,18 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
         <button
           type="button"
           onClick={onToggleShowEvPanel}
-          className="futari-btn-secondary px-2 py-1 text-xs"
+          className="futari-btn-secondary shrink-0 px-2 py-1 text-xs"
         >
           {showEvPanel ? t('mahjong:btn_hide_ev') : t('mahjong:btn_show_ev')}
         </button>
       </div>
 
       {quizLocked ? (
-        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-sm opacity-75">
+        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-sm opacity-75">
           {t('mahjong:editor_quiz_banner')}
         </div>
       ) : !showEvPanel ? (
-        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-sm opacity-65">
+        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-sm opacity-65">
           {settings.assistEnabled
             ? t('mahjong:ev_panel_hidden_precompute_body')
             : t('mahjong:ev_panel_hidden')}
@@ -267,9 +276,9 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                         : `${t('mahjong:ev_dama_badge')} (+${diffPts.toLocaleString()} EV)`}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                     <div
-                      className={`rounded-lg border px-2 py-1.5 ${
+                      className={`min-w-0 rounded-lg border px-2 py-1.5 ${
                         rd.recommend_riichi
                           ? isLight
                             ? 'border-emerald-600/40 bg-emerald-500/12'
@@ -793,31 +802,32 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                               ? GRADE_SYMBOLS[item.effectiveGrade]
                               : `S${cand.shanten}`}
                           </span>
-                          {(() => {
-                            const risk = classifyFuritenRisk(cand);
-                            if (risk === 'guaranteed') {
-                              return (
-                                <span
-                                  className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none tracking-wide text-slate-950"
-                                  title={t('mahjong:furiten_guaranteed_tooltip')}
-                                >
-                                  F · {t('mahjong:furiten_badge')}
-                                </span>
-                              );
-                            }
-                            if (risk === 'likely') {
-                              const pct = Math.round((cand.furiten_prob ?? 0) * 100);
-                              return (
-                                <span
-                                  className="rounded border border-amber-500/80 bg-amber-200 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-amber-950 tabular-nums"
-                                  title={t('mahjong:furiten_likely_tooltip', { pct })}
-                                >
-                                  F {pct}%
-                                </span>
-                              );
-                            }
-                            return null;
-                          })()}
+                          {furitenBadgesEnabled &&
+                            (() => {
+                              const risk = classifyFuritenRisk(cand);
+                              if (risk === 'guaranteed') {
+                                return (
+                                  <span
+                                    className="rounded bg-amber-400 px-1 py-0.5 text-[9px] font-black leading-none tracking-wide text-slate-950"
+                                    title={t('mahjong:furiten_guaranteed_tooltip')}
+                                  >
+                                    F · {t('mahjong:furiten_badge')}
+                                  </span>
+                                );
+                              }
+                              if (risk === 'likely') {
+                                const pct = Math.round((cand.furiten_prob ?? 0) * 100);
+                                return (
+                                  <span
+                                    className="rounded border border-amber-500/80 bg-amber-200 px-1 py-0.5 text-[9px] font-extrabold leading-none tracking-wide text-amber-950 tabular-nums"
+                                    title={t('mahjong:furiten_likely_tooltip', { pct })}
+                                  >
+                                    F {pct}%
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
                         </div>
                       </td>
                       <td className="py-1.5 pe-2 text-right font-semibold">
@@ -951,7 +961,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           shantenAfter={cand.shanten}
                           ukeireCount={cand.ukeire_count}
                           ukeireTiles={cand.ukeire_tiles}
-                          isFuriten={cand.is_furiten}
+                          isFuriten={furitenBadgesEnabled && cand.is_furiten}
                           remainingByKind={currentRemainingByKind}
                           maxInline={6}
                           theme={settings.theme}

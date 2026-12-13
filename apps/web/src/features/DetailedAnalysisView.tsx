@@ -1,3 +1,9 @@
+/**
+ * 7-tab statistical analytics dashboard (Overview, Shanten, Winning Yaku, Winning Score,
+ * Tile Analysis, Yaku Analysis, Run History & Review) with Player vs. COM Benchmark comparison,
+ * multi-dimensional filtering, and JSON/CSV export.
+ */
+
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Download, History, Play, Trash2 } from 'lucide-react';
@@ -109,10 +115,11 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
 
   useEffect(() => {
     let active = true;
+    const benchmarkMode = filter.mode ?? settings.rules.mode;
     void (async () => {
       const [pHands, bench] = await Promise.all([
         loadProfileHands(settings.activeProfileId),
-        loadComBenchmark(settings.rules.preset, settings.rules.mode, benchmarkSanma),
+        loadComBenchmark(settings.rules.preset, benchmarkMode, benchmarkSanma),
       ]);
       if (!active) return;
       setPlayerHands(pHands);
@@ -125,6 +132,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
     settings.activeProfileId,
     settings.rules.preset,
     settings.rules.mode,
+    filter.mode,
     benchmarkSanma,
     refreshToken,
   ]);
@@ -133,12 +141,19 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    const stripLog = (arr: HandRecord[]) =>
+    const stripLog = (arr: HandRecord[]): HandRecord[] =>
       arr.map(
         ({
           turn_log: _tl,
           dora_indicator_tile: _dt,
           uradora_indicator_tile: _ut,
+          winning_tile_obj: _wto,
+          final_hand13: _fh,
+          final_discards: _fd,
+          final_ankans: _fa,
+          final_dora_indicators: _fdi,
+          final_uradora_indicators: _fui,
+          ev_model: _em,
           seed: _s,
           round_wind: _rw,
           seat_wind: _sw,
@@ -146,20 +161,28 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
         }) => rest,
       );
     void (async () => {
-      const [rep, comRep] = await Promise.all([
-        engine.computeDetailedAnalysis(stripLog(activeRecords), filter),
-        comHands.length > 0
-          ? engine.computeDetailedAnalysis(stripLog(comHands), filter)
-          : Promise.resolve(null),
-      ]);
-      if (!active) return;
-      setReport(rep);
-      setComBaseline(comRep);
+      try {
+        const rep = await engine.computeDetailedAnalysis(stripLog(activeRecords), filter);
+        const comRep =
+          source === 'com'
+            ? rep
+            : comHands.length > 0
+              ? await engine.computeDetailedAnalysis(stripLog(comHands), filter)
+              : null;
+        if (!active) return;
+        setReport(rep);
+        setComBaseline(comRep);
+      } catch {
+        if (active) {
+          setReport(null);
+          setComBaseline(null);
+        }
+      }
     })();
     return () => {
       active = false;
     };
-  }, [activeRecords, comHands, engine, filter]);
+  }, [activeRecords, comHands, engine, filter, source]);
 
   const downloadBlob = (content: string, filename: string, mime: string) => {
     const blob = new Blob([content], { type: mime });
@@ -183,61 +206,91 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
     });
   };
 
+  const isLight = settings.theme === 'light';
+  const filteredPlayerHands = useMemo(
+    () => matchesAnalysisFilter(playerHands, filter),
+    [filter, playerHands],
+  );
+  const filteredActiveHands = useMemo(
+    () => matchesAnalysisFilter(activeRecords, filter),
+    [activeRecords, filter],
+  );
+
+  const effectiveHistoryFilter = source === 'player' ? historyFilter : 'all';
+
   const savedRunList = useMemo(() => {
-    const base =
-      filter.sanma !== null && filter.sanma !== undefined
-        ? playerHands.filter((h) => Boolean(h.sanma) === filter.sanma)
-        : playerHands;
-    if (historyFilter === 'mistakes') {
-      return [...base]
+    if (effectiveHistoryFilter === 'mistakes') {
+      return [...filteredActiveHands]
         .filter((h) => h.total_ev_loss >= 15)
         .sort((a, b) => b.total_ev_loss - a.total_ev_loss)
         .slice(0, 60);
     }
-    return [...base].reverse().slice(0, 60);
-  }, [filter.sanma, historyFilter, playerHands]);
+    return [...filteredActiveHands].reverse().slice(0, 60);
+  }, [effectiveHistoryFilter, filteredActiveHands]);
 
   const playerEvStats = useMemo(() => {
-    const filtered = matchesAnalysisFilter(playerHands, filter);
-    const analyzed = filtered.filter(hasEvAnalysis);
+    const analyzed = filteredPlayerHands.filter(hasEvAnalysis);
     const avgEvLoss =
       analyzed.length > 0
         ? analyzed.reduce((acc, h) => acc + h.total_ev_loss, 0) / analyzed.length
         : null;
     return {
-      totalCount: filtered.length,
+      totalCount: filteredPlayerHands.length,
       analyzedCount: analyzed.length,
       avgEvLoss,
     };
-  }, [filter, playerHands]);
+  }, [filteredPlayerHands]);
 
   const handleReplay = async (rec: HandRecord) => {
     try {
       const tiles = await engine.parseMpsz(rec.initial_mpsz);
+      const initialAnkans = rec.turn_log?.[0]?.ankans_before;
+      const minExpectedTiles = Math.max(1, 13 - 3 * (initialAnkans?.length ?? 0));
+      if (tiles.length < minExpectedTiles) {
+        onNotify(t('mahjong:analysis_err_replay_parse'));
+        return;
+      }
+      const initialDoras = rec.turn_log?.[0]?.dora_indicators_before;
       onReplayHand({
         hand: tiles,
-        dora_indicators: [rec.dora_indicator_tile ?? { kind: rec.dora_indicator, is_red: false }],
+        dora_indicators:
+          initialDoras && initialDoras.length > 0
+            ? initialDoras
+            : [rec.dora_indicator_tile ?? { kind: rec.dora_indicator, is_red: false }],
         discards: [],
         turn: 1,
         mode: rec.mode,
+        ev_model: rec.ev_model,
         sanma: Boolean(rec.sanma),
+        kita_count: rec.turn_log?.[0]?.kita_count_before,
+        ankans: initialAnkans,
         round_wind: rec.round_wind,
         seat_wind: rec.seat_wind,
       });
     } catch {
-      onNotify('Unable to parse hand replay notation.');
+      onNotify(t('mahjong:analysis_err_replay_parse'));
     }
   };
 
   const handleClearHistory = async () => {
-    if (!window.confirm('Clear all recorded hands for the active profile?')) return;
+    if (!window.confirm(t('mahjong:analysis_confirm_clear_history'))) return;
     await clearProfileHands(settings.activeProfileId);
     setPlayerHands([]);
     onHistoryCleared?.();
-    onNotify('Cleared profile hand history.');
+    onNotify(t('mahjong:analysis_toast_history_cleared'));
   };
 
   const fmtPct = (v: number) => `${(v * 100).toFixed(2)}%`;
+
+  const localizeScoreBucket = (label: string) =>
+    label
+      .replace('(Mangan)', `(${t('mahjong:tier_mangan')})`)
+      .replace('(Haneman)', `(${t('mahjong:tier_haneman')})`)
+      .replace('(Baiman)', `(${t('mahjong:tier_baiman')})`)
+      .replace(
+        '(Sanbaiman / Yakuman)',
+        `(${t('mahjong:tier_sanbaiman')} / ${t('mahjong:tier_yakuman')})`,
+      );
 
   const deltaBadge = (val: number, base?: number, isPct = false) => {
     if (
@@ -253,9 +306,17 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
     const txt = isPct ? `${sign}${(d * 100).toFixed(1)}%` : `${sign}${Math.round(d)}`;
     return (
       <span
-        className={`ms-1.5 text-[11px] font-semibold ${d >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}
+        className={`ms-1.5 text-[11px] font-semibold ${
+          d >= 0
+            ? isLight
+              ? 'text-emerald-700'
+              : 'text-emerald-300'
+            : isLight
+              ? 'text-rose-700'
+              : 'text-rose-300'
+        }`}
       >
-        ({txt} vs COM)
+        ({t('mahjong:analysis_delta_vs_com', { delta: txt })})
       </span>
     );
   };
@@ -275,7 +336,9 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               type="button"
               onClick={() => setSource('player')}
               className={`rounded-lg py-1.5 text-xs font-semibold ${
-                source === 'player' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10'
+                source === 'player'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'bg-[var(--input-bg)] hover:opacity-90'
               }`}
             >
               {t('mahjong:analysis_source_player')} ({playerHands.length})
@@ -284,7 +347,9 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               type="button"
               onClick={() => setSource('com')}
               className={`rounded-lg py-1.5 text-xs font-semibold ${
-                source === 'com' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10'
+                source === 'com'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'bg-[var(--input-bg)] hover:opacity-90'
               }`}
             >
               {t('mahjong:analysis_source_com')} ({comHands.length})
@@ -298,7 +363,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
             <input
               type="number"
               min={1}
-              placeholder="All"
+              placeholder={t('mahjong:filter_players_all')}
               value={filter.recent_n ?? ''}
               onChange={(e) =>
                 setFilter((f) => ({
@@ -329,7 +394,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                       ? opt.id === '3p'
                         ? 'bg-amber-400 text-slate-950'
                         : 'bg-emerald-500 text-slate-950'
-                      : 'bg-white/10 hover:bg-white/20'
+                      : 'bg-[var(--input-bg)] hover:opacity-90'
                   }`}
                 >
                   {opt.label}
@@ -480,12 +545,12 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                 }
                 className="futari-select py-0.5 text-[11px]"
               >
-                <option value="and">AND</option>
-                <option value="or">OR</option>
+                <option value="and">{t('mahjong:filter_logic_and')}</option>
+                <option value="or">{t('mahjong:filter_logic_or')}</option>
               </select>
             </div>
-            <div className="max-h-36 overflow-y-auto rounded-lg border border-white/10 bg-black/20 p-2 space-y-1">
-              {ALL_YAKU_KEYS.slice(0, 26).map((yk) => (
+            <div className="max-h-36 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--input-bg)] p-2 space-y-1">
+              {ALL_YAKU_KEYS.map((yk) => (
                 <label key={yk} className="flex cursor-pointer items-center gap-1.5 text-[11px]">
                   <input
                     type="checkbox"
@@ -519,7 +584,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs"
             >
               <Download className="h-3.5 w-3.5" />
-              JSON
+              {t('common:btn_export_json')}
             </button>
             <button
               type="button"
@@ -533,7 +598,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               className="futari-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs"
             >
               <Download className="h-3.5 w-3.5" />
-              CSV
+              {t('common:btn_export_csv')}
             </button>
           </div>
 
@@ -541,7 +606,9 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
             <button
               type="button"
               onClick={() => void handleClearHistory()}
-              className="flex w-full items-center justify-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
+              className={`flex w-full items-center justify-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 py-1.5 text-xs hover:bg-rose-500/20 ${
+                isLight ? 'text-rose-700' : 'text-rose-300'
+              }`}
             >
               <Trash2 className="h-3.5 w-3.5" />
               {t('mahjong:analysis_clear_history')}
@@ -552,7 +619,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
 
       {/* Right Result Tabs (All 6 HMR Tabs + Blunder Review) */}
       <section className="futari-panel p-4 lg:col-span-9">
-        <div className="mb-4 flex flex-wrap gap-1.5 border-b border-white/10 pb-3">
+        <div className="mb-4 flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] pb-3">
           {(
             [
               'overview',
@@ -569,7 +636,9 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               type="button"
               onClick={() => setTab(tk)}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                tab === tk ? 'bg-emerald-500 text-slate-950 shadow' : 'bg-white/5 hover:bg-white/15'
+                tab === tk
+                  ? 'bg-emerald-500 text-slate-950 shadow'
+                  : 'bg-[var(--input-bg)] hover:opacity-85'
               }`}
             >
               {t(`mahjong:analysis_tab_${tk}`)}
@@ -578,7 +647,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
         </div>
 
         {!report || report.hands_played === 0 ? (
-          <div className="rounded-xl border border-dashed border-white/15 p-10 text-center text-sm opacity-70">
+          <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-10 text-center text-sm opacity-70">
             {source === 'com'
               ? t('mahjong:analysis_empty_com')
               : t('mahjong:analysis_empty_player')}
@@ -593,12 +662,12 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                     { label: t('mahjong:metric_hands'), val: report.hands_played.toLocaleString() },
                     {
                       label: t('mahjong:metric_ev'),
-                      val: `${Math.round(report.expected_value).toLocaleString()} pts`,
+                      val: `${Math.round(report.expected_value).toLocaleString()} ${t('mahjong:unit_pts')}`,
                       delta: deltaBadge(report.expected_value, comBaseline?.expected_value),
                     },
                     {
                       label: t('mahjong:metric_avg_score'),
-                      val: `${Math.round(report.avg_win_score).toLocaleString()} pts`,
+                      val: `${Math.round(report.avg_win_score).toLocaleString()} ${t('mahjong:unit_pts')}`,
                       delta: deltaBadge(report.avg_win_score, comBaseline?.avg_win_score),
                     },
                     {
@@ -640,14 +709,17 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                               muted: true,
                             }
                           : {
-                              val: `${Math.round(playerEvStats.avgEvLoss ?? 0) > 0 ? `-${Math.round(playerEvStats.avgEvLoss ?? 0).toLocaleString()}` : '0'} pts`,
+                              val: `${Math.round(playerEvStats.avgEvLoss ?? 0) > 0 ? `-${Math.round(playerEvStats.avgEvLoss ?? 0).toLocaleString()}` : '0'} ${t('mahjong:unit_pts')}`,
                               subnote:
                                 playerEvStats.analyzedCount < playerEvStats.totalCount
-                                  ? `${playerEvStats.analyzedCount}/${playerEvStats.totalCount} analyzed`
+                                  ? t('mahjong:analysis_analyzed_fraction', {
+                                      analyzed: playerEvStats.analyzedCount,
+                                      total: playerEvStats.totalCount,
+                                    })
                                   : undefined,
                             }
                         : {
-                            val: `${Math.round(report.avg_ev_loss_per_hand) > 0 ? `-${Math.round(report.avg_ev_loss_per_hand).toLocaleString()}` : '0'} pts`,
+                            val: `${Math.round(report.avg_ev_loss_per_hand) > 0 ? `-${Math.round(report.avg_ev_loss_per_hand).toLocaleString()}` : '0'} ${t('mahjong:unit_pts')}`,
                           }),
                     },
                   ] as Array<{
@@ -658,7 +730,10 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                     subnote?: string;
                   }>
                 ).map((kpi) => (
-                  <div key={kpi.label} className="rounded-xl border border-white/10 bg-white/5 p-3">
+                  <div
+                    key={kpi.label}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] p-3"
+                  >
                     <div className="text-[11px] opacity-70">{kpi.label}</div>
                     <div
                       className={`mt-1 ${
@@ -679,7 +754,10 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
             {/* TAB 2: SHANTEN PROGRESSION & DISTRIBUTIONS */}
             {tab === 'shanten' && (
               <div className="space-y-4">
-                <div className="rounded-xl border border-white/10 bg-black/20 p-4" dir="ltr">
+                <div
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] p-4"
+                  dir="ltr"
+                >
                   <h3 className="mb-2 text-xs font-bold opacity-80">
                     {t('mahjong:analysis_shanten_chart')}
                   </h3>
@@ -688,8 +766,19 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                       const y = 155 - (val / 4) * 135;
                       return (
                         <g key={val}>
-                          <line x1="36" y1={y} x2="585" y2={y} stroke="rgba(255,255,255,0.1)" />
-                          <text x="8" y={y + 4} fill="rgba(255,255,255,0.55)" fontSize="10">
+                          <line
+                            x1="36"
+                            y1={y}
+                            x2="585"
+                            y2={y}
+                            stroke={isLight ? 'rgba(15,23,42,0.14)' : 'rgba(255,255,255,0.1)'}
+                          />
+                          <text
+                            x="8"
+                            y={y + 4}
+                            fill={isLight ? 'rgba(15,23,42,0.65)' : 'rgba(255,255,255,0.55)'}
+                            fontSize="10"
+                          >
                             {val}
                           </text>
                         </g>
@@ -697,27 +786,29 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                     })}
                     <polyline
                       fill="none"
-                      stroke="#34d399"
+                      stroke={isLight ? '#059669' : '#34d399'}
                       strokeWidth="2.5"
                       points={report.avg_shanten_by_turn
                         .map((v, i) => {
-                          const x = 40 + (i / 17) * 540;
+                          const xDenom = Math.max(1, report.avg_shanten_by_turn.length - 1);
+                          const x = 40 + (i / xDenom) * 540;
                           const y = 155 - (Math.max(-0.5, Math.min(4, v)) / 4) * 135;
                           return `${x},${y}`;
                         })
                         .join(' ')}
                     />
                     {report.avg_shanten_by_turn.map((v, i) => {
-                      const x = 40 + (i / 17) * 540;
+                      const xDenom = Math.max(1, report.avg_shanten_by_turn.length - 1);
+                      const x = 40 + (i / xDenom) * 540;
                       const y = 155 - (Math.max(-0.5, Math.min(4, v)) / 4) * 135;
                       return (
                         <g key={i}>
-                          <circle cx={x} cy={y} r="3" fill="#34d399" />
+                          <circle cx={x} cy={y} r="3" fill={isLight ? '#059669' : '#34d399'} />
                           <text
                             x={x}
                             y="174"
                             textAnchor="middle"
-                            fill="rgba(255,255,255,0.5)"
+                            fill={isLight ? 'rgba(15,23,42,0.6)' : 'rgba(255,255,255,0.5)'}
                             fontSize="9"
                           >
                             {i + 1}
@@ -735,33 +826,37 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                   ].map((box) => (
                     <div
                       key={box.title}
-                      className="rounded-xl border border-white/10 bg-white/5 p-3"
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] p-3"
                     >
                       <h4 className="mb-2 text-xs font-bold opacity-80">{box.title}</h4>
                       <div className="space-y-1.5 text-xs">
-                        {Object.entries(box.data).map(([sh, cnt]) => {
-                          const pct = (cnt / report.hands_played) * 100;
-                          return (
-                            <div key={sh} className="flex items-center gap-2">
-                              <span className="w-16 font-semibold">
-                                {sh === '-1'
-                                  ? t('mahjong:analysis_shanten_win')
-                                  : sh === '0'
-                                    ? t('mahjong:review_tenpai_short')
-                                    : t('mahjong:status_shanten', { count: Number(sh) })}
-                              </span>
-                              <div className="h-2.5 flex-1 overflow-hidden rounded bg-white/10">
+                        {Object.entries(box.data)
+                          .sort(([a], [b]) => Number(a) - Number(b))
+                          .map(([sh, cnt]) => {
+                            const pct = (cnt / report.hands_played) * 100;
+                            return (
+                              <div key={sh} className="flex items-center gap-2">
+                                <span className="w-16 shrink-0 font-semibold">
+                                  {sh === '-1'
+                                    ? t('mahjong:analysis_shanten_win')
+                                    : sh === '0'
+                                      ? t('mahjong:review_tenpai_short')
+                                      : t('mahjong:status_shanten', { count: Number(sh) })}
+                                </span>
                                 <div
-                                  className="h-full bg-emerald-400"
-                                  style={{ width: `${Math.min(100, pct)}%` }}
-                                />
+                                  className={`h-2.5 flex-1 overflow-hidden rounded ${isLight ? 'bg-slate-900/10' : 'bg-white/10'}`}
+                                >
+                                  <div
+                                    className="h-full bg-emerald-400"
+                                    style={{ width: `${Math.min(100, pct)}%` }}
+                                  />
+                                </div>
+                                <span className="w-20 shrink-0 text-right opacity-80">
+                                  {cnt} ({pct.toFixed(1)}%)
+                                </span>
                               </div>
-                              <span className="w-20 text-right opacity-80">
-                                {cnt} ({pct.toFixed(1)}%)
-                              </span>
-                            </div>
-                          );
-                        })}
+                            );
+                          })}
                       </div>
                     </div>
                   ))}
@@ -776,17 +871,19 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                   <p className="opacity-60">{t('mahjong:analysis_no_wins')}</p>
                 ) : (
                   report.yaku_stats.map((row) => (
-                    <div key={row.yaku} className="flex items-center gap-3">
-                      <span className="w-40 truncate font-medium">
+                    <div key={row.yaku} className="flex items-center gap-2 sm:gap-3">
+                      <span className="w-28 shrink-0 truncate font-medium sm:w-40">
                         {t(`yaku:${row.yaku}`, { defaultValue: row.yaku })}
                       </span>
-                      <div className="h-3 flex-1 overflow-hidden rounded bg-white/10">
+                      <div
+                        className={`h-3 flex-1 overflow-hidden rounded ${isLight ? 'bg-slate-900/10' : 'bg-white/10'}`}
+                      >
                         <div
                           className="h-full bg-emerald-400"
                           style={{ width: `${Math.min(100, row.pct_of_wins)}%` }}
                         />
                       </div>
-                      <span className="w-24 text-right font-semibold">
+                      <span className="w-20 shrink-0 text-right font-semibold sm:w-24">
                         {row.pct_of_wins.toFixed(1)}% ({row.count})
                       </span>
                     </div>
@@ -799,15 +896,19 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
             {tab === 'score' && (
               <div className="space-y-2 text-xs">
                 {report.score_buckets.map((b) => (
-                  <div key={b.label} className="flex items-center gap-3">
-                    <span className="w-52 truncate font-medium">{b.label}</span>
-                    <div className="h-3.5 flex-1 overflow-hidden rounded bg-white/10">
+                  <div key={b.label} className="flex items-center gap-2 sm:gap-3">
+                    <span className="w-28 shrink-0 truncate font-medium sm:w-52">
+                      {localizeScoreBucket(b.label)}
+                    </span>
+                    <div
+                      className={`h-3.5 flex-1 overflow-hidden rounded ${isLight ? 'bg-slate-900/10' : 'bg-white/10'}`}
+                    >
                       <div
                         className="h-full bg-amber-400"
                         style={{ width: `${Math.min(100, b.pct_of_wins)}%` }}
                       />
                     </div>
-                    <span className="w-24 text-right font-semibold">
+                    <span className="w-20 shrink-0 text-right font-semibold sm:w-24">
                       {b.count} ({b.pct_of_wins.toFixed(1)}%)
                     </span>
                   </div>
@@ -820,7 +921,7 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               <div className="overflow-x-auto" dir="ltr">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-white/10 opacity-70">
+                    <tr className="border-b border-[var(--border-subtle)] opacity-70">
                       <th className="py-1.5">{t('mahjong:analysis_col_tile')}</th>
                       <th className="py-1.5">{t('mahjong:analysis_col_code')}</th>
                       <th className="py-1.5 text-right">{t('mahjong:analysis_col_in_tenpai')}</th>
@@ -830,9 +931,9 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/5">
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
                     {report.tile_stats.map((row) => (
-                      <tr key={row.kind} className="hover:bg-white/5">
+                      <tr key={row.kind} className="hover:bg-[var(--input-bg)]">
                         <td className="py-1">
                           <TileView
                             tile={{ kind: row.kind, is_red: false }}
@@ -844,7 +945,9 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                         <td className="py-1 font-mono opacity-80">{kindToMpsz(row.kind)}</td>
                         <td className="py-1 text-right">{row.in_tenpai_count}</td>
                         <td className="py-1 text-right">{row.in_win_count}</td>
-                        <td className="py-1 text-right font-bold text-emerald-300">
+                        <td
+                          className={`py-1 text-right font-bold ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`}
+                        >
                           {row.winning_tile_count}
                         </td>
                       </tr>
@@ -859,21 +962,23 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-white/10 opacity-70">
+                    <tr className="border-b border-[var(--border-subtle)] opacity-70">
                       <th className="py-1.5">{t('mahjong:analysis_col_yaku')}</th>
                       <th className="py-1.5 text-right">{t('mahjong:analysis_col_count')}</th>
                       <th className="py-1.5 text-right">{t('mahjong:analysis_col_pct_wins')}</th>
                       <th className="py-1.5 text-right">{t('mahjong:analysis_col_pct_all')}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/5">
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
                     {report.yaku_stats.map((row) => (
-                      <tr key={row.yaku} className="hover:bg-white/5">
+                      <tr key={row.yaku} className="hover:bg-[var(--input-bg)]">
                         <td className="py-1.5 font-medium">
                           {t(`yaku:${row.yaku}`, { defaultValue: row.yaku })}
                         </td>
                         <td className="py-1.5 text-right">{row.count}</td>
-                        <td className="py-1.5 text-right font-semibold text-emerald-300">
+                        <td
+                          className={`py-1.5 text-right font-semibold ${isLight ? 'text-emerald-700' : 'text-emerald-300'}`}
+                        >
                           {row.pct_of_wins.toFixed(2)}%
                         </td>
                         <td className="py-1.5 text-right opacity-80">
@@ -895,58 +1000,79 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                       type="button"
                       onClick={() => setHistoryFilter('all')}
                       className={`rounded-lg px-3 py-1 text-xs font-semibold ${
-                        historyFilter === 'all' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10'
+                        effectiveHistoryFilter === 'all'
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-[var(--input-bg)]'
                       }`}
                     >
-                      {t('mahjong:review_filter_all')} ({playerHands.length})
+                      {t('mahjong:review_filter_all')} ({filteredActiveHands.length})
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setHistoryFilter('mistakes')}
-                      className={`rounded-lg px-3 py-1 text-xs font-semibold ${
-                        historyFilter === 'mistakes' ? 'bg-amber-400 text-slate-950' : 'bg-white/10'
-                      }`}
-                    >
-                      {t('mahjong:review_filter_mistakes')}
-                    </button>
+                    {source === 'player' && (
+                      <button
+                        type="button"
+                        onClick={() => setHistoryFilter('mistakes')}
+                        className={`rounded-lg px-3 py-1 text-xs font-semibold ${
+                          effectiveHistoryFilter === 'mistakes'
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-[var(--input-bg)]'
+                        }`}
+                      >
+                        {t('mahjong:review_filter_mistakes')}
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 {savedRunList.length === 0 ? (
                   <p className="text-sm opacity-65">
-                    {historyFilter === 'mistakes'
+                    {effectiveHistoryFilter === 'mistakes'
                       ? t('mahjong:analysis_empty_mistakes')
                       : t('mahjong:analysis_empty_runs')}
                   </p>
                 ) : (
                   savedRunList.map((rec, idx) => {
-                    const hasLog = Boolean((rec.turn_log && rec.turn_log.length > 0) || rec.won);
-                    const analyzedTurns =
-                      rec.turn_log?.filter((tr) => !tr.was_riichi_locked && tr.ev_computed)
-                        .length ?? 0;
-                    const analyzableTurns =
-                      rec.turn_log?.filter((tr) => !tr.was_riichi_locked && tr.shanten_before <= 3)
-                        .length ?? 0;
-                    const mistakeCount = rec.turn_log ? countMistakesInTurns(rec.turn_log) : 0;
+                    const turnLog = rec.turn_log ?? [];
+                    const hasLog = turnLog.length > 0;
+                    const canReview = source === 'player' && (hasLog || rec.won);
+                    const analyzedTurns = turnLog.filter(
+                      (tr) => !tr.was_riichi_locked && tr.ev_computed,
+                    ).length;
+                    const analyzableTurns = turnLog.filter(
+                      (tr) => !tr.was_riichi_locked && tr.shanten_before <= 3,
+                    ).length;
+                    const mistakeCount = hasLog ? countMistakesInTurns(turnLog) : 0;
 
                     return (
                       <div
                         key={rec.id ?? idx}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-xs"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] px-3.5 py-2.5 text-xs"
                       >
                         <div className="space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono font-bold text-emerald-200">
+                            <span
+                              className={`font-mono font-bold ${isLight ? 'text-emerald-800' : 'text-emerald-200'}`}
+                            >
                               {rec.initial_mpsz}
                             </span>
                             {rec.sanma && (
-                              <span className="rounded bg-amber-400/20 border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
-                                3P{(rec.kita_count ?? 0) > 0 ? ` · Kita ×${rec.kita_count}` : ''}
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-extrabold ${
+                                  isLight
+                                    ? 'border-amber-600/40 bg-amber-100 text-amber-900'
+                                    : 'border-amber-400/40 bg-amber-400/20 text-amber-200'
+                                }`}
+                              >
+                                3P
+                                {(rec.kita_count ?? 0) > 0
+                                  ? ` · ${t('mahjong:kita_short')} ×${rec.kita_count}`
+                                  : ''}
                               </span>
                             )}
-                            <span className="text-[10px] opacity-55">
-                              {new Date(rec.timestamp_ms).toLocaleString()}
-                            </span>
+                            {rec.timestamp_ms > 0 && (
+                              <span className="text-[10px] opacity-55">
+                                {new Date(rec.timestamp_ms).toLocaleString()}
+                              </span>
+                            )}
                           </div>
                           <div className="opacity-75">
                             {t(`mahjong:mode_${rec.mode}`, { defaultValue: rec.mode })} ·{' '}
@@ -966,36 +1092,46 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                                     end: rec.ending_shanten,
                                   })}{' '}
                             {hasLog &&
-                              `· ${t('mahjong:analysis_run_turns', { count: rec.turn_log!.length })}`}
+                              `· ${t('mahjong:analysis_run_turns', { count: turnLog.length })}`}
                           </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          {hasLog && analyzedTurns === 0 ? (
-                            <span className="font-semibold opacity-60">
-                              {analyzableTurns === 0
-                                ? t('mahjong:review_no_3sh_turns')
-                                : t('mahjong:review_not_analyzed')}
-                            </span>
-                          ) : (
-                            <span
-                              className={`font-bold ${
-                                rec.total_ev_loss >= 15 ? 'text-rose-300' : 'text-emerald-300'
-                              }`}
-                            >
-                              {mistakeCount > 0
-                                ? `${mistakeCount} err · -${Math.round(rec.total_ev_loss)} EV`
-                                : rec.total_ev_loss >= 1
-                                  ? `-${Math.round(rec.total_ev_loss)} EV`
-                                  : t('mahjong:review_zero_ev_loss')}
-                              {hasLog && analyzedTurns < analyzableTurns && (
-                                <span className="ms-1 font-normal opacity-65">
-                                  ({analyzedTurns}/{analyzableTurns})
-                                </span>
-                              )}
-                            </span>
-                          )}
-                          {hasLog && (
+                          {source === 'player' &&
+                            (hasLog && analyzedTurns === 0 ? (
+                              <span className="font-semibold opacity-60">
+                                {analyzableTurns === 0
+                                  ? t('mahjong:review_no_3sh_turns')
+                                  : t('mahjong:review_not_analyzed')}
+                              </span>
+                            ) : (
+                              <span
+                                className={`font-bold ${
+                                  rec.total_ev_loss >= 15
+                                    ? isLight
+                                      ? 'text-rose-700'
+                                      : 'text-rose-300'
+                                    : isLight
+                                      ? 'text-emerald-700'
+                                      : 'text-emerald-300'
+                                }`}
+                              >
+                                {mistakeCount > 0
+                                  ? t('mahjong:analysis_mistakes_ev_loss', {
+                                      count: mistakeCount,
+                                      loss: Math.round(rec.total_ev_loss),
+                                    })
+                                  : rec.total_ev_loss >= 1
+                                    ? `-${Math.round(rec.total_ev_loss)} EV`
+                                    : t('mahjong:review_zero_ev_loss')}
+                                {hasLog && analyzedTurns < analyzableTurns && (
+                                  <span className="ms-1 font-normal opacity-65">
+                                    ({analyzedTurns}/{analyzableTurns})
+                                  </span>
+                                )}
+                              </span>
+                            ))}
+                          {canReview && (
                             <button
                               type="button"
                               onClick={() => onReviewRecord(rec)}

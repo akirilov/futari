@@ -1,3 +1,8 @@
+/**
+ * Interactive "What are the odds...?" modal that dispatches guided CRN Monte Carlo
+ * target-yaku chasing simulations to the heavy Web Worker and compares chasing EV vs. normal EV.
+ */
+
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Dice5, Loader2, Sparkles, X } from 'lucide-react';
@@ -85,8 +90,85 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const inputFingerprint = useMemo(
+    () =>
+      JSON.stringify({
+        hand: hand14.map((t) => `${t.kind}:${t.is_red ? 1 : 0}`),
+        dora: doraIndicators.map((d) => d.kind),
+        vis: visibleOutside,
+        va: visibleAkadora,
+        dk: discardedKinds,
+        turn,
+        maxTurns,
+        kita: kitaDora,
+        rules,
+        ev: settings.evModel,
+        mc: settings.maxCacheStates,
+        fa: settings.furitenAware,
+        fk: settings.furitenK,
+        dt: settings.deepTegawari,
+        rf: settings.realisticFuriten,
+        rr: settings.realisticRon,
+        rc: settings.realisticCutoff,
+        kr: settings.realisticKRiichi,
+        kd: settings.realisticKDama,
+        ik: settings.realisticIppatsuKeep,
+        ww: settings.realisticWaitWeights,
+        sa: settings.realisticSeatAdjustments,
+      }),
+    [
+      discardedKinds,
+      doraIndicators,
+      hand14,
+      kitaDora,
+      maxTurns,
+      rules,
+      settings.deepTegawari,
+      settings.evModel,
+      settings.furitenAware,
+      settings.furitenK,
+      settings.maxCacheStates,
+      settings.realisticCutoff,
+      settings.realisticFuriten,
+      settings.realisticIppatsuKeep,
+      settings.realisticKDama,
+      settings.realisticKRiichi,
+      settings.realisticRon,
+      settings.realisticSeatAdjustments,
+      settings.realisticWaitWeights,
+      turn,
+      visibleAkadora,
+      visibleOutside,
+    ],
+  );
+
+  const inputsRef = useRef({
+    hand14,
+    doraIndicators,
+    visibleOutside,
+    visibleAkadora,
+    discardedKinds,
+    turn,
+    maxTurns,
+    kitaDora,
+    rules,
+    settings,
+  });
+  inputsRef.current = {
+    hand14,
+    doraIndicators,
+    visibleOutside,
+    visibleAkadora,
+    discardedKinds,
+    turn,
+    maxTurns,
+    kitaDora,
+    rules,
+    settings,
+  };
+
   useEffect(() => {
-    if (selectedYaku.length === 0 || hand14.length !== 14) {
+    if (selectedYaku.length === 0 || inputsRef.current.hand14.length !== 14) {
       reqIdRef.current += 1;
       setResult(null);
       setErrorMsg(null);
@@ -99,18 +181,19 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
     setErrorMsg(null);
 
     const timer = window.setTimeout(() => {
-      const evOptions = buildEvOptions(settings, 3);
-      const effectiveRules: Rules = { ...rules, max_turns: maxTurns };
+      const snap = inputsRef.current;
+      const effectiveRules: Rules = { ...snap.rules, max_turns: snap.maxTurns };
+      const evOptions = buildEvOptions({ ...snap.settings, rules: effectiveRules }, 3);
       void engine
         .estimateYakuOdds({
-          hand14,
+          hand14: snap.hand14,
           target_yaku: selectedYaku,
-          dora_indicators: doraIndicators.map((d) => d.kind),
-          visible_outside: visibleOutside,
-          visible_akadora: visibleAkadora,
-          discarded_kinds: discardedKinds,
-          turn,
-          kita_dora: kitaDora,
+          dora_indicators: snap.doraIndicators.map((d) => d.kind),
+          visible_outside: snap.visibleOutside,
+          visible_akadora: snap.visibleAkadora,
+          discarded_kinds: snap.discardedKinds,
+          turn: snap.turn,
+          kita_dora: snap.kitaDora,
           rules: effectiveRules,
           options: evOptions,
           simulations,
@@ -129,22 +212,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
     }, 30);
 
     return () => window.clearTimeout(timer);
-  }, [
-    discardedKinds,
-    doraIndicators,
-    engine,
-    hand14,
-    kitaDora,
-    maxTurns,
-    rules,
-    selectedYaku,
-    settings,
-    simulations,
-    strictTargetOnly,
-    turn,
-    visibleAkadora,
-    visibleOutside,
-  ]);
+  }, [engine, inputFingerprint, selectedYaku, simulations, strictTargetOnly]);
 
   const toggleYaku = (key: string) => {
     setSimulations(3000);
@@ -299,7 +367,9 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                 </div>
               </div>
             ) : errorMsg ? (
-              <div className="flex items-center gap-2 text-xs text-rose-400">
+              <div
+                className={`flex items-center gap-2 text-xs ${isLight ? 'text-rose-700' : 'text-rose-400'}`}
+              >
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>{errorMsg}</span>
               </div>
@@ -311,7 +381,9 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                     : 'border-amber-400/45 bg-amber-500/15 text-amber-100'
                 }`}
               >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <AlertTriangle
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${isLight ? 'text-amber-700' : 'text-amber-400'}`}
+                />
                 <div>
                   <div className="font-bold">{t('mahjong:odds_incompatible_title')}</div>
                   <p className="mt-0.5 opacity-90">
@@ -344,7 +416,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
                         <button
                           type="button"
                           onClick={() => toggleYaku(y)}
-                          aria-label={`${t('common:btn_clear')} ${y}`}
+                          aria-label={`${t('common:btn_clear')} ${t(`yaku:${y}`, { defaultValue: y })}`}
                           className="opacity-70 hover:opacity-100 cursor-pointer"
                         >
                           <X className="h-3 w-3" />
@@ -582,7 +654,7 @@ export const YakuOddsModal: React.FC<YakuOddsModalProps> = ({
 
           {/* Backup Win Mode Toggle + Clear */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-lg border border-white/15 bg-black/15 p-0.5 text-xs">
+            <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--input-bg)] p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setStrictTargetOnly(false)}

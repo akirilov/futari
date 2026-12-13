@@ -8,9 +8,14 @@
   "properties": {
     "manifest": {
       "type": "object",
-      "required": ["id", "bcp47", "nativeName", "englishName", "dir", "schemaVersion"],
+      "required": ["id", "bcp47", "nativeName", "englishName", "schemaVersion"],
       "properties": {
-        "id": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$"
+        },
         "bcp47": { "type": "string", "pattern": "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$" },
         "nativeName": { "type": "string", "minLength": 1 },
         "englishName": { "type": "string", "minLength": 1 },

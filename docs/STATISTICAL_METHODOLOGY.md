@@ -2,7 +2,7 @@
 
 This document is the single-source audit reference for every statistical model, rule adjustment, probability assumption, and empirical calibration constant used by **Futari's** solver (currently covering **Classic Solo**, **Realistic Mode**, and **3-Player Mahjong / Sanma**).
 
-All constants documented here correspond directly to inline provenance comments in [`crates/mahjong-core/src/ev.rs`](../crates/mahjong-core/src/ev.rs), [`crates/mahjong-core/src/scoring.rs`](../crates/mahjong-core/src/scoring.rs), [`crates/mahjong-core/src/rules.rs`](../crates/mahjong-core/src/rules.rs), and [`crates/mahjong-core/src/yaku_odds.rs`](../crates/mahjong-core/src/yaku_odds.rs). A machine-readable archive of all collected Tenhou Houou reference figures and solver sensitivity benchmarks is stored in [`docs/data/houou_reference_stats.json`](data/houou_reference_stats.json).
+All constants documented here correspond directly to inline provenance comments in [`crates/mahjong-core/src/ev/`](../crates/mahjong-core/src/ev/), [`crates/mahjong-core/src/scoring.rs`](../crates/mahjong-core/src/scoring.rs), [`crates/mahjong-core/src/rules.rs`](../crates/mahjong-core/src/rules.rs), and [`crates/mahjong-core/src/yaku_odds/`](../crates/mahjong-core/src/yaku_odds/). A machine-readable archive of all collected Tenhou Houou reference figures and solver sensitivity benchmarks is stored in [`docs/data/houou_reference_stats.json`](data/houou_reference_stats.json).
 
 ---
 
@@ -190,7 +190,7 @@ Enabled by default in 3P (`rules.sanma_kita = true`, toggleable in **Settings & 
   - **Dora / Uradora Stacking:** If a dora or uradora indicator is **`3z` (West)**, making `4z` (North) the dora tile, every extracted Kita tile counts for **an additional +1 dora** (stacking with the Kita dora itself).
   - Under Riichi, drawing a non-winning `4z` extracts Kita automatically (canceling Ippatsu if still on the first orbit).
   - The classic `Z` auto-discard-honor hotkey skips `4z` whenever Kita is enabled.
-- **Exact EV Solver Integration (`ev.rs`):**
+- **Exact EV Solver Integration (`ev/analyze.rs`, `ev/solver.rs`):**
   - **Root Action (`kita_candidate`):** Whenever you hold `4z` with Kita enabled, Futari computes the exact EV of calling Kita immediately (expectation over every unseen replacement tile — including immediate `Rinshan Kaihou` Tsumo wins and `eval_hand_13` continuation at the **same** remaining turn count with `kita_dora + 1`) and ranks the **`Kita (北)`** row directly alongside all discard candidates in **What to Discard?**.
   - **Future Kita Free-Reroll (`eval_hand_13`):** At every future turn in the DP when drawing `4z`, the solver evaluates both extracting Kita (free replacement draw at the same `rem` with `kita_dora + 1`) and keeping/discarding `4z`, taking `max(call_kita, keep_north)` so hands that need `4z` (e.g., Kokushi, Chiitoitsu, Tsuuiisou) keep it while normal hands get the exact EV uplift of future Kita draws.
   - **Tenpai / Riichi Kita Recursion (`eval_tenpai_riichi_gross`):** While tenpai and not waiting on `4z`, drawing `4z` recursively folds in immediate Rinshan Kaihou Tsumo plus continuation at `kita_dora + 1` (at most 4 levels deep).
@@ -210,7 +210,7 @@ Enabled by default in Mahjong Soul & Tenhou presets (`rules.ankan = true`; OFF i
   - Locking 4 copies of a tile as a Closed Kan preserves full closed (*menzen*) status, shrinks the active hand by 3 tiles (`4 - k` melds + 1 pair), awards closed Kan fu (`+16` fu for simples, `+32` fu for terminals/honors), blocks `Pinfu`, `Chiitoitsu`, `Kokushi`, and `Chuuren Poutou`, counts as a concealed triplet (`Ankou`) toward `Sanankou` / `Suuankou` / `Toitoi` / `Yakuhai`, and enables **`Sankantsu`** (2 han, 3 Kans) and **`Suukantsu`** (Yakuman, 4 Kans).
   - All **4 copies** of every locked Ankan tile count toward visible Dora and Uradora (and any red five inside the Kan remains tracked in `akadora`).
   - Following Tenhou / Mahjong Soul rules, Ankan flips the next **Kandora indicator immediately before the dead-wall Rinshan draw** (up to 4 Kans in 4P/3P/Honitsu, capped to 1 in 36-tile Chinitsu so `max_turns` is preserved). Winning on the Rinshan draw awards `Yaku::RinshanKaihou` (+1 han) and suppresses Ippatsu.
-- **Exact Multivariate Hypergeometric Kandora / Uradora EV (`scoring.rs`, `ev.rs`):**
+- **Exact Multivariate Hypergeometric Kandora / Uradora EV (`scoring.rs`, `ev/analyze.rs`, `ev/dama_dp.rs`):**
   - `expected_score_with_unknown_indicators` partitions the unseen wall into 5 buckets `[0..=4]` by how many copies of each candidate dora tile exist in the player's winning hand (including 4 copies per locked Ankan and 3P Kita stacking) and enumerates the exact multivariate hypergeometric distribution over `K ∈ 0..=6` unknown indicators:
     - **Pre-flip Ankan evaluation** (deciding whether to declare Ankan from `D` currently visible indicators):
       - **Dama win:** `K = 1` unknown indicator (the unflipped Kandora).
@@ -225,7 +225,25 @@ Enabled by default in Mahjong Soul & Tenhou presets (`rules.ankan = true`; OFF i
 
 ---
 
-## 5. Known Modeling Scope & Deliberate Simplifications
+## 5. Dynamic Dama / Pure Dama DP, Unified Tegawari Budgets & Classic Isolation
+
+### 5.1 Dynamic Dama vs. Pure Dama (`ev/dama_dp.rs`, `ev/explain.rs`)
+At any tenpai state (`shanten == 0`), staying Dama allows both winning immediately (when the hand has a valid non-Riichi yaku) **and** drawing into a better wait or higher-value yaku on future turns:
+- **Optimal Dama (`allow_riichi = true`):** At every future turn in `eval_dama_dp`, the player may win on a wait tile, tsumogiri, or perform a tenpai-to-tenpai tegawari swap (up to `MAX_DAMA_TEGAWARI_DEPTH = 2` swaps; tsumogiri does not consume depth) and then choose `max(static_dama, immediate_riichi)` for the resulting tenpai shape. Non-tenpai `eval_hand_13` also picks `max(riichi, static_dama)` when entering tenpai in Realistic mode so future-tenpai hands never suffer forced -EV Riichi declarations.
+- **Pure Dama (`allow_riichi = false`):** Uses the identical `eval_dama_dp` recursion and `MAX_DAMA_TEGAWARI_DEPTH = 2` upgrade model, but forbids declaring Riichi on all future turns. This cleanly separates *"stay Dama permanently to protect win rate"* from *"stay Dama temporarily to upgrade and then Riichi"*, while guaranteeing the dominance invariant `Optimal Dama EV >= Pure Dama EV`.
+- **Exact DP-Propagated Explanations (`explain_discard_yaku_with_pure_dama`):** Propagates probability mass through the exact same DP policy (including dynamic Dama, Pure Dama, Kita, and Ankan branches) so hoverable **Avg Win** yaku breakdowns and **Tenpai %** wait breakdowns satisfy `Win% × Avg Win − Expected Riichi Stick == EV`.
+
+### 5.2 Unified Root & Advance Tegawari Budgets (`ev/furiten.rs`)
+To guarantee monotone dominance across candidate discards (e.g., cutting an isolated guest wind over prematurely breaking a pair), `root_tegawari_budget` and `advance_tegawari_budget` enforce a single consistent coupon rule:
+- **Standard mode (`improve_1shanten = true`, `allow_tegawari = false`):** Root 1-shanten receives budget `1`; root 2-shanten receives budget `1` (used at most once for a `2 → 2` shape improvement, dropping to `0` on advancing to 1-shanten).
+- **Deep Tegawari (`allow_tegawari = true`):** Root 1-shanten receives budget `2`; root 2-shanten receives budget `1` carried forward via `cur_budget.min(1)` when advancing `2 → 1`.
+
+### 5.3 Compile-Time Classic Solo Isolation & HMR v1.52 Faithfulness (`ev/calibration.rs`, `modeCapabilities.ts`)
+`EvModelConfig` separates `ClassicSolo { furiten_mode, furiten_k }` from `Realistic { ... }` as a tagged Rust enum. Every `EvModel::Solo` evaluation reads **only** `ClassicSolo` fields, never applies `realistic_*` Ron/cutoff/wait-weight/seat-adjustment multipliers or the 1,000-pt Riichi stick, and disables Closed Kan (`Ankan`) evaluation so Classic HMR behavior remains bit-for-bit invariant against Realistic-mode extensions. In addition, Classic Solo uses HMR v1.52's strictly shanten-advancing DP (`improve_1shanten = false` unless **Deep Tegawari** is explicitly enabled) and assumes auto-Riichi on Tenpai (hiding the automatic Riichi/Dama split table while keeping the manual **"Riichi?"** judgment modal available on demand).
+
+---
+
+## 6. Known Modeling Scope & Deliberate Simplifications
 
 Futari is currently a **solo training solver** (no simulated opponent hands or live table discards yet). Accordingly, the following effects are intentionally **not** modeled in Realistic Mode:
 
@@ -238,17 +256,18 @@ Futari is currently a **solo training solver** (no simulated opponent hands or l
 
 ---
 
-## 6. Quick Reference: All Statistical Constants
+## 7. Quick Reference: All Statistical Constants
 
 | Symbol | Default | File | Purpose |
 | --- | --- | --- | --- |
-| `RIICHI_STICK_COST` | `1000.0` | `crates/mahjong-core/src/ev.rs` | Riichi deposit lost on non-winning Riichi hands (`-1000 * (1 - P(win))`) |
-| `DEFAULT_REALISTIC_K_RIICHI` | `2.2` (Oya `1.9` / Ko `2.3` in 4P; `1.80` in 3P) | `crates/mahjong-core/src/ev.rs` | Effective draw factor under Riichi (Houou Tsumo/Ron split) |
-| `OYA_K_RIICHI_OPP_SCALE` / `KO_K_RIICHI_OPP_SCALE` | `0.75` / `13/12` (`1.0833`) | `crates/mahjong-core/src/ev.rs` | Mean-preserving 4P Oya/Ko multipliers on `(k_riichi - 1)` |
-| `OYA_CUTOFF_SCALE` / `KO_CUTOFF_SCALE` | `0.90` / `31/30` (`1.0333`) | `crates/mahjong-core/src/ev.rs` | Mean-preserving 4P Oya/Ko multipliers on opponent-win cutoff hazard |
-| `DEFAULT_REALISTIC_K_DAMA` | `3.0` (4P) / `2.33` (3P) | `crates/mahjong-core/src/ev.rs` | Effective draw factor under Dama (Houou Tsumo/Ron split) |
-| `DEFAULT_REALISTIC_IPPATSU_KEEP` | `0.85` | `crates/mahjong-core/src/ev.rs` | Probability Ippatsu survives opponent calls on turn 1 after Riichi |
-| `houou_opponent_cutoff_hazard` | `[0.01, 0.045, 0.085, 0.105]` | `crates/mahjong-core/src/ev.rs` | 4P Houou per-turn opponent-win cutoff (turns 1–4, 5–8, 9–12, 13–18) |
-| `houou_sanma_opponent_cutoff_hazard` | `[0.015, 0.045, 0.075, 0.085]` | `crates/mahjong-core/src/ev.rs` | 3P Houou Sanma per-turn opponent-win cutoff (turns 1–4, 5–8, 9–12, 13–18) |
-| `wait_ron_weight` | `0.80 / 0.95 / 1.08 / 1.35 / 1.45 / 1.75` | `crates/mahjong-core/src/ev.rs` | Houou tile-class relative Ron multipliers (`4–6`, `3/7`, `2/8`, `1/9`, value honors, guest winds) |
-| `DEFAULT_FURITEN_K` | `3.0` | `crates/mahjong-core/src/ev.rs` | Heuristic opponent draw factor for optional Classic Solo furiten penalty |
+| `RIICHI_STICK_COST` | `1000.0` | `crates/mahjong-core/src/ev/calibration.rs` | Riichi deposit lost on non-winning Riichi hands (`-1000 * (1 - P(win))`) |
+| `DEFAULT_REALISTIC_K_RIICHI` | `2.2` (Oya `1.9` / Ko `2.3` in 4P; `1.80` in 3P) | `crates/mahjong-core/src/ev/calibration.rs` | Effective draw factor under Riichi (Houou Tsumo/Ron split) |
+| `OYA_K_RIICHI_OPP_SCALE` / `KO_K_RIICHI_OPP_SCALE` | `0.75` / `13/12` (`1.0833`) | `crates/mahjong-core/src/ev/calibration.rs` | Mean-preserving 4P Oya/Ko multipliers on `(k_riichi - 1)` |
+| `OYA_CUTOFF_SCALE` / `KO_CUTOFF_SCALE` | `0.90` / `31/30` (`1.0333`) | `crates/mahjong-core/src/ev/calibration.rs` | Mean-preserving 4P Oya/Ko multipliers on opponent-win cutoff hazard |
+| `DEFAULT_REALISTIC_K_DAMA` | `3.0` (4P) / `2.33` (3P) | `crates/mahjong-core/src/ev/calibration.rs` | Effective draw factor under Dama (Houou Tsumo/Ron split) |
+| `DEFAULT_REALISTIC_IPPATSU_KEEP` | `0.85` | `crates/mahjong-core/src/ev/calibration.rs` | Probability Ippatsu survives opponent calls on turn 1 after Riichi |
+| `houou_opponent_cutoff_hazard` | `[0.01, 0.045, 0.085, 0.105]` | `crates/mahjong-core/src/ev/calibration.rs` | 4P Houou per-turn opponent-win cutoff (turns 1–4, 5–8, 9–12, 13–18) |
+| `houou_sanma_opponent_cutoff_hazard` | `[0.015, 0.045, 0.075, 0.085]` | `crates/mahjong-core/src/ev/calibration.rs` | 3P Houou Sanma per-turn opponent-win cutoff (turns 1–4, 5–8, 9–12, 13–18) |
+| `wait_ron_weight` | `0.80 / 0.95 / 1.08 / 1.35 / 1.45 / 1.75` | `crates/mahjong-core/src/ev/calibration.rs` | Houou tile-class relative Ron multipliers (`4–6`, `3/7`, `2/8`, `1/9`, value honors, guest winds) |
+| `DEFAULT_FURITEN_K` | `3.0` | `crates/mahjong-core/src/ev/calibration.rs` | Heuristic opponent draw factor for optional Classic Solo furiten penalty |
+| `MAX_DAMA_TEGAWARI_DEPTH` | `2` | `crates/mahjong-core/src/ev/dama_dp.rs` | Max tenpai-to-tenpai tegawari swaps modeled inside `eval_dama_dp` |

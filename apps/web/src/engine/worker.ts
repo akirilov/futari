@@ -1,3 +1,8 @@
+/**
+ * Comlink Web Worker entrypoint wrapping the compiled Rust `mahjong-wasm` module.
+ * Instantiated by `adapter.ts` across three isolated worker lanes (interactive, heavy, analysis).
+ */
+
 import * as Comlink from 'comlink';
 import initWasm, {
   analyze_discards_js,
@@ -5,6 +10,7 @@ import initWasm, {
   compute_detailed_analysis_js,
   compute_shanten_js,
   compute_ukeire_js,
+  deal_continuation_wall_js,
   deal_hand_js,
   estimate_yaku_odds_js,
   evaluate_riichi_ankan_js,
@@ -59,6 +65,30 @@ const workerApi = {
   async dealHand(rules: Rules, seed: number): Promise<DealtHand> {
     await ensureReady();
     return deal_hand_js(rules, seed) as DealtHand;
+  },
+
+  async dealContinuationWall(params: {
+    rules: Rules;
+    placed_tiles: Tile[];
+    future_count: number;
+    seed: number;
+  }): Promise<{
+    draws: Tile[];
+    rinshan_draws: Tile[];
+    uradora_indicator: Tile;
+    kandora_indicators: Tile[];
+    kan_uradora_indicators: Tile[];
+    seed: number;
+  }> {
+    await ensureReady();
+    return deal_continuation_wall_js(params) as {
+      draws: Tile[];
+      rinshan_draws: Tile[];
+      uradora_indicator: Tile;
+      kandora_indicators: Tile[];
+      kan_uradora_indicators: Tile[];
+      seed: number;
+    };
   },
 
   async computeShanten(tiles: Tile[], lockedMelds = 0): Promise<number> {
@@ -133,6 +163,7 @@ const workerApi = {
     kita_dora?: number;
     ankans?: number[];
     ankan_akadora?: number;
+    is_double_riichi?: boolean;
     rules: Rules;
     options?: EvOptions;
   }): Promise<RiichiAnkanDecisionResult> {
@@ -151,6 +182,7 @@ const workerApi = {
     is_haitei: boolean;
     is_rinshan?: boolean;
     is_tenhou: boolean;
+    is_tsumo?: boolean;
     kita_dora?: number;
     ankans?: number[];
     ankan_akadora?: number;

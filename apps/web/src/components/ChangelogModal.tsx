@@ -1,3 +1,8 @@
+/**
+ * "What's New" and full release-history modal driven by `data/changelog.ts`.
+ * Automatically opens on major updates when `settings.showChangelogOnUpdate` is enabled.
+ */
+
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Bug, History, Sparkles, Wrench, X } from 'lucide-react';
@@ -107,7 +112,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
           <button
             type="button"
             onClick={() => onClose({ dontShowAgain })}
-            aria-label="Close changelog"
+            aria-label={t('common:btn_close')}
             className="futari-btn-secondary inline-flex h-8 w-8 shrink-0 items-center justify-center p-0 cursor-pointer"
           >
             <X className="h-4 w-4" />

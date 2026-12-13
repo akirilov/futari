@@ -1,3 +1,8 @@
+/**
+ * Inline Mahjong terminology component that resolves the active terminology preset
+ * (Romaji / Translated / Kanji) and optionally displays a learner glossary tooltip.
+ */
+
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -58,28 +63,40 @@ export const Term: React.FC<TermProps> = ({
       );
 
       const gap = 8;
+      const vh = window.innerHeight;
       const fitsAbove = rect.top >= tipHeight + gap + VIEWPORT_MARGIN;
       if (fitsAbove) {
         setPos({
           left: clampedLeft,
-          top: rect.top - tipHeight - gap,
+          top: Math.max(VIEWPORT_MARGIN, rect.top - tipHeight - gap),
           placement: 'top',
         });
       } else {
         setPos({
           left: clampedLeft,
-          top: rect.bottom + gap,
+          top: Math.min(
+            rect.bottom + gap,
+            Math.max(VIEWPORT_MARGIN, vh - tipHeight - VIEWPORT_MARGIN),
+          ),
           placement: 'bottom',
         });
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
       }
     };
 
     updatePosition();
     window.addEventListener('scroll', updatePosition, true);
     window.addEventListener('resize', updatePosition);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('scroll', updatePosition, true);
       window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
 

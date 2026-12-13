@@ -56,6 +56,18 @@ export default tseslint.config(
       '@typescript-eslint/no-explicit-any': 'error',
     },
   },
+  // Vite build config (Node.js TypeScript)
+  {
+    files: ['apps/web/vite.config.ts'],
+    extends: [...tseslint.configs.recommended],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+      },
+    },
+  },
   // Node.js ESM Server & Utility Scripts (Google JavaScript Style Guide)
   {
     files: ['apps/server/**/*.mjs', 'scripts/**/*.mjs', 'eslint.config.mjs'],

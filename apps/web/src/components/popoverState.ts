@@ -1,3 +1,9 @@
+/**
+ * Module-scoped UI coordination store for floating table popovers:
+ * - Single-active-popover bus ensuring only one hover/pinned popover is visible at a time.
+ * - Synchronized Optimal Dama vs. Pure Dama comparison mode (`useSyncExternalStore`).
+ */
+
 import { useSyncExternalStore } from 'react';
 
 export type DamaComparisonMode = 'optimal' | 'pure';

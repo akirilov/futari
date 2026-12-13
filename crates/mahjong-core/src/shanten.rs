@@ -1,3 +1,16 @@
+//! Exact Riichi Mahjong shanten and ukeire calculator powered by a minimal perfect hash
+//! table (`SUIT_TABLE_SIZE = 405_350`, ~2 MB packed 4-bit entries).
+//!
+//! Algorithmic overview:
+//! - Each 9-rank suit vector `(c0..c8)` with `sum <= 14` is ranked lexicographically by a
+//!   combinatorial prefix table (`suit_index`), matching the exact DFS enumeration order in
+//!   `build_suit_table`.
+//! - Within a single suit, rank-by-rank DP tracks `15` triangular carryover states `(s0, s1)`
+//!   with `s0 + s1 <= 4` (open sequences started at `r - 2` and `r - 1`) × `2` pair flags × `5`
+//!   completed meld counts = `150` states per rank.
+//! - `shanten_with_melds(&counts, locked_melds)` evaluates standard hands (`4 - locked_melds`
+//!   needed melds + 1 pair), falling back to Chiitoitsu and Kokushi only when `locked_melds == 0`.
+
 use crate::tile::{
     is_terminal_or_honor, HandCounts, NUM_TILES, TILE_1M, TILE_1P, TILE_1S, TILE_9M, TILE_9P,
     TILE_9S, TILE_EAST, TILE_RED,
@@ -841,5 +854,27 @@ mod tests {
             "Expected avg initial 14-tile shanten ~3.156, got {:.5}",
             avg
         );
+    }
+
+    #[test]
+    fn test_shanten_and_ukeire_with_locked_ankans() {
+        // 1 locked Ankan (10 closed tiles = tenpai waiting on 1s/4s): 234m 567p 23s 88p
+        let h1 = HandCounts::from_mpsz("234m56788p23s").unwrap();
+        assert_eq!(shanten_with_melds(&h1.counts, 1), 0);
+        let uk1 = ukeire_from_hand_with_melds(&h1, &[0u8; NUM_TILES], 1);
+        assert_eq!(uk1.shanten, 0);
+        let kinds1: Vec<u8> = uk1.tiles.iter().map(|t| t.kind).collect();
+        assert_eq!(kinds1, vec![18, 21]); // 1s, 4s
+
+        // 4 locked Ankans (1 closed tile = tanki tenpai waiting on 8p; 2 closed 8p = agari)
+        let h4_tenpai = HandCounts::from_mpsz("8p").unwrap();
+        assert_eq!(shanten_with_melds(&h4_tenpai.counts, 4), 0);
+        let uk4 = ukeire_from_hand_with_melds(&h4_tenpai, &[0u8; NUM_TILES], 4);
+        assert_eq!(uk4.tiles.len(), 1);
+        assert_eq!(uk4.tiles[0].kind, 16); // 8p
+        assert_eq!(uk4.tiles[0].remaining, 3);
+
+        let h4_win = HandCounts::from_mpsz("88p").unwrap();
+        assert_eq!(shanten_with_melds(&h4_win.counts, 4), -1);
     }
 }

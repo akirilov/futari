@@ -1,4 +1,11 @@
-use crate::tile::{is_honor, is_terminal_or_honor, TILE_EAST, TILE_NORTH, TILE_SOUTH, TILE_WEST};
+//! Rule presets, practice deck modes, wind enums, and table capability helpers.
+//!
+//! Covers 4-player (136 tiles) and 3-player Sanma (108 tiles, dropping `2m..8m`),
+//! reduced-deck drills (`Chinitsu`, `Honitsu`, `Kokushi`), Kita, Ankan, and scoring rules.
+
+use crate::tile::{
+    is_terminal_or_honor, TILE_5M, TILE_5P, TILE_5S, TILE_EAST, TILE_NORTH, TILE_SOUTH, TILE_WEST,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,6 +46,7 @@ impl PracticeMode {
         }
     }
 
+    /// Total number of tiles in this practice mode's standard 4-player wall.
     pub const fn wall_tile_count(self) -> usize {
         match self {
             PracticeMode::Normal => 136,
@@ -48,20 +56,11 @@ impl PracticeMode {
         }
     }
 
-    pub const fn max_draws(self, configured_max_turns: u8) -> u8 {
-        // Reserve 13 starting tiles + at least 2 tiles (1 dora indicator + 1 uradora indicator)
-        let max_possible = (self.wall_tile_count().saturating_sub(15)) as u8;
-        if configured_max_turns < max_possible {
-            configured_max_turns
-        } else {
-            max_possible
-        }
-    }
-
+    /// Returns whether a red-five akadora tile exists for `kind` in a 4-player wall of this mode.
     pub const fn allows_akadora(self, kind: usize) -> bool {
         match self {
-            PracticeMode::Normal => true,
-            PracticeMode::Chinitsu | PracticeMode::Honitsu => kind == 4,
+            PracticeMode::Normal => matches!(kind, TILE_5M | TILE_5P | TILE_5S),
+            PracticeMode::Chinitsu | PracticeMode::Honitsu => kind == TILE_5M,
             PracticeMode::Kokushi => false,
         }
     }
@@ -219,16 +218,20 @@ impl Rules {
         }
     }
 
+    /// Returns true if the player's seat wind is East (Dealer / Oya).
     #[inline]
     pub const fn is_dealer(&self) -> bool {
         matches!(self.seat_wind, Wind::East)
     }
 
+    /// Returns true if 3-player Kita (North dora extraction) is active for this wall.
     #[inline]
     pub const fn kita_enabled(&self) -> bool {
         self.sanma && self.sanma_kita && self.allows_kind(TILE_NORTH)
     }
 
+    /// Returns true if Closed Kan (Ankan) is enabled under these table rules.
+    /// Note: EV entry points additionally disable Ankan in Classic (`EvModel::Solo`) mode.
     #[inline]
     pub const fn ankan_enabled(&self) -> bool {
         self.ankan && !matches!(self.mode, PracticeMode::Kokushi)
@@ -278,14 +281,11 @@ impl Rules {
         }
     }
 
+    /// Effective turn cap after reserving starting hand, dora/uradora, and optional Kita rinshan slots.
     #[inline]
     pub const fn effective_max_turns(&self) -> u8 {
         // Reserve 13 dealt tiles + 2 dora/uradora indicators (+ 4 rinshan draws when Kita is enabled)
-        let reserved = if self.kita_enabled() && self.allows_kind(TILE_NORTH) {
-            19
-        } else {
-            15
-        };
+        let reserved = if self.kita_enabled() { 19 } else { 15 };
         let max_possible = (self.wall_tile_count().saturating_sub(reserved)) as u8;
         if self.max_turns < max_possible {
             self.max_turns
@@ -293,10 +293,46 @@ impl Rules {
             max_possible
         }
     }
+}
 
-    /// Returns whether a tile kind is considered an isolated honor for the classic `Z` auto-discard key.
-    #[inline]
-    pub const fn is_honor_kind(kind: usize) -> bool {
-        is_honor(kind)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tile::{TILE_1M, TILE_9M};
+
+    #[test]
+    fn test_rule_presets_invariants() {
+        let ms = Rules::mahjong_soul();
+        assert!(ms.akadora && ms.kiriage_mangan && ms.double_yakuman && ms.ankan);
+
+        let th = Rules::tenhou();
+        assert!(th.akadora && !th.kiriage_mangan && !th.double_yakuman && th.ankan);
+
+        let hmr = Rules::classic_hmr();
+        assert!(
+            !hmr.akadora
+                && !hmr.kiriage_mangan
+                && !hmr.double_yakuman
+                && !hmr.double_wind_pair_4fu
+                && !hmr.ankan
+                && !hmr.sanma
+        );
+    }
+
+    #[test]
+    fn test_allows_akadora_restricts_to_five_tiles_only() {
+        let ms = Rules::mahjong_soul();
+        assert!(ms.allows_akadora(TILE_5M));
+        assert!(ms.allows_akadora(TILE_5P));
+        assert!(ms.allows_akadora(TILE_5S));
+        assert!(!ms.allows_akadora(TILE_1M));
+        assert!(!ms.allows_akadora(TILE_9M));
+        assert!(!ms.allows_akadora(TILE_EAST));
+
+        let mut sanma = Rules::mahjong_soul();
+        sanma.sanma = true;
+        assert!(!sanma.allows_akadora(TILE_5M));
+        assert!(sanma.allows_akadora(TILE_5P));
+        assert!(sanma.allows_akadora(TILE_5S));
     }
 }

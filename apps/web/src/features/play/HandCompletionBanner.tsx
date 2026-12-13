@@ -1,3 +1,8 @@
+/**
+ * End-of-hand result overlay inside `PlayView` displaying Tsumo score/yaku breakdown or
+ * exhaustive draw status, match summary (Tonpuu/Hanchan), EV loss recap, and Review / Next Hand actions.
+ */
+
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { History, Trophy } from 'lucide-react';
@@ -123,11 +128,13 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
             </div>
             <div className="text-right">
               <div className="text-2xl font-black text-emerald-300 tabular-nums">
-                {scoreResult.points.toLocaleString()} pts
+                {scoreResult.points.toLocaleString()} {t('mahjong:unit_pts')}
               </div>
               <div className="text-xs text-slate-300 tabular-nums">
                 {t('mahjong:banner_han_fu', { han: scoreResult.han, fu: scoreResult.fu })} ·{' '}
-                {scoreResult.tier.replace('_', ' ').toUpperCase()}
+                {t(`mahjong:tier_${scoreResult.tier}`, {
+                  defaultValue: scoreResult.tier.replace('_', ' ').toUpperCase(),
+                })}
               </div>
             </div>
           </div>
@@ -174,7 +181,9 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
               ? !settings.assistEnabled
                 ? t('mahjong:review_analysis_disabled')
                 : t('mahjong:review_not_analyzed')
-              : `Total EV Loss: ${roundedEvLoss > 0 ? `-${roundedEvLoss}` : '0'} pts`}
+              : t('mahjong:banner_total_ev_loss', {
+                  loss: roundedEvLoss > 0 ? `-${roundedEvLoss}` : '0',
+                })}
           </span>
         </div>
       )}
@@ -191,7 +200,12 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
               })}
               {analyzedTurns < analyzableTurns && (
                 <span className="ms-1.5 text-slate-400">
-                  ({analyzedTurns}/{analyzableTurns} turns analyzed)
+                  (
+                  {t('mahjong:banner_turns_analyzed', {
+                    analyzed: analyzedTurns,
+                    total: analyzableTurns,
+                  })}
+                  )
                 </span>
               )}
             </>

@@ -1,3 +1,6 @@
+//! Wall dealing, custom-scenario continuation walls, single-hand/batch COM simulation,
+//! and multi-tab detailed analytics aggregation.
+
 use crate::ev::{analyze_discards_full, evaluate_riichi_ankan_decision, EvOptions};
 use crate::rules::{PracticeMode, Rules};
 use crate::scoring::{
@@ -5,8 +8,7 @@ use crate::scoring::{
 };
 use crate::shanten::{shanten, shanten_with_melds};
 use crate::tile::{
-    indicator_to_dora_for, is_honor, kind_akadora_bit, HandCounts, Tile, AKA_MAN, AKA_PIN, AKA_SOU,
-    NUM_TILES, TILE_5M, TILE_5P, TILE_5S, TILE_NORTH,
+    indicator_to_dora_for, HandCounts, Tile, NUM_TILES, TILE_5M, TILE_5P, TILE_5S, TILE_NORTH,
 };
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
@@ -33,36 +35,75 @@ pub struct DealtHand {
     pub seed: u64,
 }
 
-/// Generates a shuffled wall for the active `PracticeMode` and `Rules`, returning a `DealtHand`.
-pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
-    let mut rng = SmallRng::seed_from_u64(seed);
-    let mut wall = Vec::with_capacity(rules.wall_tile_count());
+/// Shuffled remaining wall for continuing a custom scenario (Hand Editor, Quiz URL, or Review).
+/// Built after subtracting all placed tiles (`hand`, `dora`, `discards`, `kita`, `ankans`) so
+/// future draws and dead-wall replacement tiles never collide with placed tiles or shrink `max_turns`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContinuationWall {
+    pub draws: Vec<Tile>,
+    pub rinshan_draws: Vec<Tile>,
+    pub uradora_indicator: Tile,
+    pub kandora_indicators: Vec<Tile>,
+    pub kan_uradora_indicators: Vec<Tile>,
+    pub seed: u64,
+}
 
-    for k in 0..NUM_TILES {
-        if !rules.allows_kind(k) {
-            continue;
-        }
-        let has_red =
-            rules.akadora && rules.allows_akadora(k) && matches!(k, TILE_5M | TILE_5P | TILE_5S);
-        if has_red {
-            wall.push(Tile::new(k as u8, true));
-            for _ in 0..3 {
-                wall.push(Tile::normal(k as u8));
-            }
-        } else {
-            for _ in 0..4 {
-                wall.push(Tile::normal(k as u8));
+fn build_shuffled_wall(rules: &Rules, placed_tiles: &[Tile], seed: u64) -> Vec<Tile> {
+    let mut rng = SmallRng::seed_from_u64(seed);
+    let mut placed_counts = [0u8; NUM_TILES];
+    let mut placed_red = [false; NUM_TILES];
+    for t in placed_tiles {
+        let k = t.kind as usize;
+        if k < NUM_TILES {
+            placed_counts[k] = placed_counts[k].saturating_add(1).min(4);
+            if t.is_red {
+                placed_red[k] = true;
             }
         }
     }
 
+    let mut wall = Vec::with_capacity(rules.wall_tile_count());
+    for k in 0..NUM_TILES {
+        if !rules.allows_kind(k) {
+            continue;
+        }
+        let rem_total = 4u8.saturating_sub(placed_counts[k]);
+        if rem_total == 0 {
+            continue;
+        }
+        let has_red = rules.akadora
+            && rules.allows_akadora(k)
+            && matches!(k, TILE_5M | TILE_5P | TILE_5S)
+            && !placed_red[k];
+        if has_red {
+            wall.push(Tile::new(k as u8, true));
+            for _ in 0..rem_total.saturating_sub(1) {
+                wall.push(Tile::normal(k as u8));
+            }
+        } else {
+            for _ in 0..rem_total {
+                wall.push(Tile::normal(k as u8));
+            }
+        }
+    }
     wall.shuffle(&mut rng);
+    wall
+}
 
-    let dora_indicator = wall.pop().expect("wall has at least 2 indicator tiles");
-    let uradora_indicator = wall.pop().expect("wall has at least 2 indicator tiles");
-    let max_draws = rules.effective_max_turns() as usize;
-    let spare = wall.len().saturating_sub(13 + max_draws);
-    let kita_slots = if rules.kita_enabled() && rules.allows_kind(TILE_NORTH) {
+/// Deals a collision-free continuation wall for custom scenarios given all already-placed tiles.
+/// Returns `future_count` live draws plus dead-wall uradora, rinshan, and kandora slots.
+pub fn deal_continuation_wall(
+    rules: &Rules,
+    placed_tiles: &[Tile],
+    future_count: usize,
+    seed: u64,
+) -> ContinuationWall {
+    let mut wall = build_shuffled_wall(rules, placed_tiles, seed);
+    let fallback_kind = (0..NUM_TILES).find(|&k| rules.allows_kind(k)).unwrap_or(0) as u8;
+    let uradora_indicator = wall.pop().unwrap_or_else(|| Tile::normal(fallback_kind));
+    let max_live = future_count.min(wall.len());
+    let spare = wall.len().saturating_sub(max_live);
+    let kita_slots = if rules.kita_enabled() {
         4.min(spare)
     } else {
         0
@@ -92,7 +133,58 @@ pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
             kan_uradora_indicators.push(t);
         }
     }
-    let mut hand13: Vec<Tile> = wall.drain(0..13).collect();
+    let draws: Vec<Tile> = wall.into_iter().take(max_live).collect();
+
+    ContinuationWall {
+        draws,
+        rinshan_draws,
+        uradora_indicator,
+        kandora_indicators,
+        kan_uradora_indicators,
+        seed,
+    }
+}
+
+/// Generates a shuffled wall for the active `PracticeMode` and `Rules`, returning a `DealtHand`.
+pub fn deal_hand(rules: &Rules, seed: u64) -> DealtHand {
+    let mut wall = build_shuffled_wall(rules, &[], seed);
+
+    let dora_indicator = wall.pop().unwrap_or_else(|| Tile::normal(0));
+    let uradora_indicator = wall.pop().unwrap_or_else(|| Tile::normal(0));
+    let max_draws = rules.effective_max_turns() as usize;
+    let spare = wall.len().saturating_sub(13 + max_draws);
+    let kita_slots = if rules.kita_enabled() {
+        4.min(spare)
+    } else {
+        0
+    };
+    let spare_after_kita = spare.saturating_sub(kita_slots);
+    let kan_slots = if rules.ankan_enabled() {
+        4.min(spare_after_kita / 3)
+    } else {
+        0
+    };
+
+    let mut rinshan_draws = Vec::with_capacity(kita_slots + kan_slots);
+    for _ in 0..(kita_slots + kan_slots) {
+        if let Some(t) = wall.pop() {
+            rinshan_draws.push(t);
+        }
+    }
+    let mut kandora_indicators = Vec::with_capacity(kan_slots);
+    for _ in 0..kan_slots {
+        if let Some(t) = wall.pop() {
+            kandora_indicators.push(t);
+        }
+    }
+    let mut kan_uradora_indicators = Vec::with_capacity(kan_slots);
+    for _ in 0..kan_slots {
+        if let Some(t) = wall.pop() {
+            kan_uradora_indicators.push(t);
+        }
+    }
+    let deal_len = 13.min(wall.len());
+    let mut hand13: Vec<Tile> = wall.drain(0..deal_len).collect();
     hand13.sort_by_key(|t| (t.kind, !t.is_red));
 
     let draws: Vec<Tile> = wall.into_iter().take(max_draws).collect();
@@ -125,7 +217,7 @@ pub fn find_isolated_non_dora_honor_for(
         if kita_enabled && k == TILE_NORTH {
             continue;
         }
-        if is_honor(k) && hand14.counts[k] == 1 && !is_dora[k] {
+        if hand14.counts[k] == 1 && !is_dora[k] {
             return Some(Tile::normal(k as u8));
         }
     }
@@ -140,6 +232,7 @@ pub fn find_isolated_non_dora_honor(hand14: &HandCounts, dora_indicators: &[u8])
 /// Complete record of a finished solo hand (persisted in IndexedDB / SQLite and used by 6-tab Detailed Analysis).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HandRecord {
+    #[serde(default)]
     pub id: u64,
     pub timestamp_ms: u64,
     pub profile_id: String,
@@ -331,15 +424,19 @@ pub fn compute_detailed_analysis(
     let mut riichi_win_count = 0usize;
     let mut total_score = 0u64;
     let mut sum_riichi_turn = 0u64;
+    let mut riichi_turn_samples = 0usize;
     let mut sum_tenpai_turn = 0u64;
+    let mut tenpai_turn_samples = 0usize;
     let mut sum_win_turn = 0u64;
+    let mut win_turn_samples = 0usize;
     let mut sum_ev_loss = 0.0f64;
 
-    let mut shanten_sum_turn = [0i64; 18];
-    let mut shanten_cnt_turn = [0usize; 18];
+    let mut shanten_sum_turn = [0i64; 24];
+    let mut shanten_cnt_turn = [0usize; 24];
+    let mut max_turn_observed = 18usize;
     let mut start_shanten_dist: BTreeMap<i8, usize> = BTreeMap::new();
     let mut end_shanten_dist: BTreeMap<i8, usize> = BTreeMap::new();
-    let mut yaku_counts: BTreeMap<String, (Yaku, usize)> = BTreeMap::new();
+    let mut yaku_counts: BTreeMap<usize, (Yaku, usize)> = BTreeMap::new();
 
     let mut tile_tenpai = [0usize; NUM_TILES];
     let mut tile_win = [0usize; NUM_TILES];
@@ -360,17 +457,23 @@ pub fn compute_detailed_analysis(
     for r in &filtered {
         *start_shanten_dist.entry(r.starting_shanten).or_insert(0) += 1;
         *end_shanten_dist.entry(r.ending_shanten).or_insert(0) += 1;
-        sum_ev_loss += r.total_ev_loss;
+        if r.total_ev_loss.is_finite() {
+            sum_ev_loss += r.total_ev_loss;
+        }
 
-        for (t_idx, &sh) in r.shanten_by_turn.iter().take(18).enumerate() {
+        for (t_idx, &sh) in r.shanten_by_turn.iter().take(24).enumerate() {
             shanten_sum_turn[t_idx] += sh as i64;
             shanten_cnt_turn[t_idx] += 1;
+            if t_idx + 1 > max_turn_observed {
+                max_turn_observed = t_idx + 1;
+            }
         }
 
         if r.tenpai || r.won {
             tenpai_count += 1;
             if let Some(tt) = r.tenpai_turn {
                 sum_tenpai_turn += tt as u64;
+                tenpai_turn_samples += 1;
             }
             for k in 0..NUM_TILES {
                 if r.final_hand_counts[k] > 0 {
@@ -382,6 +485,7 @@ pub fn compute_detailed_analysis(
             riichi_count += 1;
             if let Some(rt) = r.riichi_turn {
                 sum_riichi_turn += rt as u64;
+                riichi_turn_samples += 1;
             }
             if r.won {
                 riichi_win_count += 1;
@@ -392,10 +496,10 @@ pub fn compute_detailed_analysis(
             total_score += r.score as u64;
             if let Some(wt) = r.win_turn {
                 sum_win_turn += wt as u64;
+                win_turn_samples += 1;
             }
             for &y in &r.yaku {
-                let key = format!("{:?}", y);
-                let entry = yaku_counts.entry(key).or_insert((y, 0));
+                let entry = yaku_counts.entry(y as usize).or_insert((y, 0));
                 entry.1 += 1;
             }
             for k in 0..NUM_TILES {
@@ -421,7 +525,7 @@ pub fn compute_detailed_analysis(
     let w_f = win_count.max(1) as f64;
     let noten_count = n.saturating_sub(tenpai_count);
 
-    let avg_shanten_by_turn: Vec<f64> = (0..18)
+    let avg_shanten_by_turn: Vec<f64> = (0..max_turn_observed)
         .map(|i| {
             if shanten_cnt_turn[i] > 0 {
                 (shanten_sum_turn[i] as f64) / (shanten_cnt_turn[i] as f64)
@@ -513,18 +617,18 @@ pub fn compute_detailed_analysis(
         } else {
             0.0
         },
-        avg_riichi_turn: if riichi_count > 0 {
-            (sum_riichi_turn as f64) / (riichi_count as f64)
+        avg_riichi_turn: if riichi_turn_samples > 0 {
+            (sum_riichi_turn as f64) / (riichi_turn_samples as f64)
         } else {
             0.0
         },
-        avg_tenpai_turn: if tenpai_count > 0 {
-            (sum_tenpai_turn as f64) / (tenpai_count as f64)
+        avg_tenpai_turn: if tenpai_turn_samples > 0 {
+            (sum_tenpai_turn as f64) / (tenpai_turn_samples as f64)
         } else {
             0.0
         },
-        avg_win_turn: if win_count > 0 {
-            (sum_win_turn as f64) / w_f
+        avg_win_turn: if win_turn_samples > 0 {
+            (sum_win_turn as f64) / (win_turn_samples as f64)
         } else {
             0.0
         },
@@ -557,7 +661,7 @@ pub fn simulate_single_hand(
     hand_id: u64,
 ) -> HandRecord {
     let dealt = deal_hand(rules, seed);
-    let mut hand = HandCounts::from_tiles(&dealt.hand13).expect("dealt hand13 is valid");
+    let mut hand = HandCounts::from_tiles(&dealt.hand13).unwrap_or_default();
     let initial_mpsz = hand.to_mpsz();
     let dora_ind = dealt.dora_indicator.kind;
     let ura_ind = dealt.uradora_indicator.kind;
@@ -585,11 +689,14 @@ pub fn simulate_single_hand(
     let mut ippatsu_canceled = false;
 
     let max_turns = dealt.draws.len() as u8;
+    // Fast pure solo Tsumo EV (no 1,000-pt Riichi stick deduction, matching gross HandRecord.score),
+    // with crate-internal `com_solo_ankan` enabling Ankan whenever the active preset allows it.
     let ev_opts = EvOptions {
         evaluate_backtrack_at_root: false,
         allow_tegawari: false,
         max_ev_shanten: ev_shanten_threshold,
         max_cache_states: 80_000,
+        com_solo_ankan: rules.ankan_enabled(),
         ..EvOptions::default()
     };
 
@@ -607,9 +714,10 @@ pub fn simulate_single_hand(
         // Loop on same turn while Kita or Ankan draws a Rinshan replacement tile
         let mut chosen_discard: Option<Tile> = None;
         loop {
-            // 1. Handle 3P Kita extraction (unless already winning or Kokushi mode)
+            // 1. Handle 3P Kita extraction (unless already winning, final Haitei draw, or Kokushi mode)
             if rules.kita_enabled()
                 && rules.mode != PracticeMode::Kokushi
+                && turn < max_turns
                 && cur_sh != -1
                 && hand.counts[TILE_NORTH] > 0
                 && rinshan_idx < dealt.rinshan_draws.len()
@@ -675,18 +783,21 @@ pub fn simulate_single_hand(
                     ankan_count: ankan_cnt,
                 };
                 win_result = score_hand(&hand.counts, &ctx, rules);
-                win_turn = Some(turn);
-                winning_tile = Some(active_draw.kind);
-                if tenpai_turn.is_none() {
-                    tenpai_turn = Some(turn);
+                if win_result.is_some() {
+                    win_turn = Some(turn);
+                    winning_tile = Some(active_draw.kind);
+                    if tenpai_turn.is_none() {
+                        tenpai_turn = Some(turn);
+                    }
+                    shanten_by_turn.push(-1);
                 }
-                shanten_by_turn.push(-1);
                 break;
             }
 
             // 3. Riichi Okuri-kan check (or auto-tsumogiri)
             if riichi {
                 if rules.ankan_enabled()
+                    && turn < max_turns
                     && kan_idx < dealt.kandora_indicators.len()
                     && rinshan_idx < dealt.rinshan_draws.len()
                     && hand.counts[active_draw.kind as usize] == 4
@@ -704,6 +815,7 @@ pub fn simulate_single_hand(
                         turn,
                         kita_count,
                         &locked_ankans,
+                        is_double_riichi,
                         rules,
                         &ev_opts,
                     );
@@ -749,8 +861,11 @@ pub fn simulate_single_hand(
                 &ev_opts,
                 None,
             );
-            let best_disc = &analysis.candidates[0];
+            let Some(best_disc) = analysis.candidates.first() else {
+                break;
+            };
             if rules.ankan_enabled()
+                && turn < max_turns
                 && kan_idx < dealt.kandora_indicators.len()
                 && rinshan_idx < dealt.rinshan_draws.len()
             {
@@ -833,6 +948,14 @@ pub fn simulate_single_hand(
         None => (0, 0, 0, Vec::new(), 0, 0, 0),
     };
 
+    // Fold locked Ankan quads back into final_hand_counts so tile_win / tile_tenpai stats include them
+    let mut final_counts = hand.counts;
+    for &ak in &locked_ankans {
+        if (ak as usize) < NUM_TILES {
+            final_counts[ak as usize] = 4;
+        }
+    }
+
     HandRecord {
         id: hand_id,
         timestamp_ms: 0,
@@ -858,7 +981,7 @@ pub fn simulate_single_hand(
         dora,
         akadora,
         uradora,
-        final_hand_counts: hand.counts,
+        final_hand_counts: final_counts,
         winning_tile,
         dora_indicator: dora_ind,
         total_ev_loss: 0.0,
@@ -885,16 +1008,6 @@ pub fn run_batch_simulation(
     }
     let report = compute_detailed_analysis(&records, &AnalysisFilter::default());
     (records, report)
-}
-
-/// Helper to check if a tile kind is a red five mask bit.
-pub const fn red_five_bit_for_kind(kind: usize) -> u8 {
-    match kind {
-        TILE_5M => AKA_MAN,
-        TILE_5P => AKA_PIN,
-        TILE_5S => AKA_SOU,
-        _ => kind_akadora_bit(kind),
-    }
 }
 
 #[cfg(test)]
@@ -1054,5 +1167,130 @@ mod tests {
         );
         assert_eq!(only_3p.hands_played, 60);
         assert_eq!(only_4p.hands_played, 20);
+    }
+
+    #[test]
+    fn test_deal_continuation_wall_conserves_tile_counts_and_akadora() {
+        let rules = Rules::mahjong_soul();
+        // Place all 4 copies of 1m + red 5p + 2 regular 5p + 1 dora indicator (1s)
+        let placed = vec![
+            Tile::new(0, false),
+            Tile::new(0, false),
+            Tile::new(0, false),
+            Tile::new(0, false),
+            Tile::new(TILE_5P as u8, true),
+            Tile::new(TILE_5P as u8, false),
+            Tile::new(TILE_5P as u8, false),
+            Tile::new(18, false),
+        ];
+        let wall = deal_continuation_wall(&rules, &placed, 18, 12345);
+        assert_eq!(wall.draws.len(), 18);
+        assert_eq!(wall.rinshan_draws.len(), 4);
+        assert_eq!(wall.kandora_indicators.len(), 4);
+        assert_eq!(wall.kan_uradora_indicators.len(), 4);
+
+        // Combine placed + all dealt continuation tiles: never exceed 4 copies of any kind,
+        // and red 5p must never appear twice.
+        let mut counts = [0u8; NUM_TILES];
+        let mut red_5p = 0u8;
+        for t in placed
+            .iter()
+            .chain(wall.draws.iter())
+            .chain(wall.rinshan_draws.iter())
+            .chain(std::iter::once(&wall.uradora_indicator))
+            .chain(wall.kandora_indicators.iter())
+            .chain(wall.kan_uradora_indicators.iter())
+        {
+            counts[t.kind as usize] += 1;
+            if t.kind as usize == TILE_5P && t.is_red {
+                red_5p += 1;
+            }
+        }
+        assert_eq!(counts[0], 4, "no extra 1m should be dealt");
+        assert!(
+            counts.iter().all(|&c| c <= 4),
+            "tile pool exceeded 4 copies"
+        );
+        assert_eq!(red_5p, 1, "red 5p must be conserved without duplication");
+
+        // 3P Sanma continuation wall must never deal 2m..8m or red 5m
+        let mut sanma = Rules::mahjong_soul();
+        sanma.sanma = true;
+        sanma.sanma_kita = true;
+        let wall_3p = deal_continuation_wall(&sanma, &[], 18, 999);
+        for t in wall_3p
+            .draws
+            .iter()
+            .chain(wall_3p.rinshan_draws.iter())
+            .chain(std::iter::once(&wall_3p.uradora_indicator))
+            .chain(wall_3p.kandora_indicators.iter())
+            .chain(wall_3p.kan_uradora_indicators.iter())
+        {
+            assert!(
+                sanma.allows_kind(t.kind as usize),
+                "3P wall dealt disallowed kind {}",
+                t.kind
+            );
+            assert!(
+                !(t.kind as usize == TILE_5M && t.is_red),
+                "3P wall dealt red 5m"
+            );
+        }
+    }
+
+    #[test]
+    fn test_compute_detailed_analysis_supports_extended_turns_up_to_24() {
+        let mut rec = simulate_single_hand(&Rules::mahjong_soul(), 1, 55, 1);
+        rec.shanten_by_turn = (0..22).map(|i| if i < 10 { 2 } else { 0 }).collect();
+        let report = compute_detailed_analysis(&[rec], &AnalysisFilter::default());
+        assert_eq!(report.avg_shanten_by_turn.len(), 22);
+        assert!((report.avg_shanten_by_turn[0] - 2.0).abs() < 1e-9);
+        assert!((report.avg_shanten_by_turn[21] - 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_com_solo_ankan_isolated_from_player_classic_solo() {
+        // Hand with a natural closed quad (1111m 234p 567s 888p 9s):
+        // Player Classic Solo (`com_solo_ankan: false`) must never evaluate Ankan,
+        // whereas COM Solo (`com_solo_ankan: true`) evaluates Ankan cleanly without Realistic4p overhead.
+        let rules = Rules::mahjong_soul();
+        let hand = HandCounts::from_mpsz("1111m234888p5679s").unwrap();
+        let mut vis = [0u8; NUM_TILES];
+        vis[0] = 0;
+        vis[18] = 1; // 1s dora indicator
+
+        let player_solo = analyze_discards_full(
+            &hand,
+            &[18],
+            &vis,
+            0,
+            0,
+            5,
+            0,
+            &[],
+            &rules,
+            &EvOptions::default(),
+            None,
+        );
+        assert!(
+            player_solo.ankan_candidates.is_empty(),
+            "player Classic Solo must never emit Ankan candidates"
+        );
+
+        let com_opts = EvOptions {
+            com_solo_ankan: true,
+            ..EvOptions::default()
+        };
+        let com_solo =
+            analyze_discards_full(&hand, &[18], &vis, 0, 0, 5, 0, &[], &rules, &com_opts, None);
+        assert_eq!(
+            com_solo.ankan_candidates.len(),
+            1,
+            "COM Solo with com_solo_ankan must evaluate the 1m quad"
+        );
+        assert!(
+            com_solo.ankan_candidates[0].ev_computed
+                && com_solo.ankan_candidates[0].expected_score > 0.0
+        );
     }
 }

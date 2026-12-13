@@ -1,3 +1,8 @@
+/**
+ * Zod validation schema, UTF-8 byte-size guard, prototype-pollution key checks,
+ * ICU balanced-brace checks, and translation-completion helpers for external language packs.
+ */
+
 import { z } from 'zod';
 
 export const MAX_LANGUAGE_PACK_BYTES = 512 * 1024; // 512 KB
@@ -89,7 +94,8 @@ function validateIcuBraces(str: string): boolean {
 }
 
 export function parseAndValidateLanguagePack(rawJson: string): LanguagePack {
-  if (rawJson.length > MAX_LANGUAGE_PACK_BYTES) {
+  const byteLength = new TextEncoder().encode(rawJson).length;
+  if (byteLength > MAX_LANGUAGE_PACK_BYTES) {
     throw new Error('Language pack exceeds 512 KB size limit');
   }
 

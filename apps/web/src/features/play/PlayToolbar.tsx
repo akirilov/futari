@@ -1,3 +1,8 @@
+/**
+ * Top control bar for `PlayView`: 4P/3P selector, 4 Deck Modes, Classic/Realistic engine switch
+ * with contextual help popovers, Undo/Redo, MPSZ/Position/Quiz share buttons, and Next Hand.
+ */
+
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -127,6 +132,8 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
     },
   ];
 
+  const isLight = settings.theme === 'light';
+
   return (
     <div className="futari-panel relative z-30 flex flex-wrap items-center justify-between gap-2 p-3">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -134,7 +141,9 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
         <div
           role="group"
           aria-label={t('mahjong:players_toggle_label')}
-          className="inline-flex h-7 items-stretch overflow-hidden rounded-lg border border-white/15 bg-black/25 p-0.5"
+          className={`inline-flex h-7 items-stretch overflow-hidden rounded-lg border p-0.5 ${
+            isLight ? 'border-slate-900/15 bg-slate-900/5' : 'border-white/15 bg-black/25'
+          }`}
         >
           <button
             type="button"
@@ -144,7 +153,9 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
             className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
               !isSanma
                 ? 'bg-emerald-400 text-slate-950 shadow-sm'
-                : 'text-slate-200/80 hover:bg-white/10'
+                : isLight
+                  ? 'text-slate-700 hover:bg-slate-900/10'
+                  : 'text-slate-200/80 hover:bg-white/10'
             }`}
           >
             4P
@@ -157,14 +168,19 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
             className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
               isSanma
                 ? 'bg-amber-400 text-slate-950 shadow-sm'
-                : 'text-slate-200/80 hover:bg-white/10'
+                : isLight
+                  ? 'text-slate-700 hover:bg-slate-900/10'
+                  : 'text-slate-200/80 hover:bg-white/10'
             }`}
           >
             3P
           </button>
         </div>
 
-        <span className="mx-0.5 h-5 w-px bg-white/15" aria-hidden="true" />
+        <span
+          className={`mx-0.5 h-5 w-px ${isLight ? 'bg-slate-900/15' : 'bg-white/15'}`}
+          aria-hidden="true"
+        />
 
         {modeItems.map((item) => (
           <div key={item.id} className="inline-flex h-7 items-stretch" data-mode-help>
@@ -174,14 +190,16 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
               className={`inline-flex h-full items-center rounded-l-lg px-2.5 text-xs font-semibold leading-none transition cursor-pointer ${
                 item.active
                   ? 'bg-emerald-500 text-slate-950 shadow'
-                  : 'bg-white/5 hover:bg-white/15'
+                  : isLight
+                    ? 'bg-slate-900/6 hover:bg-slate-900/12'
+                    : 'bg-white/5 hover:bg-white/15'
               }`}
             >
               {item.label}
             </button>
             <button
               type="button"
-              aria-label={`About ${item.label}`}
+              aria-label={t('mahjong:mode_about_aria', { label: item.label })}
               aria-expanded={openModeHelp === item.id}
               onPointerEnter={(e) => {
                 if (e.pointerType !== 'touch') {
@@ -200,7 +218,9 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
               className={`inline-flex h-full items-center justify-center rounded-r-lg border-l border-black/15 px-1.5 text-xs font-bold leading-none transition cursor-pointer ${
                 item.active
                   ? 'bg-emerald-600/90 text-slate-950 hover:bg-emerald-400'
-                  : 'bg-white/10 hover:bg-white/20'
+                  : isLight
+                    ? 'bg-slate-900/10 hover:bg-slate-900/18'
+                    : 'bg-white/10 hover:bg-white/20'
               }`}
             >
               <HelpCircle className="h-3.5 w-3.5 shrink-0" />
@@ -208,14 +228,19 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
           </div>
         ))}
 
-        <span className="mx-0.5 h-5 w-px bg-white/15" aria-hidden="true" />
+        <span
+          className={`mx-0.5 h-5 w-px ${isLight ? 'bg-slate-900/15' : 'bg-white/15'}`}
+          aria-hidden="true"
+        />
 
         {/* Realistic | Classic Analysis Engine Segmented Toggle */}
         <div className="inline-flex h-7 items-stretch" data-mode-help>
           <div
             role="group"
             aria-label={t('mahjong:analysis_toggle_label')}
-            className="inline-flex h-full items-stretch overflow-hidden rounded-l-lg border border-white/15 bg-black/25 p-0.5"
+            className={`inline-flex h-full items-stretch overflow-hidden rounded-l-lg border p-0.5 ${
+              isLight ? 'border-slate-900/15 bg-slate-900/5' : 'border-white/15 bg-black/25'
+            }`}
           >
             <button
               type="button"
@@ -233,8 +258,12 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
                 isRealisticActive
                   ? 'bg-sky-400 text-slate-950 shadow-sm cursor-pointer'
                   : isNormalMode
-                    ? 'text-slate-200/80 hover:bg-white/10 cursor-pointer'
-                    : 'text-slate-400/45 cursor-not-allowed'
+                    ? isLight
+                      ? 'text-slate-700 hover:bg-slate-900/10 cursor-pointer'
+                      : 'text-slate-200/80 hover:bg-white/10 cursor-pointer'
+                    : isLight
+                      ? 'text-slate-400 cursor-not-allowed'
+                      : 'text-slate-400/45 cursor-not-allowed'
               }`}
             >
               {t('mahjong:analysis_realistic_short')}
@@ -247,7 +276,9 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
               className={`inline-flex items-center rounded-md px-2 text-xs font-bold leading-none transition cursor-pointer ${
                 !isRealisticActive
                   ? 'bg-emerald-500 text-slate-950 shadow-sm'
-                  : 'text-slate-200/80 hover:bg-white/10'
+                  : isLight
+                    ? 'text-slate-700 hover:bg-slate-900/10'
+                    : 'text-slate-200/80 hover:bg-white/10'
               }`}
             >
               {t('mahjong:analysis_classic_short')}
@@ -271,10 +302,14 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
               e.stopPropagation();
               onToggleModeHelp('realistic_4p');
             }}
-            className={`inline-flex h-full items-center justify-center rounded-r-lg border border-l-0 border-white/15 px-1.5 text-xs font-bold leading-none transition cursor-pointer ${
+            className={`inline-flex h-full items-center justify-center rounded-r-lg border border-l-0 px-1.5 text-xs font-bold leading-none transition cursor-pointer ${
+              isLight ? 'border-slate-900/15' : 'border-white/15'
+            } ${
               isRealisticActive
                 ? 'bg-sky-500/85 text-slate-950 hover:bg-sky-400'
-                : 'bg-white/10 hover:bg-white/20'
+                : isLight
+                  ? 'bg-slate-900/10 hover:bg-slate-900/18'
+                  : 'bg-white/10 hover:bg-white/20'
             }`}
           >
             <HelpCircle className="h-3.5 w-3.5 shrink-0" />
@@ -312,13 +347,14 @@ export const PlayToolbar: React.FC<PlayToolbarProps> = ({
             </button>
           </div>
           <p className="leading-relaxed text-slate-200/95">
-            {isSanma &&
-            (openModeHelp === 'realistic_4p' ||
-              openModeHelp === 'normal' ||
-              openModeHelp === 'chinitsu' ||
-              openModeHelp === 'honitsu')
-              ? t(`mahjong:mode_help_${openModeHelp}_3p_body`)
-              : t(`mahjong:mode_help_${openModeHelp}_body`)}
+            {isSanma && openModeHelp === 'realistic_4p'
+              ? t('mahjong:mode_help_realistic_3p_body')
+              : isSanma &&
+                  (openModeHelp === 'normal' ||
+                    openModeHelp === 'chinitsu' ||
+                    openModeHelp === 'honitsu')
+                ? t(`mahjong:mode_help_${openModeHelp}_3p_body`)
+                : t(`mahjong:mode_help_${openModeHelp}_body`)}
           </p>
           {openModeHelp === 'realistic_4p' &&
             isRealisticActive &&

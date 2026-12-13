@@ -13,7 +13,7 @@ It is designed to run **plain HTTP on localhost / an internal network** behind y
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `HOST` | `127.0.0.1` | Bind address (keep `127.0.0.1` on bare metal, or `0.0.0.0` inside Docker with `8080:8080` host publish). |
+| `HOST` | `127.0.0.1` | Bind address (keep `127.0.0.1` on bare metal, or `0.0.0.0` inside Docker; host publish defaults to dual-stack `8080:8080`, override via `FUTARI_PORT_BIND` in `.env` e.g. `127.0.0.1:8080:8080`). |
 | `PORT` | `8080` | Internal HTTP port proxied by nginx. |
 | `FUTARI_DIST_DIR` | `apps/web/dist` | Path to the built Vite frontend bundle. |
 | `FUTARI_DATA_DIR` | `apps/server/data` | Writable directory where `feedback/reports/` and `feedback/uploads/` are stored. |
@@ -30,12 +30,14 @@ It is designed to run **plain HTTP on localhost / an internal network** behind y
    ```bash
    cat <<EOF > .env
    FUTARI_ADMIN_TOKEN=$(openssl rand -hex 32)
+   # Optional: restrict host port binding (defaults to dual-stack 8080:8080)
+   # FUTARI_PORT_BIND=127.0.0.1:8080:8080
    # Optional: include your remote nginx / Tailscale IP (overrides the default list, so keep 172.17.0.1,172.18.0.1)
    # FUTARI_TRUSTED_PROXIES=127.0.0.1,::1,::ffff:127.0.0.1,172.17.0.1,172.18.0.1,100.x.y.z
    EOF
    chmod 600 .env
    ```
-2. Build and start the hardened non-root container (published on host port `8080`; restrict access to nginx via firewall/Tailscale, or change to `127.0.0.1:8080:8080` if nginx is local):
+2. Build and start the hardened non-root container (publishes dual-stack `8080:8080` by default; override via `FUTARI_PORT_BIND` in `.env` to restrict to loopback or a specific Tailscale IP):
    ```bash
    docker compose up -d --build
    ```
@@ -56,7 +58,7 @@ It is designed to run **plain HTTP on localhost / an internal network** behind y
 ## Option B — Bare-Metal Linux + systemd Behind Nginx
 
 ### 1. Build Artifacts
-Requires **Rust** (`wasm32-unknown-unknown` target), **`wasm-bindgen-cli` 0.2.130** (or `wasm-pack`), and **Node.js 20+**.
+Requires **Rust** (`wasm32-unknown-unknown` target), **`wasm-bindgen-cli` 0.2.130** (or `wasm-pack`), and **Node.js 22+**.
 
 ```bash
 git clone <your-repo-url> /opt/futari
@@ -88,7 +90,7 @@ FUTARI_MAX_STORAGE_MB=250
 FUTARI_ADMIN_TOKEN=$(openssl rand -hex 32)
 EOF
 sudo chmod 600 /etc/futari/futari.env
-sudo chown root:futari /etc/futari/futari.env
+sudo chown root:root /etc/futari/futari.env
 ```
 
 ### 3. Install & Start systemd Unit
@@ -132,7 +134,7 @@ docker compose exec futari node /app/scripts/review-feedback.mjs --status=open
 ## Security Controls Summary
 
 - **Zero-vulnerability production dependencies:** `apps/server` uses only `busboy@1.6.0` (exact-pinned, zero `zod` bloat); both `apps/server` and `apps/web` report `0` production `npm audit` vulnerabilities.
-- **Upload & DoS hardening:** Streaming `Transform` 16 MB body cap, max 3 files / 5 MB each, global concurrency cap (4 concurrent uploads), early 12-byte prefix rejection + strict structural PNG (`IHDR` + `<=16384px` + `IEND`) / JPEG (`SOI` + `EOI`) / WebP (`RIFF` size + `VP8*`) validation (SVGs & polyglots blocked), atomic disk quota reservation, and Slowloris HTTP timeouts.
+- **Upload & DoS hardening:** Streaming `Transform` 16 MB body cap, max 3 files / 5 MB each, global concurrency cap (4 concurrent uploads), early 12-byte prefix rejection + strict structural PNG (`IHDR` + `<=16384px` + `IEND`) / JPEG (`SOI` + `SOF` `<=16384px` + `EOI`) / WebP (`RIFF` size + `VP8*` `<=16384px`) validation (SVGs & polyglots blocked), atomic disk quota reservation, and Slowloris HTTP timeouts.
 - **Quarantined screenshots:** Stored outside `dist/`, never served publicly, served via authenticated `/api/admin/*` with `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: default-src 'none'; sandbox`, and displayed in a MIME-verified in-modal lightbox (never navigating to top-level `blob:` tabs).
 - **Auth & Rate Limiting:** Constant-time SHA-256 admin token comparison, pre-auth brute-force lockout (`429`), trusted-proxy socket allowlist for `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Host`, same-origin + `Sec-Fetch-Site` checks, and honeypot spam filtering.
 - **WASM & Frontend Hardening:** Strict length/bounds validation on all `mahjong-wasm` exports (eliminating OOB/underflow panics & OOM DoS), strict `manifest.id` & prototype-key validation on external language packs, RFC 4180 CSV formula injection neutralization, and Workbox `navigateFallbackDenylist: [/^\/api\//]`.

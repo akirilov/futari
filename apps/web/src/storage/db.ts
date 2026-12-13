@@ -1,3 +1,8 @@
+/**
+ * Dexie (IndexedDB) persistence layer for profiles, hand history records, COM benchmarks,
+ * external language packs, and user settings, plus RFC 4180 formula-safe CSV export.
+ */
+
 import Dexie, { type Table } from 'dexie';
 import type {
   AssistBadgeStyle,
@@ -38,7 +43,7 @@ export interface StoredLanguagePack {
 }
 
 export interface StoredComBenchmark {
-  key: string; // `${preset}:${mode}`
+  key: string; // `${preset}:${mode}:${sanma ? '3p' : '4p'}`
   preset: string;
   mode: string;
   updatedAt: number;
@@ -139,13 +144,15 @@ export function buildEvOptions(
       maxCacheStates ?? settings.maxCacheStates ?? DEFAULT_SETTINGS.maxCacheStates,
     ),
   );
+  const evModel = effectiveEvModel(settings);
   return {
     evaluate_backtrack_at_root: true,
     allow_tegawari: settings.deepTegawari,
-    improve_1shanten: true,
+    // Classic Solo uses HMR v1.52's strictly shanten-advancing DP unless Deep Tegawari is toggled on.
+    improve_1shanten: evModel === 'realistic_4p' || settings.deepTegawari,
     max_ev_shanten: maxEvShanten,
     max_cache_states: effectiveCacheStates,
-    ev_model: effectiveEvModel(settings),
+    ev_model: evModel,
     furiten_mode: settings.furitenAware ? 'penalize' : 'ignore',
     furiten_k: settings.furitenK,
     realistic_furiten: settings.realisticFuriten,
@@ -175,6 +182,13 @@ class FutariDB extends Dexie {
       languagePacks: 'id',
       settings: 'id',
     });
+    this.version(2).stores({
+      profiles: 'id, name',
+      hands: '++id, profile_id, [profile_id+timestamp_ms], mode, timestamp_ms, total_ev_loss',
+      comBenchmarks: 'key, preset, mode',
+      languagePacks: 'id',
+      settings: 'id',
+    });
   }
 }
 
@@ -188,6 +202,10 @@ export async function loadOrCreateSettings(): Promise<AppSettings> {
         (existing.tileSet as string) === 'black_gold'
           ? 'black'
           : (existing.tileSet ?? DEFAULT_SETTINGS.tileSet);
+      const presetBase =
+        existing.rules?.preset && existing.rules.preset !== 'custom'
+          ? (RULES_PRESETS[existing.rules.preset] ?? DEFAULT_SETTINGS.rules)
+          : DEFAULT_SETTINGS.rules;
       return {
         ...DEFAULT_SETTINGS,
         ...existing,
@@ -198,7 +216,7 @@ export async function loadOrCreateSettings(): Promise<AppSettings> {
           typeof existing.lastSeenVersion === 'string' && existing.lastSeenVersion.length > 0
             ? existing.lastSeenVersion
             : LEGACY_PREVIOUS_VERSION,
-        rules: { ...DEFAULT_SETTINGS.rules, ...existing.rules },
+        rules: { ...presetBase, ...existing.rules },
       };
     }
     await db.profiles.put({
@@ -218,6 +236,27 @@ export async function saveSettings(next: AppSettings): Promise<void> {
     await db.settings.put(next);
   } catch {
     // Graceful degradation if IndexedDB is restricted or quota-full
+  }
+}
+
+/**
+ * Atomically merges a partial settings patch into IndexedDB so concurrent tabs
+ * do not overwrite unrelated fields (e.g., activeProfileId or rules changed in another tab).
+ */
+export async function patchSettings(
+  patch: Partial<AppSettings>,
+  fallback: AppSettings,
+): Promise<AppSettings> {
+  try {
+    return await db.transaction('rw', db.settings, async () => {
+      const existing = await db.settings.get('singleton');
+      const base = existing ? { ...DEFAULT_SETTINGS, ...existing } : fallback;
+      const merged: AppSettings = { ...base, ...patch, id: 'singleton' };
+      await db.settings.put(merged);
+      return merged;
+    });
+  } catch {
+    return { ...fallback, ...patch, id: 'singleton' };
   }
 }
 
@@ -256,14 +295,21 @@ export async function updateHandRecord(record: HandRecord): Promise<void> {
 
 export async function loadProfileHands(profileId: string): Promise<HandRecord[]> {
   try {
-    return await db.hands.where('profile_id').equals(profileId).sortBy('timestamp_ms');
+    return await db.hands
+      .where('[profile_id+timestamp_ms]')
+      .between([profileId, Dexie.minKey], [profileId, Dexie.maxKey])
+      .toArray();
   } catch {
     return [];
   }
 }
 
 export async function clearProfileHands(profileId: string): Promise<void> {
-  await db.hands.where('profile_id').equals(profileId).delete();
+  try {
+    await db.hands.where('profile_id').equals(profileId).delete();
+  } catch {
+    // Graceful degradation if IndexedDB is restricted
+  }
 }
 
 export async function saveComBenchmark(
@@ -271,15 +317,20 @@ export async function saveComBenchmark(
   mode: string,
   records: HandRecord[],
   sanma = false,
-): Promise<void> {
-  const key = `${preset}:${mode}:${sanma ? '3p' : '4p'}`;
-  await db.comBenchmarks.put({
-    key,
-    preset,
-    mode,
-    updatedAt: Date.now(),
-    records,
-  });
+): Promise<boolean> {
+  try {
+    const key = `${preset}:${mode}:${sanma ? '3p' : '4p'}`;
+    await db.comBenchmarks.put({
+      key,
+      preset,
+      mode,
+      updatedAt: Date.now(),
+      records,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function loadComBenchmark(
@@ -287,10 +338,14 @@ export async function loadComBenchmark(
   mode: string,
   sanma = false,
 ): Promise<StoredComBenchmark | undefined> {
-  const typed = await db.comBenchmarks.get(`${preset}:${mode}:${sanma ? '3p' : '4p'}`);
-  if (typed || sanma) return typed;
-  // Backwards-compatible fallback for 4P benchmarks saved before 3P support existed
-  return db.comBenchmarks.get(`${preset}:${mode}`);
+  try {
+    const typed = await db.comBenchmarks.get(`${preset}:${mode}:${sanma ? '3p' : '4p'}`);
+    if (typed || sanma) return typed;
+    // Backwards-compatible fallback for 4P benchmarks saved before 3P support existed
+    return await db.comBenchmarks.get(`${preset}:${mode}`);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -308,7 +363,11 @@ export function exportHandsToCsv(records: HandRecord[]): string {
     'timestamp',
     'profile',
     'mode',
+    'sanma',
+    'ev_model',
     'preset',
+    'round_wind',
+    'seat_wind',
     'start_shanten',
     'end_shanten',
     'won',
@@ -336,7 +395,11 @@ export function exportHandsToCsv(records: HandRecord[]): string {
       escapeCsvCell(iso),
       escapeCsvCell(r.profile_id),
       escapeCsvCell(r.mode),
+      Boolean(r.sanma),
+      escapeCsvCell(r.ev_model ?? ''),
       escapeCsvCell(r.preset_name),
+      escapeCsvCell(r.round_wind ?? ''),
+      escapeCsvCell(r.seat_wind ?? ''),
       r.starting_shanten,
       r.ending_shanten,
       r.won,

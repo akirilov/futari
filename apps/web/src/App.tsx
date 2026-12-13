@@ -1,3 +1,11 @@
+/**
+ * Root application shell for Futari.
+ *
+ * Manages top-level navigation tabs (Play, Hand Editor, Detailed Analysis, COM Simulation,
+ * Settings & Packs, About), persistent AppSettings/IndexedDB bootstrapping, URL-hash
+ * shared position & Quiz loading, and global modals (Feedback, Admin Inbox, Changelog, Shortcuts).
+ */
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -9,10 +17,14 @@ import {
   Info,
   Keyboard,
   MessageSquarePlus,
+  RefreshCw,
   Settings,
 } from 'lucide-react';
+import { registerSW } from 'virtual:pwa-register';
 import { getEngine } from './engine/adapter';
 import { buildAnkanQuad } from './engine/handUtils';
+import { getModeCapabilities, isKindAllowedInDeck } from './engine/modeCapabilities';
+import { claimActivePopover } from './components/popoverState';
 import {
   getWindSequence,
   parseQuizHash,
@@ -24,6 +36,7 @@ import {
   DEFAULT_SETTINGS,
   loadOrCreateSettings,
   loadProfileHands,
+  patchSettings,
   saveSettings,
   type AppSettings,
 } from './storage/db';
@@ -79,9 +92,15 @@ export const App: React.FC = () => {
     record: HandRecord;
     returnTo: ActiveRoute;
   } | null>(null);
+  const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
 
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
   const toastTimerRef = useRef<number | null>(null);
   const scenarioNonceRef = useRef<number>(1);
+  const hashSeqRef = useRef<number>(0);
+  const updateSwRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+  const settingsChannelRef = useRef<BroadcastChannel | null>(null);
   const nextScenarioNonce = useCallback(() => {
     scenarioNonceRef.current += 1;
     return scenarioNonceRef.current;
@@ -93,35 +112,54 @@ export const App: React.FC = () => {
         scenario.mode !== undefined ||
         scenario.sanma !== undefined ||
         scenario.round_wind !== undefined ||
-        scenario.seat_wind !== undefined;
+        scenario.seat_wind !== undefined ||
+        scenario.ev_model !== undefined ||
+        (scenario.kita_count !== undefined && scenario.kita_count > 0) ||
+        (scenario.ankans !== undefined && scenario.ankans.length > 0);
       if (hasRulePatch) {
-        setSettings((prev) => {
-          const nextSanma = scenario.sanma ?? Boolean(prev.rules.sanma);
-          const nextMode = scenario.mode ?? prev.rules.mode;
-          const rawSeat = scenario.seat_wind ?? prev.rules.seat_wind;
-          const nextSeq = getWindSequence(prev.windMode, nextSanma);
-          const nextKyokuIndex = nextSeq
-            ? Math.min(prev.windKyokuIndex, nextSeq.length - 1)
-            : prev.windKyokuIndex;
-          const nextRules = {
-            ...prev.rules,
-            mode: nextMode,
-            sanma: nextSanma,
-            round_wind: scenario.round_wind ?? prev.rules.round_wind,
-            seat_wind: nextSanma && rawSeat === 'north' ? ('west' as const) : rawSeat,
-          };
-          const windChanged =
-            (scenario.round_wind !== undefined && scenario.round_wind !== prev.rules.round_wind) ||
-            (scenario.seat_wind !== undefined && nextRules.seat_wind !== prev.rules.seat_wind);
-          const next: AppSettings = {
-            ...prev,
-            windKyokuIndex: nextKyokuIndex,
-            rules: nextRules,
-            ...(windChanged ? { windMode: 'fixed' as const } : {}),
-          };
-          void saveSettings(next);
-          return next;
-        });
+        const prev = settingsRef.current;
+        const nextSanma = scenario.sanma ?? Boolean(prev.rules.sanma);
+        const nextMode = scenario.mode ?? prev.rules.mode;
+        const rawSeat = scenario.seat_wind ?? prev.rules.seat_wind;
+        const hasAnkans = (scenario.ankans?.length ?? 0) > 0;
+        const hasKita = nextSanma && (scenario.kita_count ?? 0) > 0;
+        const nextEvModel =
+          scenario.ev_model ??
+          (hasAnkans && nextMode === 'normal' && prev.evModel === 'solo'
+            ? 'realistic_4p'
+            : prev.evModel);
+        const nextSeq = getWindSequence(prev.windMode, nextSanma);
+        const nextKyokuIndex = nextSeq
+          ? Math.min(prev.windKyokuIndex, nextSeq.length - 1)
+          : prev.windKyokuIndex;
+        const enableAnkanRule = hasAnkans && nextMode === 'normal' && prev.rules.ankan === false;
+        const nextRules = {
+          ...prev.rules,
+          ...(enableAnkanRule
+            ? {
+                ankan: true,
+                ...(prev.rules.preset === 'classic_hmr' ? { preset: 'custom' as const } : {}),
+              }
+            : {}),
+          ...(hasKita ? { sanma_kita: true } : {}),
+          mode: nextMode,
+          sanma: nextSanma,
+          round_wind: scenario.round_wind ?? prev.rules.round_wind,
+          seat_wind: nextSanma && rawSeat === 'north' ? ('west' as const) : rawSeat,
+        };
+        const windChanged =
+          (scenario.round_wind !== undefined && scenario.round_wind !== prev.rules.round_wind) ||
+          (scenario.seat_wind !== undefined && nextRules.seat_wind !== prev.rules.seat_wind);
+        const rulePatch: Partial<AppSettings> = {
+          evModel: nextEvModel,
+          windKyokuIndex: nextKyokuIndex,
+          rules: nextRules,
+          ...(windChanged ? { windMode: 'fixed' as const } : {}),
+        };
+        const next: AppSettings = { ...prev, ...rulePatch };
+        settingsRef.current = next;
+        setSettings(next);
+        void patchSettings(rulePatch, next);
       }
       setReviewState(null);
       setExternalScenario({ scenario, quizMode, nonce: nextScenarioNonce() });
@@ -150,11 +188,70 @@ export const App: React.FC = () => {
   }, []);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((prev) => {
-      const next: AppSettings = { ...prev, ...patch };
-      void saveSettings(next);
-      return next;
+    const next: AppSettings = { ...settingsRef.current, ...patch };
+    settingsRef.current = next;
+    setSettings(next);
+    void patchSettings(patch, next);
+    // Only broadcast global UI/profile preferences across tabs; keep per-table rules/winds/evModel
+    // isolated so dealing a hand or toggling mode in Tab A never disrupts an active hand in Tab B.
+    const broadcastPatch: Partial<AppSettings> = { ...patch };
+    delete broadcastPatch.rules;
+    delete broadcastPatch.evModel;
+    delete broadcastPatch.windMode;
+    delete broadcastPatch.windKyokuIndex;
+    if (Object.keys(broadcastPatch).length > 0) {
+      settingsChannelRef.current?.postMessage(broadcastPatch);
+    }
+  }, []);
+
+  // Synchronize global UI/profile preferences across open tabs cleanly outside state updaters
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel('futari-settings-sync');
+    settingsChannelRef.current = ch;
+    ch.onmessage = (ev: MessageEvent<Partial<AppSettings>>) => {
+      if (!ev.data || typeof ev.data !== 'object') return;
+      const incoming: Partial<AppSettings> = { ...ev.data };
+      delete incoming.rules;
+      delete incoming.evModel;
+      delete incoming.windMode;
+      delete incoming.windKyokuIndex;
+      if (Object.keys(incoming).length === 0) return;
+      const next: AppSettings = { ...settingsRef.current, ...incoming };
+      settingsRef.current = next;
+      setSettings(next);
+      if (incoming.language !== undefined || incoming.terminology !== undefined) {
+        void applyLanguageAndTerminology(next.language, next.terminology);
+      }
+    };
+    return () => {
+      settingsChannelRef.current = null;
+      ch.close();
+    };
+  }, []);
+
+  // Register PWA Service Worker with prompt-based updates so live tabs never lose cached workers
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    let swReg: ServiceWorkerRegistration | undefined;
+    updateSwRef.current = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        setPwaUpdateAvailable(true);
+      },
+      onRegisteredSW(_swUrl, registration) {
+        swReg = registration;
+      },
     });
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void swReg?.update().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
 
   // Apply visual theme attribute to root
@@ -182,6 +279,7 @@ export const App: React.FC = () => {
     async (hash: string, baseSettings: AppSettings): Promise<boolean> => {
       const hashQuiz = parseQuizHash(hash);
       if (!hashQuiz) return false;
+      const reqSeq = ++hashSeqRef.current;
       try {
         const [handTiles, doraTiles, discardTiles, ankanTiles] = await Promise.all([
           engine.parseMpsz(hashQuiz.handMpsz),
@@ -189,6 +287,7 @@ export const App: React.FC = () => {
           hashQuiz.discardsMpsz ? engine.parseMpsz(hashQuiz.discardsMpsz) : Promise.resolve([]),
           hashQuiz.ankansMpsz ? engine.parseMpsz(hashQuiz.ankansMpsz) : Promise.resolve([]),
         ]);
+        if (hashSeqRef.current !== reqSeq) return false;
         if (ankanTiles.length > 4) {
           throw new Error('Shared link contains more than 4 locked Ankans.');
         }
@@ -220,12 +319,18 @@ export const App: React.FC = () => {
         const isSanma = Boolean(hashQuiz.sanma);
         const kitaCount = isSanma ? Math.max(0, Math.min(4, hashQuiz.kitaCount ?? 0)) : 0;
         const counts = new Array<number>(34).fill(0);
-        for (const tile of [
-          ...handTiles,
-          ...doraIndicators,
-          ...discardTiles,
-          ...ankanQuads.flat(),
-        ]) {
+        const seenRedKinds = new Set<number>();
+        const allTiles = [...handTiles, ...doraIndicators, ...discardTiles, ...ankanQuads.flat()];
+        for (const tile of allTiles) {
+          if (isSanma && tile.kind >= 1 && tile.kind <= 7) {
+            throw new Error('Shared link contains 2m-8m tiles disallowed in 3P Sanma.');
+          }
+          if (tile.is_red) {
+            if (seenRedKinds.has(tile.kind)) {
+              throw new Error('Shared link contains duplicate red five tiles.');
+            }
+            seenRedKinds.add(tile.kind);
+          }
           counts[tile.kind] += 1;
           if (counts[tile.kind] > 4) {
             throw new Error('Shared link contains more than 4 copies of a tile.');
@@ -235,24 +340,46 @@ export const App: React.FC = () => {
           throw new Error('Shared link contains more than 4 North tiles including Kita.');
         }
         const targetMode = hashQuiz.mode ?? 'normal';
+        // Reduced-deck drills always run under Classic Solo (matches getModeCapabilities)
         const targetEvModel =
-          hashQuiz.evModel ?? (targetMode === 'normal' ? baseSettings.evModel : 'solo');
+          targetMode === 'normal' ? (hashQuiz.evModel ?? baseSettings.evModel) : 'solo';
+        for (const tile of allTiles) {
+          if (!isKindAllowedInDeck(tile.kind, targetMode, isSanma)) {
+            throw new Error('Shared link contains tiles outside the selected practice deck.');
+          }
+        }
         const baseRules =
           hashQuiz.preset !== 'custom' ? RULES_PRESETS[hashQuiz.preset] : baseSettings.rules;
-        const rawSeat = hashQuiz.seatWind ?? baseRules.seat_wind;
+        const rawSeat = hashQuiz.seatWind ?? 'east';
+        const enableAnkanInUrl =
+          ankanQuads.length > 0 &&
+          targetMode === 'normal' &&
+          targetEvModel === 'realistic_4p' &&
+          baseRules.ankan === false &&
+          hashQuiz.preset === 'custom';
         const nextRules = {
           ...baseRules,
+          ...(enableAnkanInUrl ? { ankan: true } : {}),
+          ...(isSanma && kitaCount > 0 ? { sanma_kita: true } : {}),
           mode: targetMode,
           sanma: isSanma,
-          round_wind: hashQuiz.roundWind ?? baseRules.round_wind,
+          round_wind: hashQuiz.roundWind ?? 'east',
           seat_wind: isSanma && rawSeat === 'north' ? ('west' as const) : rawSeat,
         };
+        const targetCaps = getModeCapabilities(baseSettings, {
+          rules: nextRules,
+          evModel: targetEvModel,
+        });
+        if (ankanQuads.length > 0 && !targetCaps.ankanEnabled) {
+          throw new Error('Shared link contains locked Ankans disallowed by the selected rules.');
+        }
         const merged: AppSettings = {
           ...baseSettings,
           rules: nextRules,
           evModel: targetEvModel,
-          ...(hashQuiz.roundWind || hashQuiz.seatWind ? { windMode: 'fixed' as const } : {}),
+          windMode: 'fixed',
         };
+        settingsRef.current = merged;
         setSettings(merged);
         setReviewState(null);
         setRoute('play');
@@ -270,14 +397,20 @@ export const App: React.FC = () => {
         });
         return true;
       } catch {
-        notify('Ignored invalid quiz link in URL.');
+        if (hashSeqRef.current === reqSeq) {
+          notify(t('common:toast_invalid_quiz_url'));
+        }
         return false;
       }
     },
-    [engine, nextScenarioNonce, notify],
+    [engine, nextScenarioNonce, notify, t],
   );
 
-  // Boot IndexedDB settings, i18next, WASM engine, and optional Quiz URL hash
+  const applyQuizHashRef = useRef(applyQuizHash);
+  applyQuizHashRef.current = applyQuizHash;
+
+  // Boot IndexedDB settings, i18next, WASM engine, and optional Quiz URL hash strictly once on mount.
+  // Keeping `applyQuizHash` in a ref ensures language/terminology changes never re-trigger boot.
   useEffect(() => {
     let mounted = true;
     void (async () => {
@@ -286,14 +419,16 @@ export const App: React.FC = () => {
         await initI18n(loaded.language, loaded.terminology);
         await engine.init();
 
-        const loadedQuiz = await applyQuizHash(window.location.hash, loaded);
-        if (!loadedQuiz && mounted) {
+        const loadedQuiz = await applyQuizHashRef.current(window.location.hash, loaded);
+        if (!mounted) return;
+        if (!loadedQuiz) {
           const hasUpdate = compareVersions(APP_VERSION, loaded.lastSeenVersion) > 0;
           if (hasUpdate && loaded.showChangelogOnUpdate) {
             const { shouldShow, unseen } = shouldAutoShowChangelog({
               lastSeenVersion: loaded.lastSeenVersion,
               showChangelogOnUpdate: loaded.showChangelogOnUpdate,
             });
+            settingsRef.current = loaded;
             setSettings(loaded);
             if (shouldShow) {
               setChangelogModal({
@@ -304,9 +439,11 @@ export const App: React.FC = () => {
             }
           } else if (hasUpdate && !loaded.showChangelogOnUpdate) {
             const synced: AppSettings = { ...loaded, lastSeenVersion: APP_VERSION };
+            settingsRef.current = synced;
             setSettings(synced);
             void saveSettings(synced);
           } else {
+            settingsRef.current = loaded;
             setSettings(loaded);
           }
         }
@@ -319,17 +456,17 @@ export const App: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [applyQuizHash, engine]);
+  }, [engine]);
 
   // Also load shared Quiz URLs when the hash changes in an already-open tab
   useEffect(() => {
     if (!booted) return;
     const onHashChange = () => {
-      void applyQuizHash(window.location.hash, settings);
+      void applyQuizHashRef.current(window.location.hash, settingsRef.current);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [applyQuizHash, booted, settings]);
+  }, [booted]);
 
   // Global navigation shortcuts (F10 Player Analysis, Ctrl+F10 COM Analysis, ? Shortcuts)
   useEffect(() => {
@@ -339,24 +476,37 @@ export const App: React.FC = () => {
 
       if (e.key === 'F10') {
         e.preventDefault();
+        setReviewState(null);
         setAnalysisSource(e.ctrlKey ? 'com' : 'player');
         setRoute('analysis');
       } else if (e.key === '?') {
+        if (changelogModal || showFeedback || showAdminInbox) return;
         e.preventDefault();
         setShowShortcuts((v) => !v);
       } else if (e.key === 'Escape' && showShortcuts) {
+        e.preventDefault();
         setShowShortcuts(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showShortcuts]);
+  }, [changelogModal, showAdminInbox, showFeedback, showShortcuts]);
+
+  // Dismiss any pinned floating popover when navigating routes, entering/exiting Review, or opening a modal
+  useEffect(() => {
+    claimActivePopover(0);
+  }, [route, reviewState, showShortcuts, showFeedback, showAdminInbox, changelogModal]);
+
+  const isLight = settings.theme === 'light';
+  const noGlobalModalOpen = !changelogModal && !showFeedback && !showAdminInbox && !showShortcuts;
 
   if (bootError) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <div className="futari-panel max-w-lg p-6 text-center">
-          <h1 className="text-lg font-bold text-rose-400">Engine Initialization Error</h1>
+          <h1 className={`text-lg font-bold ${isLight ? 'text-rose-700' : 'text-rose-400'}`}>
+            {t('common:engine_init_error_title')}
+          </h1>
           <p className="mt-2 font-mono text-xs opacity-80">{bootError}</p>
         </div>
       </div>
@@ -413,7 +563,7 @@ export const App: React.FC = () => {
                 setPlayResetNonce((n) => n + 1);
               }
             }}
-            title="Return to Futari home (clears Quiz URL)"
+            title={t('common:nav_home_title')}
             className="flex items-center gap-2.5 rounded-lg text-left transition hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-emerald-400/60"
           >
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500 font-black text-slate-950 shadow">
@@ -533,14 +683,7 @@ export const App: React.FC = () => {
       <main className="mx-auto max-w-[1440px] px-2 pt-3 sm:px-4 sm:pt-4">
         <div className={!reviewState && route === 'play' ? '' : 'hidden'}>
           <PlayView
-            isActive={
-              !reviewState &&
-              route === 'play' &&
-              !changelogModal &&
-              !showFeedback &&
-              !showAdminInbox &&
-              !showShortcuts
-            }
+            isActive={!reviewState && route === 'play' && noGlobalModalOpen}
             resetNonce={playResetNonce}
             settings={settings}
             onUpdateSettings={updateSettings}
@@ -558,7 +701,7 @@ export const App: React.FC = () => {
         {/* Mount HandEditorView fresh on visit so it snapshots the live Play state and discards uncommitted edits on tab leave */}
         {!reviewState && route === 'editor' && (
           <HandEditorView
-            isActive
+            isActive={noGlobalModalOpen}
             initialScenario={livePlayScenario}
             settings={settings}
             onNotify={notify}
@@ -569,6 +712,7 @@ export const App: React.FC = () => {
         {reviewState ? (
           <HandReviewView
             key={`${reviewState.record.id ?? 'new'}-${reviewState.record.timestamp_ms}`}
+            isActive={noGlobalModalOpen}
             record={reviewState.record}
             settings={settings}
             onUpdateSettings={updateSettings}
@@ -621,6 +765,7 @@ export const App: React.FC = () => {
             )}
             {route === 'contact' && (
               <ContactView
+                theme={settings.theme}
                 onOpenFeedback={() => setShowFeedback(true)}
                 onOpenChangelog={() =>
                   setChangelogModal({ mode: 'all', releases: CHANGELOG_RELEASES })
@@ -630,6 +775,31 @@ export const App: React.FC = () => {
           </>
         )}
       </main>
+
+      {/* PWA Update Available Banner */}
+      {pwaUpdateAvailable && (
+        <div
+          role="status"
+          className="fixed bottom-5 start-5 z-50 flex items-center gap-3 rounded-xl border border-emerald-400/50 bg-slate-950/95 px-4 py-2.5 text-xs font-semibold text-emerald-100 shadow-2xl"
+        >
+          <RefreshCw className="h-3.5 w-3.5 text-emerald-400" />
+          <span>{t('common:pwa_update_available')}</span>
+          <button
+            type="button"
+            onClick={() => void updateSwRef.current?.(true)}
+            className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-emerald-400"
+          >
+            {t('common:pwa_reload_now')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPwaUpdateAvailable(false)}
+            className="text-[11px] text-slate-400 hover:text-slate-200"
+          >
+            {t('common:btn_dismiss')}
+          </button>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (
@@ -648,7 +818,11 @@ export const App: React.FC = () => {
       />
 
       {/* Owner Admin Feedback Inbox Modal */}
-      <AdminFeedbackModal open={showAdminInbox} onClose={() => setShowAdminInbox(false)} />
+      <AdminFeedbackModal
+        open={showAdminInbox}
+        theme={settings.theme}
+        onClose={() => setShowAdminInbox(false)}
+      />
 
       {/* Changelog / What's New Modal */}
       <ChangelogModal
@@ -676,6 +850,9 @@ export const App: React.FC = () => {
       {/* Keyboard Shortcuts Modal (?) */}
       {showShortcuts && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="shortcuts-modal-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
           onClick={() => setShowShortcuts(false)}
         >
@@ -684,7 +861,9 @@ export const App: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-base font-bold">{t('common:shortcuts_title')}</h3>
+              <h3 id="shortcuts-modal-title" className="text-base font-bold">
+                {t('common:shortcuts_title')}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowShortcuts(false)}
@@ -697,12 +876,12 @@ export const App: React.FC = () => {
               {[
                 ['← / →', t('common:shortcut_arrows')],
                 ['↓ / Enter / 1–9,0,-,=', t('common:shortcut_discard')],
-                ['↑ then tile / Right-click / Hold', t('common:shortcut_riichi')],
+                [t('common:shortcut_riichi_keys'), t('common:shortcut_riichi')],
                 ['K', t('common:shortcut_kita')],
                 ['N', t('common:shortcut_ankan')],
                 ['Space', t('common:shortcut_tsumogiri')],
                 ['Z', t('common:shortcut_honor')],
-                ['F2 / Middle-click', t('common:shortcut_next')],
+                [t('common:shortcut_next_keys'), t('common:shortcut_next')],
                 ['Ctrl+Z / Ctrl+Shift+Z', t('common:shortcut_undo')],
                 ['F5 / Ctrl / Shift / Ctrl+Shift+F5', t('common:shortcut_modes')],
                 ['F10 / Ctrl+F10', t('common:shortcut_analysis')],
@@ -712,9 +891,11 @@ export const App: React.FC = () => {
               ].map(([key, desc]) => (
                 <div
                   key={key}
-                  className="flex items-center justify-between gap-2 border-b border-white/5 pb-1.5"
+                  className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5"
                 >
-                  <kbd className="rounded bg-white/10 px-2 py-0.5 font-mono text-[11px]">{key}</kbd>
+                  <kbd className="rounded bg-[var(--input-bg)] px-2 py-0.5 font-mono text-[11px]">
+                    {key}
+                  </kbd>
                   <span className="opacity-85 text-right">{desc}</span>
                 </div>
               ))}

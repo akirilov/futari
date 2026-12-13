@@ -1,7 +1,14 @@
+/**
+ * Post-processes raw WASM `HandAnalysisResult` output by evaluating Riichi vs. Dama / Pure Dama
+ * on top tenpai discards, ranking Kita and Ankan alongside discards, and computing unified
+ * effective EV loss & Assist grades.
+ */
+
 import type { EngineAdapter } from './adapter';
 import {
   gradeFromEvRatio,
   sortTiles,
+  tileAkadoraBit,
   tileKey,
   type AnkanAnalysis,
   type AssistGrade,
@@ -114,7 +121,9 @@ export async function enrichAnalysisWithRiichi(params: {
 
   const riichiMap = new Map<string, RiichiDecisionResult>();
 
-  if (canRiichi && turn < analysis.max_turns) {
+  // In Classic Solo mode (strict HMR parity), Tenpai assumes auto-Riichi with a single EV per
+  // discard; users can still invoke the manual "Riichi?" modal if they want a Dama check.
+  if (canRiichi && options.ev_model !== 'solo' && turn < analysis.max_turns) {
     const toEval: DiscardAnalysis[] = [];
     const seen = new Set<string>();
     for (const c of analysis.candidates) {
@@ -148,7 +157,7 @@ export async function enrichAnalysisWithRiichi(params: {
             hand13: hand13After,
             dora_indicators: doraIndicators,
             visible_outside: visibleOutside,
-            visible_akadora: visibleAkadora,
+            visible_akadora: visibleAkadora | tileAkadoraBit(c.discard),
             discarded_kinds: [...discardsBeforeKinds, c.discard.kind],
             turn,
             kita_dora: kitaDora,
@@ -198,7 +207,7 @@ export async function enrichAnalysisWithRiichi(params: {
     };
   });
 
-  let bestEv = 0;
+  let bestEv = Number.NEGATIVE_INFINITY;
   for (const item of rawCandidates) {
     if (item.cand.ev_computed && item.effectiveEv > bestEv) {
       bestEv = item.effectiveEv;
@@ -213,6 +222,9 @@ export async function enrichAnalysisWithRiichi(params: {
     if (ak.ev_computed && ak.expected_score > bestEv) {
       bestEv = ak.expected_score;
     }
+  }
+  if (!Number.isFinite(bestEv)) {
+    bestEv = 0;
   }
 
   rawCandidates.sort((a, b) => {

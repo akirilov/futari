@@ -1,3 +1,8 @@
+/**
+ * Structured release history and version metadata (`APP_VERSION`, `CHANGELOG`).
+ * Keep `APP_VERSION` synchronized with root `package.json` and `apps/web/package.json`.
+ */
+
 export interface ChangelogRelease {
   version: string;
   date: string;
@@ -12,7 +17,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.14';
+export const APP_VERSION = '0.6.15';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -22,6 +27,23 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.15',
+    date: '2026-12-14',
+    title: 'Classic Mode Parity, EV Engine Fixes, Full EN/JA Localization & Hardening',
+    major: [],
+    minor: [
+      'Enforced strict Classic Solo (HMR) compatibility across Play, Hand Editor, Hand Review, and COM Simulation: Classic Solo now hides Realistic-only features (Closed Kan, Furiten badges, and Riichi vs. Dama split cards) and automatically deals a fresh hand if switching mid-hand with locked Ankans.',
+      'Completed full English and Japanese localization across all remaining modals, tooltips, error states, and validation messages (821/821 keys with automated static key verification), and improved Light-theme contrast and mobile layouts.',
+      'Switched PWA updates to prompt-based reloads (with automatic legacy Service Worker migration) so active sessions never lose cached Web Workers mid-hand.',
+    ],
+    bugfixes: [
+      'Fixed core EV solver & Yaku Odds math edge cases: discarding a red five (`0m`/`0p`/`0s`) no longer counts that red five as still redrawable from the wall, karaten 1-/2-shanten hands with tegawari budget no longer return `0.0` EV prematurely, furiten DP cache keys no longer collide on quads/chiitoitsu, and `[Haitei|Houtei, Ippatsu]` Yaku Odds no longer return `0.0%`.',
+      'Fixed post-Riichi Undo jumping straight back to the last pre-Riichi turn instead of being hijacked by 170ms Auto-Tsumogiri, prevented Quiz Mode URLs from polluting player stats, and cleared stale Quiz grading banners on subsequent moves.',
+      'Fixed broken `Ukeire` hover metadata tooltip, Hand Editor Light-theme missing-dora slot contrast, modal `Escape` key layering inside Hand Review, and `rustfmt` CI check.',
+      'Hardened server HTTP/multipart/WebP image validation, reverse-proxy trust checks, and reproducible dependency lockfiles (`Cargo.lock`, pinned `wasm-bindgen-cli`).',
+    ],
+  },
   {
     version: '0.6.14',
     date: '2026-12-13',
