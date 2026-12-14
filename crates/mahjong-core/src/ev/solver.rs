@@ -6,7 +6,8 @@ use super::calibration::{
     furiten_penalty_ratio, wait_ron_weight, EvModelConfig, RIICHI_STICK_COST,
 };
 use super::furiten::{
-    advance_tegawari_budget, connected_tiles_mask, is_tenpai_furiten_with_melds, relevant_wait_mask,
+    advance_tegawari_budget, connected_tiles_mask, is_tenpai_furiten_with_melds,
+    relevant_wait_mask, yaochuu_count,
 };
 use super::{EvOptions, FuritenMode, TurnEval, MAX_TURNS_CAP};
 use crate::rules::Rules;
@@ -1210,9 +1211,51 @@ impl<'a> EvSolver<'a> {
             None
         };
 
-        // Collect all (weight, best_child_vec_per_rem) for effective draws
-        // Note: For each effective draw c (split by red 5), we examine all candidate discards d
-        // that keep shanten == cur_shanten - 1.
+        // Allow same-shanten tegawari (and furiten-aware refusal of weak shanten advances)
+        // whenever `tegawari_budget > 0` at 1- or 2-shanten.
+        let run_tegawari_here = tegawari_budget > 0
+            && !self.truncated
+            && !self.is_cancelled()
+            && (cur_shanten == 1 || cur_shanten == 2);
+        let max_suit_cnt = |counts: &[u8; NUM_TILES]| -> u8 {
+            let m: u8 = counts[0..9].iter().sum();
+            let p: u8 = counts[9..18].iter().sum();
+            let s: u8 = counts[18..27].iter().sum();
+            m.max(p).max(s)
+        };
+        let prune_tegawari = cur_shanten == 2 || (cur_shanten == 1 && tegawari_budget >= 2);
+        let base_uk_total = if run_tegawari_here && prune_tegawari {
+            uk.total_count
+        } else {
+            0
+        };
+        let base_dora_total = if run_tegawari_here && prune_tegawari {
+            count_dora_for_with_ankans(
+                &hand.counts,
+                self.locked_ankans_slice(),
+                self.dora_indicators,
+                self.rules.sanma,
+                kita_dora,
+            ) + hand.akadora_count()
+        } else {
+            0
+        };
+        let base_max_suit = if run_tegawari_here && prune_tegawari {
+            max_suit_cnt(&hand.counts)
+        } else {
+            0
+        };
+        let base_yaochuu = if run_tegawari_here && prune_tegawari {
+            yaochuu_count(&hand.counts)
+        } else {
+            0
+        };
+
+        // Collect all (weight, best_child_vec_per_rem) for effective draws.
+        // For each effective draw `c` (split by red 5), examine all shanten-advancing discards
+        // (`cur_shanten - 1`) AND, when `run_tegawari_here` is active, same-shanten discards
+        // (`cur_shanten`, `tegawari_budget - 1`) — including furiten-aware tsumogiri (`d == c`)
+        // and same-shanten tegawari swaps (`d != c`) so bad side blocks never force EV-losing advances.
         struct DrawBranches {
             kind: u8,
             weight: f32,
@@ -1246,7 +1289,7 @@ impl<'a> EvSolver<'a> {
                 }
 
                 let target_sh = cur_shanten - 1;
-                let mut cand_vecs = Vec::with_capacity(8);
+                let mut cand_vecs = Vec::with_capacity(12);
 
                 for d in 0..NUM_TILES {
                     if h14.counts[d] == 0 {
@@ -1261,7 +1304,8 @@ impl<'a> EvSolver<'a> {
                         h13.akadora &= !d_aka;
                     }
 
-                    if shanten_with_melds(&h13.counts, self.ankan_count) == target_sh {
+                    let sh13 = shanten_with_melds(&h13.counts, self.ankan_count);
+                    if sh13 == target_sh {
                         let next_budget =
                             advance_tegawari_budget(self.options, target_sh, tegawari_budget);
                         let next_mask = if track_fur {
@@ -1271,6 +1315,42 @@ impl<'a> EvSolver<'a> {
                         };
                         let v =
                             self.eval_hand_13(h13, target_sh, next_budget, next_mask, kita_dora);
+                        cand_vecs.push((d as u8, v));
+                    } else if run_tegawari_here && sh13 == cur_shanten {
+                        // On outer 2-step 1-shanten tegawari, prune swaps that lose ukeire without
+                        // gaining dora, flush progress, or shedding terminals/honors (always keep d == c).
+                        if cur_shanten == 1 && tegawari_budget >= 2 && d != c {
+                            let (w13, _) = self.wall_for_hand_with_kita(&h13, kita_dora);
+                            let uk13 = ukeire_with_melds(&h13.counts, &w13, self.ankan_count);
+                            let dora13 = count_dora_for_with_ankans(
+                                &h13.counts,
+                                self.locked_ankans_slice(),
+                                self.dora_indicators,
+                                self.rules.sanma,
+                                kita_dora,
+                            ) + h13.akadora_count();
+                            let suit13 = max_suit_cnt(&h13.counts);
+                            let yao13 = yaochuu_count(&h13.counts);
+                            if uk13.total_count < base_uk_total
+                                && dora13 <= base_dora_total
+                                && suit13 <= base_max_suit
+                                && yao13 >= base_yaochuu
+                            {
+                                continue;
+                            }
+                        }
+                        let next_mask = if track_fur {
+                            discarded_mask | (1u64 << d)
+                        } else {
+                            0
+                        };
+                        let v = self.eval_hand_13(
+                            h13,
+                            cur_shanten,
+                            tegawari_budget - 1,
+                            next_mask,
+                            kita_dora,
+                        );
                         cand_vecs.push((d as u8, v));
                     }
                 }
@@ -1285,38 +1365,10 @@ impl<'a> EvSolver<'a> {
             }
         }
 
-        // Same-shanten improvement (tegawari):
+        // Same-shanten improvement (tegawari) on non-ukeire connected draws:
         // Controlled directly by `tegawari_budget` (assigned via `root_tegawari_budget` / `advance_tegawari_budget`).
         let mut tegawari_list: Vec<DrawBranches> = Vec::new();
-        let run_tegawari_here = tegawari_budget > 0
-            && !self.truncated
-            && !self.is_cancelled()
-            && (cur_shanten == 1 || cur_shanten == 2);
         if run_tegawari_here {
-            let max_suit_cnt = |counts: &[u8; NUM_TILES]| -> u8 {
-                let m: u8 = counts[0..9].iter().sum();
-                let p: u8 = counts[9..18].iter().sum();
-                let s: u8 = counts[18..27].iter().sum();
-                m.max(p).max(s)
-            };
-            let prune_tegawari = cur_shanten == 2 || (cur_shanten == 1 && tegawari_budget >= 2);
-            let base_uk_total = if prune_tegawari { uk.total_count } else { 0 };
-            let base_dora_total = if prune_tegawari {
-                count_dora_for_with_ankans(
-                    &hand.counts,
-                    self.locked_ankans_slice(),
-                    self.dora_indicators,
-                    self.rules.sanma,
-                    kita_dora,
-                ) + hand.akadora_count()
-            } else {
-                0
-            };
-            let base_max_suit = if prune_tegawari {
-                max_suit_cnt(&hand.counts)
-            } else {
-                0
-            };
             let mut conn_mask = connected_tiles_mask(&hand.counts, cur_shanten) & !eff_kind_mask;
             while conn_mask != 0 {
                 if self.truncated || self.is_cancelled() {
@@ -1376,17 +1428,21 @@ impl<'a> EvSolver<'a> {
                                     kita_dora,
                                 ) + h13.akadora_count();
                                 let suit13 = max_suit_cnt(&h13.counts);
+                                let yao13 = yaochuu_count(&h13.counts);
                                 let skip = if cur_shanten == 2 {
-                                    // At 2-shanten, require strictly better ukeire, more dora, or flush progress
+                                    // At 2-shanten, require better ukeire, more dora, flush progress,
+                                    // or shedding a terminal/honor tile toward Tanyao/middle shape.
                                     uk13.total_count <= base_uk_total
                                         && dora13 <= base_dora_total
                                         && suit13 <= base_max_suit
+                                        && yao13 >= base_yaochuu
                                 } else {
                                     // On the outer step of 2-step 1-shanten tegawari, skip strictly
-                                    // downgrading swaps that lose ukeire without gaining dora or flush tiles
+                                    // downgrading swaps that lose ukeire without gaining dora, flush, or Tanyao progress.
                                     uk13.total_count < base_uk_total
                                         && dora13 <= base_dora_total
                                         && suit13 <= base_max_suit
+                                        && yao13 >= base_yaochuu
                                 };
                                 if skip {
                                     continue;

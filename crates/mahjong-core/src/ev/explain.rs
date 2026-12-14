@@ -5,7 +5,7 @@ use super::calibration::{competing_risks_split, furiten_penalty_ratio, wait_ron_
 use super::dama_dp::{eval_dama_dp, MAX_DAMA_TEGAWARI_DEPTH};
 use super::furiten::{
     advance_tegawari_budget, connected_tiles_mask, is_tenpai_furiten_with_melds,
-    relevant_wait_mask, root_tegawari_budget,
+    relevant_wait_mask, root_tegawari_budget, yaochuu_count,
 };
 use super::solver::EvSolver;
 use super::{EvModel, EvOptions, TurnEval, ALL_TILES_MASK, MAX_TURNS_CAP};
@@ -933,11 +933,41 @@ fn propagate_dp_yaku(
                     None
                 };
 
+                let run_tegawari_here = ent.budget > 0 && (ent.shanten == 1 || ent.shanten == 2);
+                let prune_tegawari = ent.shanten == 2 || (ent.shanten == 1 && ent.budget >= 2);
+                let base_uk_total = if run_tegawari_here && prune_tegawari {
+                    uk.total_count
+                } else {
+                    0
+                };
+                let base_dora_total = if run_tegawari_here && prune_tegawari {
+                    count_dora_for_with_ankans(
+                        &ent.hand.counts,
+                        solver.locked_ankans_slice(),
+                        solver.dora_indicators,
+                        solver.rules.sanma,
+                        ent.kita,
+                    ) + ent.hand.akadora_count()
+                } else {
+                    0
+                };
+                let base_max_suit = if run_tegawari_here && prune_tegawari {
+                    max_suit_cnt(&ent.hand.counts)
+                } else {
+                    0
+                };
+                let base_yaochuu = if run_tegawari_here && prune_tegawari {
+                    yaochuu_count(&ent.hand.counts)
+                } else {
+                    0
+                };
+
                 let mut eff_kind_mask = 0u64;
                 let mut accounted_w = 0u32;
                 let mut north_handled = false;
 
-                // 1. Shanten-reducing effective draws
+                // 1. Shanten-reducing effective draws (plus same-shanten tegawari / furiten-aware
+                // refusal when `run_tegawari_here` is active, mirroring `eval_shanten_rec`).
                 for ut in &uk.tiles {
                     let c = ut.kind as usize;
                     let rem_c = ut.remaining;
@@ -965,7 +995,7 @@ fn propagate_dp_yaku(
 
                         let mut best_eval = TurnEval::default();
                         let mut best_tie = u8::MAX;
-                        let mut best_child: Option<(HandCounts, u64)> = None;
+                        let mut best_child: Option<(HandCounts, i8, u8, u64)> = None;
 
                         for d in 0..NUM_TILES {
                             if h14.counts[d] == 0 {
@@ -977,7 +1007,8 @@ fn propagate_dp_yaku(
                             if d_aka != 0 && (h13.akadora & d_aka) != 0 && h13.counts[d] == 0 {
                                 h13.akadora &= !d_aka;
                             }
-                            if shanten_with_melds(&h13.counts, solver.ankan_count) == target_sh {
+                            let sh13 = shanten_with_melds(&h13.counts, solver.ankan_count);
+                            if sh13 == target_sh {
                                 let next_mask = if track_fur {
                                     ent.discarded_mask | (1u64 << d)
                                 } else {
@@ -996,7 +1027,50 @@ fn propagate_dp_yaku(
                                 if best_child.is_none() || is_better(e, tie, best_eval, best_tie) {
                                     best_eval = e;
                                     best_tie = tie;
-                                    best_child = Some((h13, next_mask));
+                                    best_child = Some((h13, target_sh, next_budget, next_mask));
+                                }
+                            } else if run_tegawari_here && sh13 == ent.shanten {
+                                if ent.shanten == 1 && ent.budget >= 2 && d != c {
+                                    let (w13, _) = solver.wall_for_hand_with_kita(&h13, ent.kita);
+                                    let uk13 =
+                                        ukeire_with_melds(&h13.counts, &w13, solver.ankan_count);
+                                    let dora13 = count_dora_for_with_ankans(
+                                        &h13.counts,
+                                        solver.locked_ankans_slice(),
+                                        solver.dora_indicators,
+                                        solver.rules.sanma,
+                                        ent.kita,
+                                    ) + h13.akadora_count();
+                                    let suit13 = max_suit_cnt(&h13.counts);
+                                    let yao13 = yaochuu_count(&h13.counts);
+                                    if uk13.total_count < base_uk_total
+                                        && dora13 <= base_dora_total
+                                        && suit13 <= base_max_suit
+                                        && yao13 >= base_yaochuu
+                                    {
+                                        continue;
+                                    }
+                                }
+                                let next_mask = if track_fur {
+                                    ent.discarded_mask | (1u64 << d)
+                                } else {
+                                    0
+                                };
+                                let same_budget = ent.budget - 1;
+                                let e = lookup_eval(
+                                    solver,
+                                    &h13,
+                                    ent.shanten,
+                                    same_budget,
+                                    ent.kita,
+                                    next_mask,
+                                    prev_rem,
+                                );
+                                let tie = TIE_BREAK_ORDER[d];
+                                if best_child.is_none() || is_better(e, tie, best_eval, best_tie) {
+                                    best_eval = e;
+                                    best_tie = tie;
+                                    best_child = Some((h13, ent.shanten, same_budget, next_mask));
                                 }
                             }
                         }
@@ -1032,8 +1106,8 @@ fn propagate_dp_yaku(
                             }
                         }
 
-                        if let Some((child_h13, child_mask)) = best_child {
-                            if target_sh <= 0 {
+                        if let Some((child_h13, child_sh, child_budget, child_mask)) = best_child {
+                            if child_sh <= 0 {
                                 record_tenpai_hand(
                                     solver, &child_h13, child_mask, ent.kita, draw_mass, acc,
                                 );
@@ -1046,8 +1120,8 @@ fn propagate_dp_yaku(
                             } else if prev_rem > 0 {
                                 let ck = make_key(
                                     &child_h13,
-                                    target_sh,
-                                    next_budget,
+                                    child_sh,
+                                    child_budget,
                                     ent.kita,
                                     child_mask,
                                 );
@@ -1056,8 +1130,8 @@ fn propagate_dp_yaku(
                                     .and_modify(|x| x.mass += draw_mass)
                                     .or_insert(FrontierEntry {
                                         hand: child_h13,
-                                        shanten: target_sh,
-                                        budget: next_budget,
+                                        shanten: child_sh,
+                                        budget: child_budget,
                                         kita: ent.kita,
                                         discarded_mask: child_mask,
                                         mass: draw_mass,
@@ -1067,27 +1141,8 @@ fn propagate_dp_yaku(
                     }
                 }
 
-                // 2. Same-shanten tegawari draws (mirroring eval_hand_13)
-                let run_tegawari_here = ent.budget > 0 && (ent.shanten == 1 || ent.shanten == 2);
+                // 2. Same-shanten tegawari draws on non-ukeire connected tiles (mirroring eval_hand_13)
                 if run_tegawari_here {
-                    let prune_tegawari = ent.shanten == 2 || (ent.shanten == 1 && ent.budget >= 2);
-                    let base_uk_total = if prune_tegawari { uk.total_count } else { 0 };
-                    let base_dora_total = if prune_tegawari {
-                        count_dora_for_with_ankans(
-                            &ent.hand.counts,
-                            solver.locked_ankans_slice(),
-                            solver.dora_indicators,
-                            solver.rules.sanma,
-                            ent.kita,
-                        ) + ent.hand.akadora_count()
-                    } else {
-                        0
-                    };
-                    let base_max_suit = if prune_tegawari {
-                        max_suit_cnt(&ent.hand.counts)
-                    } else {
-                        0
-                    };
                     let mut conn_mask =
                         connected_tiles_mask(&ent.hand.counts, ent.shanten) & !eff_kind_mask;
                     while conn_mask != 0 {
@@ -1153,14 +1208,17 @@ fn propagate_dp_yaku(
                                             ent.kita,
                                         ) + h13.akadora_count();
                                         let suit13 = max_suit_cnt(&h13.counts);
+                                        let yao13 = yaochuu_count(&h13.counts);
                                         let skip = if ent.shanten == 2 {
                                             uk13.total_count <= base_uk_total
                                                 && dora13 <= base_dora_total
                                                 && suit13 <= base_max_suit
+                                                && yao13 >= base_yaochuu
                                         } else {
                                             uk13.total_count < base_uk_total
                                                 && dora13 <= base_dora_total
                                                 && suit13 <= base_max_suit
+                                                && yao13 >= base_yaochuu
                                         };
                                         if skip {
                                             continue;

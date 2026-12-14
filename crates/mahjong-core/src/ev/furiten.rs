@@ -153,24 +153,45 @@ pub(super) fn relevant_wait_mask(
     connected_tiles_mask(counts, cur_shanten)
 }
 
+/// Counts terminal (`1`/`9`) and honor (`1z`–`7z`) tiles in a closed hand.
+/// Used by tegawari pruning so swaps that shed terminals/honors toward Tanyao/Pinfu
+/// are never pruned even when dropping a weak side block trims raw ukeire.
+#[inline]
+pub(super) fn yaochuu_count(counts: &[u8; NUM_TILES]) -> u8 {
+    counts[0]
+        + counts[8]
+        + counts[9]
+        + counts[17]
+        + counts[18]
+        + counts[26]
+        + counts[27]
+        + counts[28]
+        + counts[29]
+        + counts[30]
+        + counts[31]
+        + counts[32]
+        + counts[33]
+}
+
 /// Tegawari budget at a root candidate (post-discard / Kita / Ankan) with shanten `sh`.
-/// Satisfies `root_tegawari_budget(s) >= advance_tegawari_budget(s) + 1` whenever tegawari
-/// is active at shanten `s`, so a backtracked `(s + 1)`-shanten discard can never gain a
-/// strictly larger future search horizon than an `s`-shanten discard reaching the same
-/// `s`-shanten state via tegawari.
+///
+/// Monotone-dominance invariant across adjacent root shantens (`s` vs. backtracked `s + 1`):
+/// From `(s + 1)` with budget `B_{s+1}`, a hand can take up to `k <= B_{s+1}` same-shanten
+/// swaps, then `1` advance `(s + 1) -> s`, then `advance_tegawari_budget(s, B_{s+1} - k)`
+/// swaps at shanten `s`. To ensure an `s`-shanten candidate can mirror every such sequence
+/// without running out of budget first, we maintain:
+/// `B_s >= k + 1 + advance_tegawari_budget(s, B_{s+1} - k)` for all `0 <= k <= B_{s+1}`:
+/// - Deep Tegawari (`allow_tegawari`): `B_1 = 2, B_2 = 1, adv(1, cur) = cur.min(1)` -> max `2 <= B_1`.
+/// - Standard (`improve_1shanten`): `B_1 = 2, B_2 = 1, adv(1, _) = 0` -> max `2 <= B_1`
+///   (avoids the expensive `2 -> 1 -> 1` branch on 2-shanten hands while preserving `B_1 >= B_2 + 1`).
 #[inline]
 pub(super) fn root_tegawari_budget(options: &EvOptions, sh: i8) -> u8 {
     if sh <= 0 {
         0
-    } else if options.allow_tegawari {
+    } else if options.allow_tegawari || options.improve_1shanten {
         match sh {
             1 => 2,
             2 => 1,
-            _ => 0,
-        }
-    } else if options.improve_1shanten {
-        match sh {
-            1 | 2 => 1,
             _ => 0,
         }
     } else {

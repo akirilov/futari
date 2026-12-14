@@ -2325,3 +2325,148 @@ fn test_red_five_discard_no_phantom_akadora_and_karaten_tegawari_and_furiten_cac
         super::ALL_TILES_MASK
     );
 }
+
+#[test]
+fn test_tegawari_on_trap_ukeire_draws_9m_beats_9s_and_explain_parity() {
+    crate::init_tables();
+    let mut rules = Rules::mahjong_soul();
+    rules.round_wind = crate::rules::Wind::South;
+    rules.seat_wind = crate::rules::Wind::East;
+    let h14 = HandCounts::from_mpsz("2344569m45p3489s2m").unwrap();
+    let dora = [14u8]; // 6p -> 7p dora
+    let mut vis = [0u8; NUM_TILES];
+    vis[14] += 1;
+    let river = [29u8, 28, 32, 29]; // 3z 2z 6z 3z
+    let mut river_mask = 0u64;
+    for &k in &river {
+        vis[k as usize] += 1;
+        river_mask |= 1u64 << k;
+    }
+
+    for allow_tegawari in [false, true] {
+        let opts = EvOptions {
+            ev_model: EvModel::Realistic4p,
+            improve_1shanten: true,
+            allow_tegawari,
+            ..EvOptions::default()
+        };
+        let res = analyze_discards_full(
+            &h14,
+            &dora,
+            &vis,
+            0,
+            river_mask,
+            5,
+            0,
+            &[],
+            &rules,
+            &opts,
+            None,
+        );
+        let c_9m = res
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 8)
+            .expect("9m candidate");
+        let c_9s = res
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 26)
+            .expect("9s candidate");
+        assert!(
+            !res.truncated,
+            "allow_tegawari={} should not truncate (states={})",
+            allow_tegawari, res.states_visited
+        );
+        assert!(
+            c_9m.expected_score > c_9s.expected_score,
+            "allow_tegawari={}: cutting 9m ({:.2} EV) must beat cutting 9s ({:.2} EV) now that trap ukeire draws (4p/5p/3s/4s) allow same-shanten tegawari",
+            allow_tegawari,
+            c_9m.expected_score,
+            c_9s.expected_score
+        );
+
+        // Verify explain_discard_yaku stays in exact parity with solver on BOTH 9m and 9s
+        for (kind, cand) in [(8u8, c_9m), (26u8, c_9s)] {
+            let exp = explain_discard_yaku(
+                &h14,
+                ExplainActionKind::Discard,
+                Tile::normal(kind),
+                &dora,
+                &vis,
+                0,
+                river_mask,
+                5,
+                0,
+                &[],
+                None,
+                &rules,
+                &opts,
+            );
+            assert!(
+                (exp.win_prob - cand.win_prob).abs() < 0.003,
+                "allow_tegawari={} kind={}: explain win_prob {:.4} vs solver {:.4}",
+                allow_tegawari,
+                kind,
+                exp.win_prob,
+                cand.win_prob
+            );
+            assert!(
+                (exp.tenpai_prob - cand.tenpai_prob).abs() < 0.005,
+                "allow_tegawari={} kind={}: explain tenpai_prob {:.4} vs solver {:.4}",
+                allow_tegawari,
+                kind,
+                exp.tenpai_prob,
+                cand.tenpai_prob
+            );
+        }
+    }
+
+    // Sibling non-terminal kanchan variant (68s instead of 89s — zero terminals in the weak block):
+    // Cutting floating 9m must STILL beat cutting 8s in both Standard and Deep Tegawari because
+    // uk.tiles same-shanten tegawari is not gated on yaochuu shedding.
+    let h14_kanchan = HandCounts::from_mpsz("2344569m45p3468s2m").unwrap();
+    for allow_tegawari in [false, true] {
+        let opts = EvOptions {
+            ev_model: EvModel::Realistic4p,
+            improve_1shanten: true,
+            allow_tegawari,
+            ..EvOptions::default()
+        };
+        let res = analyze_discards_full(
+            &h14_kanchan,
+            &dora,
+            &vis,
+            0,
+            river_mask,
+            5,
+            0,
+            &[],
+            &rules,
+            &opts,
+            None,
+        );
+        let c_9m = res
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 8)
+            .expect("9m candidate");
+        let c_8s = res
+            .candidates
+            .iter()
+            .find(|c| c.discard.kind == 25)
+            .expect("8s candidate");
+        assert!(
+            !res.truncated,
+            "kanchan sibling allow_tegawari={} should not truncate (states={})",
+            allow_tegawari, res.states_visited
+        );
+        assert!(
+            c_9m.expected_score > c_8s.expected_score,
+            "kanchan sibling allow_tegawari={}: cutting 9m ({:.2} EV) must beat cutting 8s ({:.2} EV)",
+            allow_tegawari,
+            c_9m.expected_score,
+            c_8s.expected_score
+        );
+    }
+}
