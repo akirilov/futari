@@ -42,6 +42,7 @@ import {
   type HandAnalysisResult,
   type HandRecord,
   type KitaAnalysis,
+  type RiichiAnkanDecisionResult,
   type RulePreset,
   type Rules,
   type Tile,
@@ -55,6 +56,8 @@ import {
   buildVisibleStats,
   encodeAnkansMpsz,
   isMistakeTurn,
+  isRiichiAnkanCandidateTurn,
+  isRiichiAnkanDecisionTurn,
   isTurnAnalyzable,
   MAX_REVIEW_EV_SHANTEN,
 } from '../engine/handUtils';
@@ -104,7 +107,8 @@ const GRADE_PILL_STYLE_LIGHT: Record<AssistGrade, string> = {
 const TILE_NORTH = 30;
 
 interface EnrichedTurnAnalysis {
-  analysis: HandAnalysisResult;
+  analysis: HandAnalysisResult | null;
+  riichiAnkanDecision?: RiichiAnkanDecisionResult | null;
   canRiichi: boolean;
   candidates: EnrichedDiscardCandidate[];
   kitaCandidate: KitaAnalysis | null;
@@ -258,6 +262,22 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   );
   const uradoraTile: Tile | undefined = localRecord.uradora_indicator_tile;
 
+  const isTurnDoubleRiichi = useCallback(
+    (tr: TurnLogEntry | null | undefined): boolean =>
+      Boolean(
+        tr &&
+        reviewRules.double_riichi &&
+        tr.turn === 1 &&
+        (tr.kita_count_before ?? 0) === 0 &&
+        (tr.ankans_before?.length ?? 0) === 0,
+      ),
+    [reviewRules.double_riichi],
+  );
+  const handDeclaredDoubleRiichi = useMemo(
+    () => turns.some((tr) => tr.declared_riichi && isTurnDoubleRiichi(tr)),
+    [isTurnDoubleRiichi, turns],
+  );
+
   const computeTurnAnalysis = useCallback(
     async (entry: TurnLogEntry): Promise<EnrichedTurnAnalysis> => {
       const hand14 = [...entry.hand13, entry.drawn];
@@ -284,6 +304,98 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         { ...settings, rules: reviewRules, evModel: reviewEvModel },
         MAX_REVIEW_EV_SHANTEN,
       );
+
+      // Post-Riichi closed Kan (Okuri-kan) decision evaluation: compare calling Ankan vs. Tsumogiri
+      if (entry.was_riichi_locked) {
+        if (
+          !isRiichiAnkanCandidateTurn(entry, reviewCaps.ankanEnabled, reviewCaps.effectiveMaxTurns)
+        ) {
+          return {
+            analysis: null,
+            riichiAnkanDecision: null,
+            canRiichi: false,
+            candidates: [],
+            kitaCandidate: null,
+            ankanCandidates: [],
+            bestEv: 0,
+            bestIsKita: false,
+            bestAnkan: null,
+            bestCandidate: null,
+            bestTile: null,
+            bestAction: 'discard',
+            chosenCandidate: null,
+            chosenAction: entry.called_ankan ? 'ankan' : 'discard',
+            chosenEv: null,
+            chosenEvLoss: 0,
+            chosenGrade: null,
+            chosenIsOptimal: false,
+          };
+        }
+        const decision = await engine.evaluateRiichiAnkan({
+          hand13: entry.hand13,
+          drawn_tile: entry.drawn,
+          dora_indicators: turnDoraTiles.map((d) => d.kind),
+          visible_outside: vis,
+          visible_akadora: visAka,
+          discarded_kinds: discardsBeforeKinds,
+          turn: entry.turn,
+          kita_dora: turnKitaCount,
+          ankans: turnAnkanKinds,
+          ankan_akadora: turnAnkanAka,
+          is_double_riichi: handDeclaredDoubleRiichi,
+          rules: reviewRules,
+          options: evOptions,
+        });
+        if (!decision.can_ankan) {
+          return {
+            analysis: null,
+            riichiAnkanDecision: decision,
+            canRiichi: false,
+            candidates: [],
+            kitaCandidate: null,
+            ankanCandidates: [],
+            bestEv: 0,
+            bestIsKita: false,
+            bestAnkan: null,
+            bestCandidate: null,
+            bestTile: null,
+            bestAction: 'discard',
+            chosenCandidate: null,
+            chosenAction: entry.called_ankan ? 'ankan' : 'discard',
+            chosenEv: null,
+            chosenEvLoss: 0,
+            chosenGrade: null,
+            chosenIsOptimal: false,
+          };
+        }
+        const bestEv = Math.max(decision.ankan_ev, decision.tsumogiri_ev);
+        const bestAction: TurnActionKind = decision.recommend_ankan ? 'ankan' : 'discard';
+        const chosenAction: TurnActionKind = entry.called_ankan ? 'ankan' : 'discard';
+        const chosenEv = entry.called_ankan ? decision.ankan_ev : decision.tsumogiri_ev;
+        const chosenEvLoss = Math.max(0, bestEv - chosenEv);
+        const chosenGrade = gradeFromEvRatio(chosenEv, bestEv);
+        const chosenIsOptimal = chosenAction === bestAction || chosenEvLoss < 1;
+        return {
+          analysis: null,
+          riichiAnkanDecision: decision,
+          canRiichi: false,
+          candidates: [],
+          kitaCandidate: null,
+          ankanCandidates: [],
+          bestEv,
+          bestIsKita: false,
+          bestAnkan: null,
+          bestCandidate: null,
+          bestTile: entry.drawn,
+          bestAction,
+          chosenCandidate: null,
+          chosenAction,
+          chosenEv,
+          chosenEvLoss,
+          chosenGrade,
+          chosenIsOptimal,
+        };
+      }
       const res = await engine.analyzeDiscards({
         hand14,
         dora_indicators: turnDoraTiles.map((d) => d.kind),
@@ -438,7 +550,17 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         chosenIsOptimal,
       };
     },
-    [doraTile, engine, reviewCaps.showRiichiDamaSplit, reviewEvModel, reviewRules, settings],
+    [
+      doraTile,
+      engine,
+      handDeclaredDoubleRiichi,
+      reviewCaps.ankanEnabled,
+      reviewCaps.effectiveMaxTurns,
+      reviewCaps.showRiichiDamaSplit,
+      reviewEvModel,
+      reviewRules,
+      settings,
+    ],
   );
 
   const reviewExplainContextKey = useMemo(() => {
@@ -531,9 +653,17 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const computeTurnAnalysisRef = useRef(computeTurnAnalysis);
   computeTurnAnalysisRef.current = computeTurnAnalysis;
 
-  // Auto-compute full EV + Riichi vs. Dama breakdown for the currently viewed turn
+  // Auto-compute full EV + Riichi vs. Dama (or post-Riichi Okuri-kan) breakdown for the currently viewed turn
   useEffect(() => {
-    if (!currentTurn || currentTurn.was_riichi_locked) {
+    const canAnalyzeCurrent =
+      currentTurn &&
+      (!currentTurn.was_riichi_locked ||
+        isRiichiAnkanCandidateTurn(
+          currentTurn,
+          reviewCaps.ankanEnabled,
+          reviewCaps.effectiveMaxTurns,
+        ));
+    if (!canAnalyzeCurrent) {
       setAnalyzingTurn(false);
       return;
     }
@@ -554,13 +684,16 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         const hasBestEv = Boolean(
           enriched.bestIsKita ||
           enriched.bestAnkan?.ev_computed ||
-          enriched.bestCandidate?.cand.ev_computed,
+          enriched.bestCandidate?.cand.ev_computed ||
+          enriched.riichiAnkanDecision?.can_ankan,
         );
         const needsBackfill =
           !currentTurn.ev_computed ||
           (hasRiichiComparison && currentTurn.best_action === undefined) ||
           (enriched.bestIsKita && currentTurn.best_action !== 'kita') ||
-          (Boolean(enriched.bestAnkan) && currentTurn.best_action !== 'ankan');
+          (Boolean(enriched.bestAnkan) && currentTurn.best_action !== 'ankan') ||
+          (Boolean(enriched.riichiAnkanDecision?.can_ankan) &&
+            currentTurn.best_action !== enriched.bestAction);
 
         // Backfill summary in localRecord only when using the hand's original EV engine
         if (
@@ -585,7 +718,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
               : tr,
           );
           const totalEvLoss = nextTurns.reduce(
-            (acc, tr) => acc + (tr.was_riichi_locked ? 0 : tr.ev_loss),
+            (acc, tr) =>
+              acc + (!tr.was_riichi_locked || isRiichiAnkanDecisionTurn(tr) ? tr.ev_loss : 0),
             0,
           );
           const updated: HandRecord = {
@@ -628,16 +762,24 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     turnIdx,
   ]);
 
+  const reviewAnalyzableOpts = useMemo(
+    () => ({
+      ankanEnabled: reviewCaps.ankanEnabled,
+      maxTurns: reviewCaps.effectiveMaxTurns,
+    }),
+    [reviewCaps.ankanEnabled, reviewCaps.effectiveMaxTurns],
+  );
+
   const pendingTurnIndices = useMemo(
     () =>
       turns
         .map((tr, idx) => ({ tr, idx }))
         .filter(({ tr, idx }) => {
-          if (!isTurnAnalyzable(tr)) return false;
+          if (!isTurnAnalyzable(tr, MAX_REVIEW_EV_SHANTEN, reviewAnalyzableOpts)) return false;
           if (analysisCache[idx]) return false;
           return settingsChangedInReview || !tr.ev_computed;
         }),
-    [analysisCache, settingsChangedInReview, turns],
+    [analysisCache, reviewAnalyzableOpts, settingsChangedInReview, turns],
   );
 
   const handleAnalyzeAllTurns = async () => {
@@ -664,7 +806,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         const hasBestEv = Boolean(
           enriched.bestIsKita ||
           enriched.bestAnkan?.ev_computed ||
-          enriched.bestCandidate?.cand.ev_computed,
+          enriched.bestCandidate?.cand.ev_computed ||
+          enriched.riichiAnkanDecision?.can_ankan,
         );
         if (enriched.chosenGrade !== null && hasBestEv) {
           nextTurns = nextTurns.map((tItem, tIdx) =>
@@ -689,7 +832,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
       if (!cancelAllRef.current) {
         if (reviewEvModel === originalEvModel && !settingsChangedInReview) {
           const totalEvLoss = nextTurns.reduce(
-            (acc, tr) => acc + (tr.was_riichi_locked ? 0 : tr.ev_loss),
+            (acc, tr) =>
+              acc + (!tr.was_riichi_locked || isRiichiAnkanDecisionTurn(tr) ? tr.ev_loss : 0),
             0,
           );
           const updated: HandRecord = {
@@ -733,7 +877,8 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
         const hasBestEv = Boolean(
           cached.bestIsKita ||
           cached.bestAnkan?.ev_computed ||
-          cached.bestCandidate?.cand.ev_computed,
+          cached.bestCandidate?.cand.ev_computed ||
+          cached.riichiAnkanDecision?.can_ankan,
         );
         if (cached.chosenGrade !== null && hasBestEv) {
           return {
@@ -835,7 +980,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     currentTurn &&
     bestTile &&
     currentTurn.chosen_discard.kind === bestTile.kind &&
-    currentTurn.chosen_discard.is_red === bestTile.is_red,
+    (currentTurn.called_ankan ||
+      bestAction === 'ankan' ||
+      currentTurn.chosen_discard.is_red === bestTile.is_red),
   );
   const displayEvLoss = currentEnriched
     ? currentEnriched.chosenEvLoss
@@ -852,19 +999,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   const stanceMismatchOnBestTile =
     tileMatchesBest && bestAction !== 'discard' && yourAction !== bestAction && !chosenIsOptimal;
 
-  const isTurnDoubleRiichi = (tr: TurnLogEntry | null | undefined): boolean =>
-    Boolean(
-      tr &&
-      reviewRules.double_riichi &&
-      tr.turn === 1 &&
-      (tr.kita_count_before ?? 0) === 0 &&
-      (tr.ankans_before?.length ?? 0) === 0,
-    );
+  const isRiichiAnkanEvaluated = Boolean(
+    currentTurn?.was_riichi_locked &&
+    (currentEnriched?.riichiAnkanDecision?.can_ankan ||
+      (!currentEnriched && currentTurn.ev_computed && currentTurn.grade)),
+  );
   const currentTurnDoubleRiichi = isTurnDoubleRiichi(currentTurn);
   const riichiLabel = currentTurnDoubleRiichi
     ? t('mahjong:ev_double_riichi_badge')
     : t('mahjong:ev_riichi_badge');
-  const handDeclaredDoubleRiichi = turns.some((tr) => tr.declared_riichi && isTurnDoubleRiichi(tr));
 
   // Primary Riichi vs. Dama comparison target for the current turn (prefer optimal tenpai tile, else chosen tenpai tile)
   const primaryRiichiComp = bestEnriched?.riichiDecision
@@ -881,13 +1024,18 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
       : null;
 
   const totalEvLoss = effectiveTurns.reduce(
-    (acc, tr) => acc + (tr.was_riichi_locked ? 0 : tr.ev_loss),
+    (acc, tr) => acc + (!tr.was_riichi_locked || isRiichiAnkanDecisionTurn(tr) ? tr.ev_loss : 0),
     0,
   );
   const analyzedTurnsCount = effectiveTurns.filter(
-    (tr) => !tr.was_riichi_locked && tr.ev_computed,
+    (tr) => (!tr.was_riichi_locked || isRiichiAnkanDecisionTurn(tr)) && tr.ev_computed,
   ).length;
-  const analyzableTurnsCount = turns.filter(isTurnAnalyzable).length;
+  const analyzableTurnsCount = turns.filter((tr, idx) => {
+    if (!tr.was_riichi_locked) return isTurnAnalyzable(tr);
+    const cached = analysisCache[idx];
+    if (cached) return Boolean(cached.riichiAnkanDecision?.can_ankan);
+    return tr.called_ankan || tr.ev_computed;
+  }).length;
 
   const hand14 = useMemo(
     () => (currentTurn ? [...currentTurn.hand13, currentTurn.drawn] : []),
@@ -1341,11 +1489,16 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             const active = idx === turnIdx;
             const cached = analysisCache[idx];
             const pillGrade = cached?.chosenGrade ?? (tr.ev_computed ? tr.grade : null);
-            const badgeStyle = tr.was_riichi_locked
-              ? 'border-[var(--border-subtle)] bg-[var(--input-bg)] opacity-60'
-              : pillGrade
-                ? gradePillStyles[pillGrade]
-                : 'border-[var(--border-subtle)] bg-[var(--input-bg)] opacity-80';
+            const showRiichiAnkanGrade =
+              tr.was_riichi_locked &&
+              pillGrade !== null &&
+              (Boolean(cached?.riichiAnkanDecision?.can_ankan) || (!cached && tr.ev_computed));
+            const badgeStyle =
+              tr.was_riichi_locked && !showRiichiAnkanGrade
+                ? 'border-[var(--border-subtle)] bg-[var(--input-bg)] opacity-60'
+                : pillGrade
+                  ? gradePillStyles[pillGrade]
+                  : 'border-[var(--border-subtle)] bg-[var(--input-bg)] opacity-80';
 
             return (
               <button
@@ -1408,7 +1561,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                   )}
                 </span>
                 <span className="text-[10px] leading-tight">
-                  {tr.was_riichi_locked ? (
+                  {tr.was_riichi_locked && !showRiichiAnkanGrade ? (
                     <Lock className="inline h-2.5 w-2.5" />
                   ) : pillGrade ? (
                     GRADE_SYMBOLS[pillGrade]
@@ -1547,7 +1700,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             </div>
 
             {/* Side-by-Side Decision Comparison Card */}
-            {currentTurn.was_riichi_locked ? (
+            {currentTurn.was_riichi_locked && !isRiichiAnkanEvaluated ? (
               <div className="rounded-xl border border-white/15 bg-black/30 px-4 py-3 text-xs font-medium opacity-85">
                 {currentTurn.called_kita ? (
                   <>
@@ -1591,11 +1744,13 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         ? t('mahjong:review_your_kita')
                         : currentTurn.called_ankan
                           ? t('mahjong:review_your_ankan')
-                          : currentTurn.declared_riichi
-                            ? currentTurnDoubleRiichi
-                              ? t('mahjong:review_your_double_riichi')
-                              : t('mahjong:review_your_riichi')
-                            : t('mahjong:review_your_pick')}
+                          : currentTurn.was_riichi_locked
+                            ? t('mahjong:review_your_tsumogiri')
+                            : currentTurn.declared_riichi
+                              ? currentTurnDoubleRiichi
+                                ? t('mahjong:review_your_double_riichi')
+                                : t('mahjong:review_your_riichi')
+                              : t('mahjong:review_your_pick')}
                       :
                     </span>
                     <TileView
@@ -1649,13 +1804,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                           ? t('mahjong:review_best_kita')
                           : bestAction === 'ankan'
                             ? t('mahjong:review_best_ankan')
-                            : bestAction === 'riichi'
-                              ? currentTurnDoubleRiichi
-                                ? t('mahjong:review_best_double_riichi')
-                                : t('mahjong:review_best_riichi')
-                              : bestAction === 'dama'
-                                ? t('mahjong:review_best_dama')
-                                : t('mahjong:review_best_pick')}
+                            : currentTurn.was_riichi_locked
+                              ? t('mahjong:review_best_tsumogiri')
+                              : bestAction === 'riichi'
+                                ? currentTurnDoubleRiichi
+                                  ? t('mahjong:review_best_double_riichi')
+                                  : t('mahjong:review_best_riichi')
+                                : bestAction === 'dama'
+                                  ? t('mahjong:review_best_dama')
+                                  : t('mahjong:review_best_pick')}
                         :
                       </span>
                       <TileView
@@ -1793,17 +1950,20 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                   let markedYou = false;
                   let markedBest = false;
                   return hand14.map((tile, idx) => {
-                    const isYou =
-                      !markedYou &&
-                      tile.kind === currentTurn.chosen_discard.kind &&
-                      tile.is_red === currentTurn.chosen_discard.is_red;
+                    const isYou = isRiichiAnkanEvaluated
+                      ? idx === hand14.length - 1
+                      : !markedYou &&
+                        tile.kind === currentTurn.chosen_discard.kind &&
+                        (currentTurn.called_ankan ||
+                          tile.is_red === currentTurn.chosen_discard.is_red);
                     if (isYou) markedYou = true;
 
-                    const isBest =
-                      !markedBest &&
-                      bestTile !== null &&
-                      tile.kind === bestTile.kind &&
-                      tile.is_red === bestTile.is_red;
+                    const isBest = isRiichiAnkanEvaluated
+                      ? idx === hand14.length - 1
+                      : !markedBest &&
+                        bestTile !== null &&
+                        tile.kind === bestTile.kind &&
+                        (bestAction === 'ankan' || tile.is_red === bestTile.is_red);
                     if (isBest) markedBest = true;
 
                     return (
@@ -1956,30 +2116,32 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                     {t('mahjong:review_turn_breakdown_suffix')}
                   </h3>
                   <p className="text-[11px] opacity-70">
-                    {currentTurn.was_riichi_locked
-                      ? t('mahjong:review_hand_locked_by', {
-                          riichi: handDeclaredDoubleRiichi
-                            ? t('mahjong:ev_double_riichi_badge')
-                            : t('mahjong:ev_riichi_badge'),
-                        })
-                      : analyzingTurn
-                        ? t('mahjong:engine_computing')
-                        : currentEnriched && currentAnalysis
-                          ? `${t('mahjong:ev_states_best_summary', {
-                              states: currentAnalysis.states_visited.toLocaleString(),
-                              ev: Math.round(currentEnriched.bestEv).toLocaleString(),
-                            })}${
-                              bestAction === 'kita'
-                                ? ` (${t('mahjong:kita_short')})`
-                                : bestAction === 'ankan' && currentEnriched.bestAnkan
-                                  ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(currentEnriched.bestAnkan.tile.kind, false)})`
-                                  : bestAction === 'riichi'
-                                    ? ` (${riichiLabel})`
-                                    : bestAction === 'dama'
-                                      ? ` (${t('mahjong:ev_dama_badge')})`
-                                      : ''
-                            }`
-                          : t('mahjong:review_select_turn_prompt')}
+                    {isRiichiAnkanEvaluated
+                      ? t('mahjong:review_riichi_ankan_subtitle')
+                      : currentTurn.was_riichi_locked
+                        ? t('mahjong:review_hand_locked_by', {
+                            riichi: handDeclaredDoubleRiichi
+                              ? t('mahjong:ev_double_riichi_badge')
+                              : t('mahjong:ev_riichi_badge'),
+                          })
+                        : analyzingTurn
+                          ? t('mahjong:engine_computing')
+                          : currentEnriched && currentAnalysis
+                            ? `${t('mahjong:ev_states_best_summary', {
+                                states: currentAnalysis.states_visited.toLocaleString(),
+                                ev: Math.round(currentEnriched.bestEv).toLocaleString(),
+                              })}${
+                                bestAction === 'kita'
+                                  ? ` (${t('mahjong:kita_short')})`
+                                  : bestAction === 'ankan' && currentEnriched.bestAnkan
+                                    ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(currentEnriched.bestAnkan.tile.kind, false)})`
+                                    : bestAction === 'riichi'
+                                      ? ` (${riichiLabel})`
+                                      : bestAction === 'dama'
+                                        ? ` (${t('mahjong:ev_dama_badge')})`
+                                        : ''
+                              }`
+                            : t('mahjong:review_select_turn_prompt')}
                   </p>
                 </div>
                 <div className="inline-flex shrink-0 rounded-lg bg-[var(--input-bg)] p-0.5 text-[11px] font-semibold">
@@ -2115,9 +2277,188 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
             </div>
 
             {currentTurn.was_riichi_locked ? (
-              <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-xs opacity-65">
-                {t('mahjong:review_riichi_auto')}
-              </div>
+              analyzingTurn ? (
+                <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-xs opacity-65">
+                  {t('mahjong:engine_computing')}
+                </div>
+              ) : currentEnriched?.riichiAnkanDecision?.can_ankan ? (
+                (() => {
+                  const rad = currentEnriched.riichiAnkanDecision;
+                  const ankanBest = rad.recommend_ankan;
+                  const bestVal = Math.max(rad.ankan_ev, rad.tsumogiri_ev);
+                  const ankanLoss = Math.round(Math.max(0, bestVal - rad.ankan_ev));
+                  const skipLoss = Math.round(Math.max(0, bestVal - rad.tsumogiri_ev));
+                  const ankanAvgWin =
+                    rad.ankan_win_prob > 1e-6 ? Math.round(rad.ankan_ev / rad.ankan_win_prob) : 0;
+                  const skipAvgWin =
+                    rad.tsumogiri_win_prob > 1e-6
+                      ? Math.round(rad.tsumogiri_ev / rad.tsumogiri_win_prob)
+                      : 0;
+                  const diffAbs = Math.round(Math.abs(rad.ev_diff));
+                  const quadLabel = kindToMpsz(currentTurn.drawn.kind, false);
+                  return (
+                    <div className="space-y-3 text-xs tabular-nums">
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--input-bg)] p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 font-bold">
+                            <Sparkles
+                              className={`h-3.5 w-3.5 ${isLight ? 'text-violet-700' : 'text-violet-300'}`}
+                            />
+                            <span>{t('mahjong:review_riichi_ankan_title')}</span>
+                            <span
+                              className={`font-mono ${isLight ? 'text-violet-800' : 'text-violet-200'}`}
+                            >
+                              ({quadLabel})
+                            </span>
+                          </div>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                              ankanBest
+                                ? isLight
+                                  ? 'bg-violet-100 text-violet-900 border border-violet-500/40'
+                                  : 'bg-violet-500/20 text-violet-200 border border-violet-400/35'
+                                : isLight
+                                  ? 'bg-sky-100 text-sky-900 border border-sky-500/40'
+                                  : 'bg-sky-500/20 text-sky-200 border border-sky-400/35'
+                            }`}
+                          >
+                            {ankanBest
+                              ? t('mahjong:review_riichi_ankan_gain', {
+                                  pts: diffAbs.toLocaleString(),
+                                })
+                              : t('mahjong:review_riichi_ankan_skip_gain', {
+                                  pts: diffAbs.toLocaleString(),
+                                })}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {/* Ankan card */}
+                          <div
+                            className={`rounded-lg border p-2.5 space-y-1.5 ${
+                              ankanBest
+                                ? isLight
+                                  ? 'border-violet-500/60 bg-violet-100/70'
+                                  : 'border-violet-400/55 bg-violet-500/15'
+                                : 'border-[var(--border-subtle)] bg-black/10'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <span
+                                className={`font-extrabold ${isLight ? 'text-violet-900' : 'text-violet-200'}`}
+                              >
+                                {t('mahjong:ankan_badge')} ({quadLabel})
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                {ankanBest && (
+                                  <span className="rounded bg-emerald-400 px-1 py-0.5 text-[9px] font-black text-slate-950">
+                                    BEST
+                                  </span>
+                                )}
+                                {currentTurn.called_ankan && (
+                                  <span
+                                    className={`rounded px-1 py-0.5 text-[9px] font-black ${
+                                      ankanBest || ankanLoss < 1
+                                        ? 'bg-emerald-400 text-slate-950'
+                                        : 'bg-rose-500 text-white'
+                                    }`}
+                                  >
+                                    YOU
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                            <div className="text-base font-extrabold leading-tight">
+                              {Math.round(rad.ankan_ev).toLocaleString()} {t('mahjong:unit_pts')}
+                            </div>
+                            {ankanLoss >= 1 && (
+                              <div
+                                className={`text-[11px] font-bold ${isLight ? 'text-rose-700' : 'text-rose-300'}`}
+                              >
+                                -{ankanLoss.toLocaleString()} EV
+                              </div>
+                            )}
+                            <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-1.5 text-[11px] opacity-85">
+                              <span>
+                                {t('mahjong:col_win_prob')}: {(rad.ankan_win_prob * 100).toFixed(1)}
+                                %
+                              </span>
+                              <span>
+                                {t('mahjong:col_avg_score')}: {ankanAvgWin.toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Tsumogiri (Skip) card */}
+                          <div
+                            className={`rounded-lg border p-2.5 space-y-1.5 ${
+                              !ankanBest
+                                ? isLight
+                                  ? 'border-sky-500/60 bg-sky-100/70'
+                                  : 'border-sky-400/55 bg-sky-500/15'
+                                : 'border-[var(--border-subtle)] bg-black/10'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <span
+                                className={`font-extrabold ${isLight ? 'text-sky-900' : 'text-sky-200'}`}
+                              >
+                                {t('mahjong:review_riichi_ankan_skip_label')}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                {!ankanBest && (
+                                  <span className="rounded bg-emerald-400 px-1 py-0.5 text-[9px] font-black text-slate-950">
+                                    BEST
+                                  </span>
+                                )}
+                                {!currentTurn.called_ankan && (
+                                  <span
+                                    className={`rounded px-1 py-0.5 text-[9px] font-black ${
+                                      !ankanBest || skipLoss < 1
+                                        ? 'bg-emerald-400 text-slate-950'
+                                        : 'bg-rose-500 text-white'
+                                    }`}
+                                  >
+                                    YOU
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                            <div className="text-base font-extrabold leading-tight">
+                              {Math.round(rad.tsumogiri_ev).toLocaleString()}{' '}
+                              {t('mahjong:unit_pts')}
+                            </div>
+                            {skipLoss >= 1 && (
+                              <div
+                                className={`text-[11px] font-bold ${isLight ? 'text-rose-700' : 'text-rose-300'}`}
+                              >
+                                -{skipLoss.toLocaleString()} EV
+                              </div>
+                            )}
+                            <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-1.5 text-[11px] opacity-85">
+                              <span>
+                                {t('mahjong:col_win_prob')}:{' '}
+                                {(rad.tsumogiri_win_prob * 100).toFixed(1)}%
+                              </span>
+                              <span>
+                                {t('mahjong:col_avg_score')}: {skipAvgWin.toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] leading-relaxed opacity-75">
+                          {t('mahjong:review_riichi_ankan_note')}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : (
+                <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 p-8 text-center text-xs opacity-65">
+                  {t('mahjong:review_riichi_auto')}
+                </div>
+              )
             ) : (
               <div className="space-y-3">
                 {/* Riichi vs. Dama Decision Breakdown Card (shown on Tenpai-eligible turns) */}

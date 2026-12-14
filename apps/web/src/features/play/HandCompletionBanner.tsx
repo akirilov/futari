@@ -6,7 +6,11 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { History, Trophy } from 'lucide-react';
-import { countMistakesInTurns, isTurnAnalyzable } from '../../engine/handUtils';
+import {
+  countMistakesInTurns,
+  isRiichiAnkanDecisionTurn,
+  isTurnAnalyzable,
+} from '../../engine/handUtils';
 import {
   getKyokuSlot,
   getWindSequence,
@@ -51,8 +55,12 @@ export const HandCompletionBanner: React.FC<HandCompletionBannerProps> = ({
 }) => {
   const { t } = useTranslation(['mahjong', 'common', 'yaku']);
 
-  const analyzedTurns = turnLog.filter((tr) => !tr.was_riichi_locked && tr.ev_computed).length;
-  const analyzableTurns = turnLog.filter((tr) => isTurnAnalyzable(tr)).length;
+  const analyzedTurns = turnLog.filter(
+    (tr) => (!tr.was_riichi_locked || isRiichiAnkanDecisionTurn(tr)) && tr.ev_computed,
+  ).length;
+  const analyzableTurns = turnLog.filter(
+    (tr) => isTurnAnalyzable(tr) || isRiichiAnkanDecisionTurn(tr),
+  ).length;
   const mistakeCount = countMistakesInTurns(turnLog);
   const roundedEvLoss = Math.round(totalEvLoss);
   const unanalyzedSummary = !settings.assistEnabled

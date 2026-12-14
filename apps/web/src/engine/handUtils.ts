@@ -76,14 +76,57 @@ export function encodeAnkansMpsz(ankans: readonly (readonly Tile[])[]): string {
     .join('');
 }
 
+/**
+ * Returns true if a post-Riichi turn has a drawn 4th copy matching a closed triplet in hand13
+ * (or already called Ankan), making it a candidate for legal Riichi Okuri-kan EV evaluation.
+ */
+export function isRiichiAnkanCandidateTurn(
+  entry: TurnLogEntry,
+  ankanEnabled: boolean,
+  maxTurns: number,
+): boolean {
+  if (!ankanEnabled || !entry.was_riichi_locked) return false;
+  if (entry.called_kita) return false;
+  if (entry.turn >= maxTurns) return false;
+  const priorAnkans = entry.ankans_before ?? [];
+  if (priorAnkans.length >= 4) return false;
+  const drawnKind = entry.drawn.kind;
+  if (priorAnkans.some((q) => q[0]?.kind === drawnKind)) return false;
+  if (entry.called_ankan) return true;
+  let copies = 0;
+  for (const t of entry.hand13) {
+    if (t.kind === drawnKind) copies += 1;
+  }
+  return copies === 3;
+}
+
+/**
+ * Returns true if a logged post-Riichi turn represents an actual player decision
+ * (either calling Ankan or a logged/backfilled Riichi Okuri-kan evaluation).
+ */
+export function isRiichiAnkanDecisionTurn(entry: TurnLogEntry): boolean {
+  return Boolean(entry.was_riichi_locked && (entry.called_ankan || entry.ev_computed));
+}
+
 /** Returns true if a logged turn is eligible for analytical EV evaluation. */
-export function isTurnAnalyzable(entry: TurnLogEntry, maxShanten = MAX_REVIEW_EV_SHANTEN): boolean {
-  return !entry.was_riichi_locked && entry.shanten_before <= maxShanten;
+export function isTurnAnalyzable(
+  entry: TurnLogEntry,
+  maxShanten = MAX_REVIEW_EV_SHANTEN,
+  opts?: { ankanEnabled?: boolean; maxTurns?: number },
+): boolean {
+  if (!entry.was_riichi_locked) {
+    return entry.shanten_before <= maxShanten;
+  }
+  if (opts?.ankanEnabled) {
+    return isRiichiAnkanCandidateTurn(entry, true, opts.maxTurns ?? 18);
+  }
+  return false;
 }
 
 /** Returns true if a logged turn recorded an EV mistake. */
 export function isMistakeTurn(entry: TurnLogEntry): boolean {
-  if (entry.was_riichi_locked || !entry.ev_computed) return false;
+  if (!entry.ev_computed) return false;
+  if (entry.was_riichi_locked && !isRiichiAnkanDecisionTurn(entry)) return false;
   return (
     entry.ev_loss >= MISTAKE_EV_LOSS_THRESHOLD ||
     (entry.grade !== null && entry.grade !== 'optimal' && entry.grade !== 'excellent')
@@ -99,10 +142,12 @@ export function countMistakesInTurns(turns: readonly TurnLogEntry[]): number {
   return count;
 }
 
-/** Returns true if a saved hand record has at least one EV-analyzed non-riichi turn. */
+/** Returns true if a saved hand record has at least one EV-analyzed decision turn. */
 export function hasEvAnalysis(rec: HandRecord): boolean {
   if (rec.turn_log && rec.turn_log.length > 0) {
-    return rec.turn_log.some((tr) => !tr.was_riichi_locked && tr.ev_computed);
+    return rec.turn_log.some(
+      (tr) => (!tr.was_riichi_locked || isRiichiAnkanDecisionTurn(tr)) && tr.ev_computed,
+    );
   }
   return rec.total_ev_loss > 0;
 }

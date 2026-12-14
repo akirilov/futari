@@ -6,6 +6,8 @@ import {
   countMistakesInTurns,
   hasEvAnalysis,
   isMistakeTurn,
+  isRiichiAnkanCandidateTurn,
+  isRiichiAnkanDecisionTurn,
   isTurnAnalyzable,
 } from '../engine/handUtils';
 import {
@@ -101,6 +103,40 @@ describe('engine helpers & scoring/URL invariants', () => {
     expect(countMistakesInTurns([base, { ...base, ev_loss: 0, grade: 'optimal' }])).toBe(1);
     expect(hasEvAnalysis({ turn_log: [base], total_ev_loss: 100 } as never)).toBe(true);
     expect(hasEvAnalysis({ turn_log: [], total_ev_loss: 0 } as never)).toBe(false);
+
+    // Post-Riichi closed Kan (Okuri-kan) candidate & decision handling
+    const riichiQuadTurn: TurnLogEntry = {
+      ...base,
+      turn: 10,
+      hand13: [T(0), T(0), T(0), T(1), T(2), T(3), T(4), T(5), T(6), T(7), T(8), T(9), T(9)],
+      drawn: T(0),
+      chosen_discard: T(0),
+      was_riichi_locked: true,
+      ev_computed: false,
+      ev_loss: 0,
+      grade: null,
+    };
+    expect(isRiichiAnkanCandidateTurn(riichiQuadTurn, true, 18)).toBe(true);
+    expect(isRiichiAnkanCandidateTurn(riichiQuadTurn, false, 18)).toBe(false);
+    expect(isRiichiAnkanCandidateTurn({ ...riichiQuadTurn, turn: 18 }, true, 18)).toBe(false);
+    expect(isTurnAnalyzable(riichiQuadTurn, 3, { ankanEnabled: true, maxTurns: 18 })).toBe(true);
+    expect(isTurnAnalyzable(riichiQuadTurn, 3, { ankanEnabled: false, maxTurns: 18 })).toBe(false);
+    // Unanalyzed regular locked turn is not a mistake; evaluated skipped Ankan with EV loss is
+    expect(isMistakeTurn(riichiQuadTurn)).toBe(false);
+    const skippedAnkanMistake: TurnLogEntry = {
+      ...riichiQuadTurn,
+      ev_computed: true,
+      chosen_ev: 4200,
+      best_ev: 5100,
+      best_action: 'ankan',
+      ev_loss: 900,
+      grade: 'poor',
+    };
+    expect(isRiichiAnkanDecisionTurn(skippedAnkanMistake)).toBe(true);
+    expect(isMistakeTurn(skippedAnkanMistake)).toBe(true);
+    expect(hasEvAnalysis({ turn_log: [skippedAnkanMistake], total_ev_loss: 900 } as never)).toBe(
+      true,
+    );
   });
 
   it('handles negative EVs, Pure Dama divergence, and tile removal in riichiAnalysis', async () => {

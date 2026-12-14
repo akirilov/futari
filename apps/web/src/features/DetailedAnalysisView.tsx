@@ -1034,11 +1034,11 @@ export const DetailedAnalysisView: React.FC<DetailedAnalysisViewProps> = ({
                     const turnLog = rec.turn_log ?? [];
                     const hasLog = turnLog.length > 0;
                     const canReview = source === 'player' && (hasLog || rec.won);
-                    const analyzedTurns = turnLog.filter(
-                      (tr) => !tr.was_riichi_locked && tr.ev_computed,
-                    ).length;
+                    const analyzedTurns = turnLog.filter((tr) => tr.ev_computed).length;
                     const analyzableTurns = turnLog.filter(
-                      (tr) => !tr.was_riichi_locked && tr.shanten_before <= 3,
+                      (tr) =>
+                        (!tr.was_riichi_locked && tr.shanten_before <= 3) ||
+                        (tr.was_riichi_locked && (tr.called_ankan || tr.ev_computed)),
                     ).length;
                     const mistakeCount = hasLog ? countMistakesInTurns(turnLog) : 0;
 

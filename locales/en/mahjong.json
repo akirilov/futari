@@ -574,5 +574,13 @@
   "tile_red_five_title": "Red Five (Akadora)",
   "tile_furiten_wait_title": "Furiten wait (Tsumo-only)",
   "tile_likely_furiten_aria": "Likely furiten {pct}%",
-  "tile_likely_furiten_title": "Likely furiten (~{pct}% of optimal tenpai paths)"
+  "tile_likely_furiten_title": "Likely furiten (~{pct}% of optimal tenpai paths)",
+  "review_riichi_ankan_title": "Closed Kan After Riichi (Okuri-kan)",
+  "review_riichi_ankan_subtitle": "Compare declaring Ankan vs. Tsumogiri while Riichi-locked",
+  "review_riichi_ankan_skip_label": "Tsumogiri (Skip Kan)",
+  "review_riichi_ankan_gain": "Ankan gains +{pts} EV over Tsumogiri",
+  "review_riichi_ankan_skip_gain": "Tsumogiri gains +{pts} EV over Ankan",
+  "review_riichi_ankan_note": "EV includes the extra Kandora, Kan-uradora, and Rinshan draw. Skipping can still be reasonable live when avoiding giving another riichi or pushing player extra Dora.",
+  "review_best_tsumogiri": "Best (Tsumogiri)",
+  "review_your_tsumogiri": "Your Tsumogiri"
 }

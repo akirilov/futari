@@ -35,7 +35,12 @@ import {
   type TurnActionKind,
   type TurnLogEntry,
 } from '../engine/types';
-import { ankanAkadoraMask, buildVisibleStats, encodeAnkansMpsz } from '../engine/handUtils';
+import {
+  ankanAkadoraMask,
+  buildVisibleStats,
+  encodeAnkansMpsz,
+  isRiichiAnkanDecisionTurn,
+} from '../engine/handUtils';
 import { effectiveMaxTurnsForRules, getModeCapabilities } from '../engine/modeCapabilities';
 import { claimActivePopover } from '../components/popoverState';
 import {
@@ -987,7 +992,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const seq = getWindSequence(settings.windMode, isSanma);
     if (seq) {
       const kIdx = Math.max(0, Math.min(seq.length - 1, settings.windKyokuIndex));
-      const evAnalyzed = game.turnLog.some((tr) => !tr.was_riichi_locked && tr.ev_computed);
+      const evAnalyzed = game.turnLog.some(
+        (tr) => (!tr.was_riichi_locked || isRiichiAnkanDecisionTurn(tr)) && tr.ev_computed,
+      );
       setMatchResults((prev) => ({
         ...prev,
         [kIdx]: {
@@ -1289,6 +1296,21 @@ export const PlayView: React.FC<PlayViewProps> = ({
               turnGrade = item.effectiveGrade;
             }
           }
+        } else if (
+          game.riichi &&
+          riichiAnkanPrompt &&
+          riichiAnkanPrompt.turn === game.turn &&
+          riichiAnkanPrompt.kanIdx === game.kanIdx &&
+          riichiAnkanPrompt.decision.can_ankan
+        ) {
+          const dec = riichiAnkanPrompt.decision;
+          evComputed = true;
+          bestEv = Math.max(dec.ankan_ev, dec.tsumogiri_ev);
+          chosenEv = dec.tsumogiri_ev;
+          bestDiscard = discarded;
+          bestAction = dec.recommend_ankan ? 'ankan' : 'discard';
+          evLossDelta = Math.max(0, bestEv - chosenEv);
+          turnGrade = gradeFromEvRatio(chosenEv, bestEv);
         }
 
         const turnEntry: TurnLogEntry = {
@@ -1504,6 +1526,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       lockedAnkanKinds,
       onNotify,
       quizLocked,
+      riichiAnkanPrompt,
       settings,
       t,
     ],
@@ -1786,6 +1809,22 @@ export const PlayView: React.FC<PlayViewProps> = ({
               bestAction = analysis.bestCandidate?.recommendedAction;
             }
           }
+        } else if (
+          game.riichi &&
+          riichiAnkanPrompt &&
+          riichiAnkanPrompt.turn === game.turn &&
+          riichiAnkanPrompt.kanIdx === game.kanIdx &&
+          riichiAnkanPrompt.tile.kind === tileKind &&
+          riichiAnkanPrompt.decision.can_ankan
+        ) {
+          const dec = riichiAnkanPrompt.decision;
+          evComputed = true;
+          bestEv = Math.max(dec.ankan_ev, dec.tsumogiri_ev);
+          chosenEv = dec.ankan_ev;
+          bestDiscard = game.drawn;
+          bestAction = dec.recommend_ankan ? 'ankan' : 'discard';
+          evLossDelta = Math.max(0, bestEv - chosenEv);
+          turnGrade = gradeFromEvRatio(chosenEv, bestEv);
         }
 
         const postKanSh = await engine.computeShanten(remainingClosed, nextAnkans.length);
@@ -1899,6 +1938,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       game,
       lockedAnkanKinds,
       quizLocked,
+      riichiAnkanPrompt,
       settings,
     ],
   );

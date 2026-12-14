@@ -574,5 +574,13 @@
   "tile_red_five_title": "赤5（赤ドラ）",
   "tile_furiten_wait_title": "フリテン待ち（ツモ和了限定）",
   "tile_likely_furiten_aria": "フリテン率 約{pct}%",
-  "tile_likely_furiten_title": "フリテンになりやすい待ち（最善聴牌ルートの約{pct}%）"
+  "tile_likely_furiten_title": "フリテンになりやすい待ち（最善聴牌ルートの約{pct}%）",
+  "review_riichi_ankan_title": "立直後の暗槓（送りカン）判定",
+  "review_riichi_ankan_subtitle": "立直中に暗槓するかツモ切りするかの期待値比較",
+  "review_riichi_ankan_skip_label": "ツモ切り（カン見送り）",
+  "review_riichi_ankan_gain": "暗槓はツモ切りより +{pts} EV 有利",
+  "review_riichi_ankan_skip_gain": "ツモ切りは暗槓より +{pts} EV 有利",
+  "review_riichi_ankan_note": "期待値には新ドラ・裏ドラ増加と嶺上ツモが含まれます。実戦では他家の立直や押しに対して新ドラを献上したくない場合に見送る選択もあります。",
+  "review_best_tsumogiri": "最善（ツモ切り）",
+  "review_your_tsumogiri": "あなたのツモ切り"
 }
