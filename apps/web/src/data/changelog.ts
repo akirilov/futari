@@ -17,7 +17,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.15';
+export const APP_VERSION = '0.6.16';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -27,6 +27,19 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.16',
+    date: '2026-12-14',
+    title: 'Post-Riichi Ankan Review & Same-Shanten Tegawari Fix',
+    major: [],
+    minor: [
+      'Added post-Riichi Closed Kan (Okuri-kan) evaluation and EV-loss display to Hand Review and Detailed Analysis, showing whether declaring or passing on a legal Riichi Ankan was optimal along with the exact EV difference.',
+    ],
+    bugfixes: [
+      'Fixed a tegawari solver bug where shanten-advancing draws at 1- and 2-shanten forced an immediate shanten advance (locking into weak penchan/kanchan shapes) instead of also evaluating same-shanten shape swaps and furiten-aware refusal (tsumogiri); mirrored the exact policy in `explain.rs` so yaku/wait popovers stay in sync.',
+      'Fixed a tegawari budget monotonicity gap in standard mode so 1-shanten hands receive a budget of 2 (`B_1 >= B_2 + 1`), preventing backtracked 2-shanten discards from out-searching optimal 1-shanten discards, and prevented terminal/honor-shedding swaps toward Tanyao from being pruned.',
+    ],
+  },
   {
     version: '0.6.15',
     date: '2026-12-14',
