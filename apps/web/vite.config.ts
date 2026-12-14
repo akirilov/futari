@@ -14,6 +14,8 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'prompt',
+      // Registration and reload promotion are owned by `src/pwa/swUpdate.ts`.
+      injectRegister: null,
       includeAssets: [
         'favicon.ico',
         'favicon.svg',
@@ -44,6 +46,9 @@ export default defineConfig({
       },
       workbox: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        // Inline the Workbox runtime so `sw.js` registers its `install`/`message`
+        // listeners synchronously at top level (no async AMD `define()` wrapper).
+        inlineWorkboxRuntime: true,
         importScripts: ['/sw-migrate.js'],
         globIgnores: ['sw-migrate.js'],
         navigateFallbackDenylist: [/^\/api\//],

@@ -166,6 +166,7 @@
   "state_off": "OFF",
   "pwa_update_available": "A new version of Futari is ready.",
   "pwa_reload_now": "Reload",
+  "pwa_reloading": "Reloading…",
   "profile_switched": "Switched to profile: {name}",
   "profile_save_error": "Unable to save profile (browser storage quota or IndexedDB restricted).",
   "pack_import_too_large": "File exceeds 512 KB maximum language pack size.",

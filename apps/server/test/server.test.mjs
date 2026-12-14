@@ -223,11 +223,14 @@ describe('Futari Production Server & Security Regression Suite', () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'futari-srv-test-'));
     distDir = path.join(tmpDir, 'dist');
     dataDir = path.join(tmpDir, 'data');
-    await fs.mkdir(distDir, { recursive: true });
+    await fs.mkdir(path.join(distDir, 'assets'), { recursive: true });
     await fs.writeFile(
       path.join(distDir, 'index.html'),
       '<!doctype html><html><body>Futari</body></html>',
     );
+    await fs.writeFile(path.join(distDir, 'sw.js'), '// sw');
+    await fs.writeFile(path.join(distDir, 'sw-migrate.js'), '// sw-migrate');
+    await fs.writeFile(path.join(distDir, 'assets', 'app-abc123.js'), 'console.log(1);');
     await fs.writeFile(path.join(distDir, '.env'), 'SECRET=1');
 
     // Create a symlink inside distDir pointing outside distDir to verify escape blocking
@@ -268,6 +271,22 @@ describe('Futari Production Server & Security Regression Suite', () => {
     assert.match(
       res.headers.get('content-security-policy') || '',
       /style-src-attr 'unsafe-inline'/,
+    );
+    assert.equal(res.headers.get('cache-control'), 'no-cache');
+
+    const swRes = await fetch(`${baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+    assert.equal(swRes.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+
+    const swMigrateRes = await fetch(`${baseUrl}/sw-migrate.js`);
+    assert.equal(swMigrateRes.status, 200);
+    assert.equal(swMigrateRes.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+
+    const hashedAssetRes = await fetch(`${baseUrl}/assets/app-abc123.js`);
+    assert.equal(hashedAssetRes.status, 200);
+    assert.equal(
+      hashedAssetRes.headers.get('cache-control'),
+      'public, max-age=31536000, immutable',
     );
 
     const headHealth = await rawHttpRequest(port, '/api/health', {}, null, 'HEAD');

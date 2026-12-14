@@ -77,6 +77,8 @@ podman run --rm --userns=keep-id -v "$(pwd)":/src -w /src \
 
 ## Rebuild & Restart Local Container
 
+Always use the standard Compose service on port `8080` (`http://localhost:8080`) for live testing and browser verification instead of spinning up ad-hoc servers on alternate ports:
+
 ```bash
 podman compose -f docker-compose.yml up -d --build
 ```

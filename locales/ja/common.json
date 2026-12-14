@@ -166,6 +166,7 @@
   "state_off": "OFF",
   "pwa_update_available": "Futari の新しいバージョンがあります。",
   "pwa_reload_now": "再読み込み",
+  "pwa_reloading": "再読み込み中…",
   "profile_switched": "プロフィールを切り替えました: {name}",
   "profile_save_error": "プロフィールを保存できませんでした（ブラウザのストレージ容量制限またはIndexedDB制限）。",
   "pack_import_too_large": "ファイルサイズが上限（512 KB）を超えています。",

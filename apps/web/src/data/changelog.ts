@@ -17,7 +17,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.16';
+export const APP_VERSION = '0.6.17';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -27,6 +27,18 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.17',
+    date: '2026-12-14',
+    title: 'Reliable PWA Update Banner & Reload Flow',
+    major: [],
+    minor: [],
+    bugfixes: [
+      'Fixed the "A new version of Futari is ready." PWA update banner getting stuck or failing to clear after clicking Reload (especially on first-visit/hard-refreshed uncontrolled tabs or after background `sw-migrate.js` activations) by replacing `workbox-window` with a deterministic Service Worker update manager (`swUpdate.ts`), showing a disabled "Reloading…" state while activating, and adding a safety reload fallback.',
+      'Fixed manual browser refreshes (`Cmd+R` / Refresh) reloading back into the old Service Worker and immediately re-showing the update banner by promoting waiting updates on single-client unloads while keeping multi-tab sessions intact.',
+      'Inlined the Workbox runtime into `sw.js` for synchronous top-level `SKIP_WAITING` listener registration and tightened server `Cache-Control: no-cache, no-store, must-revalidate` headers on `sw.js` and `sw-migrate.js`.',
+    ],
+  },
   {
     version: '0.6.16',
     date: '2026-12-14',

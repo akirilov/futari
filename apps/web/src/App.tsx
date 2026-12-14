@@ -20,7 +20,7 @@ import {
   RefreshCw,
   Settings,
 } from 'lucide-react';
-import { registerSW } from 'virtual:pwa-register';
+import { initSwUpdater, type SwUpdaterController } from './pwa/swUpdate';
 import { getEngine } from './engine/adapter';
 import { buildAnkanQuad } from './engine/handUtils';
 import { getModeCapabilities, isKindAllowedInDeck } from './engine/modeCapabilities';
@@ -93,13 +93,14 @@ export const App: React.FC = () => {
     returnTo: ActiveRoute;
   } | null>(null);
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
+  const [pwaUpdating, setPwaUpdating] = useState(false);
 
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
   const toastTimerRef = useRef<number | null>(null);
   const scenarioNonceRef = useRef<number>(1);
   const hashSeqRef = useRef<number>(0);
-  const updateSwRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+  const swUpdaterRef = useRef<SwUpdaterController | null>(null);
   const settingsChannelRef = useRef<BroadcastChannel | null>(null);
   const nextScenarioNonce = useCallback(() => {
     scenarioNonceRef.current += 1;
@@ -232,25 +233,21 @@ export const App: React.FC = () => {
 
   // Register PWA Service Worker with prompt-based updates so live tabs never lose cached workers
   useEffect(() => {
-    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
-    let swReg: ServiceWorkerRegistration | undefined;
-    updateSwRef.current = registerSW({
-      immediate: true,
-      onNeedRefresh() {
-        setPwaUpdateAvailable(true);
+    const controller = initSwUpdater({
+      onUpdateAvailable: (available) => {
+        setPwaUpdateAvailable(available);
+        if (!available) setPwaUpdating(false);
       },
-      onRegisteredSW(_swUrl, registration) {
-        swReg = registration;
+      onApplyingChange: (applying) => {
+        setPwaUpdating(applying);
       },
     });
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void swReg?.update().catch(() => {});
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    swUpdaterRef.current = controller;
     return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      controller.dispose();
+      if (swUpdaterRef.current === controller) {
+        swUpdaterRef.current = null;
+      }
     };
   }, []);
 
@@ -782,22 +779,27 @@ export const App: React.FC = () => {
           role="status"
           className="fixed bottom-5 start-5 z-50 flex items-center gap-3 rounded-xl border border-emerald-400/50 bg-slate-950/95 px-4 py-2.5 text-xs font-semibold text-emerald-100 shadow-2xl"
         >
-          <RefreshCw className="h-3.5 w-3.5 text-emerald-400" />
+          <RefreshCw
+            className={`h-3.5 w-3.5 text-emerald-400 ${pwaUpdating ? 'animate-spin' : ''}`}
+          />
           <span>{t('common:pwa_update_available')}</span>
           <button
             type="button"
-            onClick={() => void updateSwRef.current?.(true)}
-            className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-emerald-400"
+            disabled={pwaUpdating}
+            onClick={() => void swUpdaterRef.current?.applyUpdate()}
+            className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60 cursor-pointer disabled:cursor-wait"
           >
-            {t('common:pwa_reload_now')}
+            {pwaUpdating ? t('common:pwa_reloading') : t('common:pwa_reload_now')}
           </button>
-          <button
-            type="button"
-            onClick={() => setPwaUpdateAvailable(false)}
-            className="text-[11px] text-slate-400 hover:text-slate-200"
-          >
-            {t('common:btn_dismiss')}
-          </button>
+          {!pwaUpdating && (
+            <button
+              type="button"
+              onClick={() => setPwaUpdateAvailable(false)}
+              className="text-[11px] text-slate-300 hover:text-slate-100 cursor-pointer"
+            >
+              {t('common:btn_dismiss')}
+            </button>
+          )}
         </div>
       )}
 

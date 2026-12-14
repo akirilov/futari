@@ -11,10 +11,10 @@ description: >-
 
 ## 1. Version & Changelog Sync
 
-Keep version numbers identical across all three files:
-1. `package.json` (`"version"`)
-2. `apps/web/package.json` (`"version"`)
-3. `apps/web/src/data/changelog.ts` (`APP_VERSION` + newest `CHANGELOG` entry)
+Once a version has been pushed to `origin`, start a new running changelog entry and bump the version as soon as the next batch of changes begins (keep appending to that running entry until pushed). Keep version numbers identical across:
+1. `package.json` and `package-lock.json` (`"version"`)
+2. `apps/web/package.json` and `apps/web/package-lock.json` (`"version"`)
+3. `apps/web/src/data/changelog.ts` (`APP_VERSION` + newest `CHANGELOG_RELEASES` entry)
 
 Remember changelog popup semantics (`shouldAutoShowChangelog`):
 - Use `major` only for headline releases that should trigger the one-time "What's New" popup for returning users.
