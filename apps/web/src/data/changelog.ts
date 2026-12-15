@@ -17,7 +17,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.17';
+export const APP_VERSION = '0.6.18';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -27,6 +27,16 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.18',
+    date: '2026-12-15',
+    title: 'Hand Review Divergence Comparison Pill & Ukeire Diff',
+    major: [],
+    minor: [
+      'Added a non-optimal move comparison pill to Hand Review showing inline EV, Win %, Tenpai %, and Avg Win deltas (Your Move − Optimal); hovering or clicking opens a side-by-side comparison popover with stacked Blue (Optimal) vs. Red (Your Move) Yaku and Tenpai Wait bar charts plus a Combined Ukeire tile diff with color-coded borders for Optimal-only, Your-Move-only, and shared draws.',
+    ],
+    bugfixes: [],
+  },
   {
     version: '0.6.17',
     date: '2026-12-14',

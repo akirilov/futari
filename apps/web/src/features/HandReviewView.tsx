@@ -72,6 +72,9 @@ import { TileView } from '../components/TileView';
 import { UkeirePopover } from '../components/UkeirePopover';
 import { AvgWinPopover } from '../components/AvgWinPopover';
 import { TenpaiWaitPopover } from '../components/TenpaiWaitPopover';
+import { MoveComparisonPopover } from '../components/MoveComparisonPopover';
+import { buildReviewMoveComparison } from '../components/moveComparisonUtils';
+import { claimActivePopover } from '../components/popoverState';
 import { TableWindBadge } from '../components/TableWindBadge';
 import { Term } from '../i18n/Term';
 
@@ -249,6 +252,11 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   useEffect(() => {
     setAnalysisCache({});
   }, [evSettingsKey]);
+
+  // Dismiss any pinned review popover when switching turns or EV settings
+  useEffect(() => {
+    claimActivePopover(0);
+  }, [turnIdx, evSettingsKey]);
 
   const currentTurn = turns[turnIdx] ?? null;
   const isResultStep = turnIdx === turns.length;
@@ -1009,6 +1017,25 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     ? t('mahjong:ev_double_riichi_badge')
     : t('mahjong:ev_riichi_badge');
 
+  const moveComparison = useMemo(() => {
+    if (!currentTurn || !currentEnriched) return null;
+    return buildReviewMoveComparison({
+      entry: currentTurn,
+      chosenIsOptimal: currentEnriched.chosenIsOptimal,
+      reviewExplainContextKey,
+      bestAction: currentEnriched.bestAction,
+      bestTile: currentEnriched.bestTile,
+      bestIsKita: currentEnriched.bestIsKita,
+      bestAnkan: currentEnriched.bestAnkan,
+      bestCandidate: currentEnriched.bestCandidate,
+      chosenAction: currentEnriched.chosenAction,
+      chosenCandidate: currentEnriched.chosenCandidate,
+      kitaCandidate: currentEnriched.kitaCandidate,
+      ankanCandidates: currentEnriched.ankanCandidates,
+      riichiAnkanDecision: currentEnriched.riichiAnkanDecision,
+    });
+  }, [currentEnriched, currentTurn, reviewExplainContextKey]);
+
   // Primary Riichi vs. Dama comparison target for the current turn (prefer optimal tenpai tile, else chosen tenpai tile)
   const primaryRiichiComp = bestEnriched?.riichiDecision
     ? bestEnriched
@@ -1729,7 +1756,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
               </div>
             ) : (
               <div
-                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                className={`space-y-2.5 rounded-xl border px-4 py-3 text-xs ${
                   chosenIsOptimal
                     ? 'border-emerald-400/40 bg-emerald-500/15'
                     : displayHasEv && displayEvLoss >= 15
@@ -1737,107 +1764,39 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                       : 'border-white/15 bg-black/30'
                 }`}
               >
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold opacity-80">
-                      {currentTurn.called_kita
-                        ? t('mahjong:review_your_kita')
-                        : currentTurn.called_ankan
-                          ? t('mahjong:review_your_ankan')
-                          : currentTurn.was_riichi_locked
-                            ? t('mahjong:review_your_tsumogiri')
-                            : currentTurn.declared_riichi
-                              ? currentTurnDoubleRiichi
-                                ? t('mahjong:review_your_double_riichi')
-                                : t('mahjong:review_your_riichi')
-                              : t('mahjong:review_your_pick')}
-                      :
-                    </span>
-                    <TileView
-                      tile={currentTurn.chosen_discard}
-                      size="xs"
-                      theme={settings.theme}
-                      tileSet={settings.tileSet}
-                      indicesMode={settings.tileIndices}
-                      colorblindMarkers={settings.colorblindMarkers}
-                      rotated={currentTurn.declared_riichi}
-                    />
-                    <span className="font-mono font-bold">
-                      {kindToMpsz(
-                        currentTurn.chosen_discard.kind,
-                        currentTurn.chosen_discard.is_red,
-                      )}
-                    </span>
-                    {yourAction === 'riichi' && (
-                      <span
-                        className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-extrabold ${
-                          currentTurnDoubleRiichi
-                            ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
-                            : 'bg-rose-500/30 border-rose-400/50 text-rose-200'
-                        }`}
-                      >
-                        <Flame className="h-2.5 w-2.5" />
-                        {riichiLabel}
-                      </span>
-                    )}
-                    {yourAction === 'dama' && (
-                      <span className="rounded bg-sky-500/25 border border-sky-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-200">
-                        {t('mahjong:ev_dama_badge')}
-                      </span>
-                    )}
-                    {yourAction === 'kita' && (
-                      <span className="rounded bg-amber-400/25 border border-amber-300/45 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
-                        {t('mahjong:kita_short')}
-                      </span>
-                    )}
-                    {yourAction === 'ankan' && (
-                      <span className="rounded bg-violet-500/25 border border-violet-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-violet-200">
-                        {t('mahjong:ankan_badge')}
-                      </span>
-                    )}
-                  </div>
-
-                  {bestTile && !chosenIsOptimal && (
-                    <div className="flex items-center gap-2 border-s border-white/15 ps-3">
-                      <span className="font-bold text-emerald-300">
-                        {bestAction === 'kita'
-                          ? t('mahjong:review_best_kita')
-                          : bestAction === 'ankan'
-                            ? t('mahjong:review_best_ankan')
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold opacity-80">
+                        {currentTurn.called_kita
+                          ? t('mahjong:review_your_kita')
+                          : currentTurn.called_ankan
+                            ? t('mahjong:review_your_ankan')
                             : currentTurn.was_riichi_locked
-                              ? t('mahjong:review_best_tsumogiri')
-                              : bestAction === 'riichi'
+                              ? t('mahjong:review_your_tsumogiri')
+                              : currentTurn.declared_riichi
                                 ? currentTurnDoubleRiichi
-                                  ? t('mahjong:review_best_double_riichi')
-                                  : t('mahjong:review_best_riichi')
-                                : bestAction === 'dama'
-                                  ? t('mahjong:review_best_dama')
-                                  : t('mahjong:review_best_pick')}
+                                  ? t('mahjong:review_your_double_riichi')
+                                  : t('mahjong:review_your_riichi')
+                                : t('mahjong:review_your_pick')}
                         :
                       </span>
                       <TileView
-                        tile={bestTile}
+                        tile={currentTurn.chosen_discard}
                         size="xs"
                         theme={settings.theme}
                         tileSet={settings.tileSet}
                         indicesMode={settings.tileIndices}
                         colorblindMarkers={settings.colorblindMarkers}
-                        rotated={bestAction === 'riichi'}
+                        rotated={currentTurn.declared_riichi}
                       />
-                      <span className="font-mono font-bold text-emerald-200">
-                        {kindToMpsz(bestTile.kind, bestTile.is_red)}
+                      <span className="font-mono font-bold">
+                        {kindToMpsz(
+                          currentTurn.chosen_discard.kind,
+                          currentTurn.chosen_discard.is_red,
+                        )}
                       </span>
-                      {bestAction === 'kita' && (
-                        <span className="rounded bg-amber-400/25 border border-amber-300/45 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
-                          {t('mahjong:kita_short')}
-                        </span>
-                      )}
-                      {bestAction === 'ankan' && (
-                        <span className="rounded bg-violet-500/25 border border-violet-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-violet-200">
-                          {t('mahjong:ankan_badge')}
-                        </span>
-                      )}
-                      {bestAction === 'riichi' && (
+                      {yourAction === 'riichi' && (
                         <span
                           className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-extrabold ${
                             currentTurnDoubleRiichi
@@ -1849,65 +1808,153 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                           {riichiLabel}
                         </span>
                       )}
-                      {bestAction === 'dama' && (
+                      {yourAction === 'dama' && (
                         <span className="rounded bg-sky-500/25 border border-sky-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-200">
                           {t('mahjong:ev_dama_badge')}
                         </span>
                       )}
+                      {yourAction === 'kita' && (
+                        <span className="rounded bg-amber-400/25 border border-amber-300/45 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                          {t('mahjong:kita_short')}
+                        </span>
+                      )}
+                      {yourAction === 'ankan' && (
+                        <span className="rounded bg-violet-500/25 border border-violet-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-violet-200">
+                          {t('mahjong:ankan_badge')}
+                        </span>
+                      )}
                     </div>
-                  )}
-                </div>
 
-                <div className="flex items-center gap-2 font-bold tabular-nums">
-                  {displayHasEv && displayGrade ? (
-                    chosenIsOptimal ? (
-                      <span className="text-emerald-300">
-                        {yourAction === 'kita'
-                          ? t('mahjong:review_optimal_action', { action: t('mahjong:kita_short') })
-                          : yourAction === 'ankan'
-                            ? t('mahjong:review_optimal_action', {
-                                action: t('mahjong:ankan_badge'),
-                              })
-                            : yourAction === 'riichi'
-                              ? t('mahjong:review_optimal_action', { action: riichiLabel })
-                              : yourAction === 'dama'
-                                ? t('mahjong:review_optimal_action', {
-                                    action: t('mahjong:ev_dama_badge'),
-                                  })
-                                : t('mahjong:review_optimal_plain')}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-rose-200">
-                        <AlertTriangle className="h-3.5 w-3.5 text-amber-300" />
-                        {stanceMismatchOnBestTile && (
-                          <span className="text-amber-200">
-                            {t('mahjong:review_action_better', {
-                              action:
-                                bestAction === 'kita'
-                                  ? t('mahjong:kita_short')
-                                  : bestAction === 'ankan'
-                                    ? t('mahjong:ankan_badge')
-                                    : bestAction === 'riichi'
-                                      ? riichiLabel
-                                      : t('mahjong:ev_dama_badge'),
-                            })}{' '}
-                            ·
+                    {bestTile && !chosenIsOptimal && (
+                      <div className="flex items-center gap-2 border-s border-white/15 ps-3">
+                        <span className="font-bold text-emerald-300">
+                          {bestAction === 'kita'
+                            ? t('mahjong:review_best_kita')
+                            : bestAction === 'ankan'
+                              ? t('mahjong:review_best_ankan')
+                              : currentTurn.was_riichi_locked
+                                ? t('mahjong:review_best_tsumogiri')
+                                : bestAction === 'riichi'
+                                  ? currentTurnDoubleRiichi
+                                    ? t('mahjong:review_best_double_riichi')
+                                    : t('mahjong:review_best_riichi')
+                                  : bestAction === 'dama'
+                                    ? t('mahjong:review_best_dama')
+                                    : t('mahjong:review_best_pick')}
+                          :
+                        </span>
+                        <TileView
+                          tile={bestTile}
+                          size="xs"
+                          theme={settings.theme}
+                          tileSet={settings.tileSet}
+                          indicesMode={settings.tileIndices}
+                          colorblindMarkers={settings.colorblindMarkers}
+                          rotated={bestAction === 'riichi'}
+                        />
+                        <span className="font-mono font-bold text-emerald-200">
+                          {kindToMpsz(bestTile.kind, bestTile.is_red)}
+                        </span>
+                        {bestAction === 'kita' && (
+                          <span className="rounded bg-amber-400/25 border border-amber-300/45 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                            {t('mahjong:kita_short')}
                           </span>
                         )}
-                        {t('mahjong:review_grade_loss', {
-                          grade: GRADE_SYMBOLS[displayGrade],
-                          loss: Math.round(displayEvLoss),
-                        })}
+                        {bestAction === 'ankan' && (
+                          <span className="rounded bg-violet-500/25 border border-violet-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-violet-200">
+                            {t('mahjong:ankan_badge')}
+                          </span>
+                        )}
+                        {bestAction === 'riichi' && (
+                          <span
+                            className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-extrabold ${
+                              currentTurnDoubleRiichi
+                                ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                                : 'bg-rose-500/30 border-rose-400/50 text-rose-200'
+                            }`}
+                          >
+                            <Flame className="h-2.5 w-2.5" />
+                            {riichiLabel}
+                          </span>
+                        )}
+                        {bestAction === 'dama' && (
+                          <span className="rounded bg-sky-500/25 border border-sky-400/45 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-200">
+                            {t('mahjong:ev_dama_badge')}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 font-bold tabular-nums">
+                    {displayHasEv && displayGrade ? (
+                      chosenIsOptimal ? (
+                        <span className="text-emerald-300">
+                          {yourAction === 'kita'
+                            ? t('mahjong:review_optimal_action', {
+                                action: t('mahjong:kita_short'),
+                              })
+                            : yourAction === 'ankan'
+                              ? t('mahjong:review_optimal_action', {
+                                  action: t('mahjong:ankan_badge'),
+                                })
+                              : yourAction === 'riichi'
+                                ? t('mahjong:review_optimal_action', { action: riichiLabel })
+                                : yourAction === 'dama'
+                                  ? t('mahjong:review_optimal_action', {
+                                      action: t('mahjong:ev_dama_badge'),
+                                    })
+                                  : t('mahjong:review_optimal_plain')}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-rose-200">
+                          <AlertTriangle className="h-3.5 w-3.5 text-amber-300" />
+                          {stanceMismatchOnBestTile && (
+                            <span className="text-amber-200">
+                              {t('mahjong:review_action_better', {
+                                action:
+                                  bestAction === 'kita'
+                                    ? t('mahjong:kita_short')
+                                    : bestAction === 'ankan'
+                                      ? t('mahjong:ankan_badge')
+                                      : bestAction === 'riichi'
+                                        ? riichiLabel
+                                        : t('mahjong:ev_dama_badge'),
+                              })}{' '}
+                              ·
+                            </span>
+                          )}
+                          {t('mahjong:review_grade_loss', {
+                            grade: GRADE_SYMBOLS[displayGrade],
+                            loss: Math.round(displayEvLoss),
+                          })}
+                        </span>
+                      )
+                    ) : (
+                      <span className="opacity-65">
+                        {analyzingTurn
+                          ? t('mahjong:engine_computing')
+                          : t('mahjong:review_ukeire_only_4sh')}
                       </span>
-                    )
-                  ) : (
-                    <span className="opacity-65">
-                      {analyzingTurn
-                        ? t('mahjong:engine_computing')
-                        : t('mahjong:review_ukeire_only_4sh')}
-                    </span>
-                  )}
+                    )}
+                  </div>
                 </div>
+                {moveComparison && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-2">
+                    <MoveComparisonPopover
+                      comparison={moveComparison}
+                      loadExplain={(action, tile, forceDama) =>
+                        explainReviewTurnYaku(action, tile, forceDama)
+                      }
+                      remainingByKind={reviewRemainingByKind}
+                      riichiLabel={riichiLabel}
+                      theme={settings.theme}
+                      tileSet={settings.tileSet}
+                      indicesMode={settings.tileIndices}
+                      colorblindMarkers={settings.colorblindMarkers}
+                    />
+                  </div>
+                )}
               </div>
             )}
 
