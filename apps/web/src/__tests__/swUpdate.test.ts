@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import swMigrateSource from '../../public/sw-migrate.js?raw';
-import { initSwUpdater, SW_REFRESH_RACE_STORAGE_KEY } from '../pwa/swUpdate';
+import {
+  initSwUpdater,
+  SW_REFRESH_RACE_STORAGE_KEY,
+  SW_RELOAD_PROMOTE_STORAGE_KEY,
+} from '../pwa/swUpdate';
 
 class FakeEventTarget {
   private listeners = new Map<string, Set<EventListener>>();
@@ -30,14 +34,16 @@ class FakeEventTarget {
 class FakeServiceWorker extends FakeEventTarget {
   state: ServiceWorkerState;
   readonly messages: unknown[] = [];
+  onPostMessage?: (message: unknown, transfer?: Transferable[]) => void;
 
   constructor(initialState: ServiceWorkerState = 'installing') {
     super();
     this.state = initialState;
   }
 
-  postMessage(message: unknown): void {
+  postMessage(message: unknown, transfer?: Transferable[]): void {
     this.messages.push(message);
+    this.onPostMessage?.(message, transfer);
   }
 
   setState(next: ServiceWorkerState): void {
@@ -152,6 +158,7 @@ describe('initSwUpdater (PWA Service Worker update lifecycle)', () => {
 
     const controller = initSwUpdater({
       enabled: true,
+      buildId: '',
       onUpdateAvailable,
       onApplyingChange,
       serviceWorker: swContainer as unknown as ServiceWorkerContainer,
@@ -414,12 +421,194 @@ describe('initSwUpdater (PWA Service Worker update lifecycle)', () => {
   });
 });
 
+describe('initSwUpdater build-ID suppression & manual-reload auto-promotion', () => {
+  it('suppresses false banner on uncontrolled hard-refresh tab when waiting SW matches client buildId', async () => {
+    const swContainer = new FakeSwContainer(null);
+    const waitingSw = new FakeServiceWorker('installed');
+    waitingSw.onPostMessage = (msg, transfer) => {
+      if ((msg as { type?: string })?.type === 'FUTARI_BUILD_ID_PROBE') {
+        const port = transfer?.[0] as MessagePort | undefined;
+        port?.postMessage({ type: 'FUTARI_BUILD_ID', buildId: 'build-v2' });
+      }
+    };
+    swContainer.registration.active = new FakeServiceWorker('activated');
+    swContainer.registration.waiting = waitingSw;
+
+    const onUpdateAvailable = vi.fn();
+    const controller = initSwUpdater({
+      enabled: true,
+      buildId: 'build-v2',
+      onUpdateAvailable,
+      serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+      win: new FakeWindow() as unknown as Window,
+      doc: new FakeDocument() as unknown as Document,
+      storage: new MemoryStorage(),
+      reload: vi.fn(),
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(onUpdateAvailable).not.toHaveBeenCalled();
+    expect(waitingSw.messages).toContainEqual({ type: 'FUTARI_BUILD_ID_PROBE' });
+    expect(waitingSw.messages).toContainEqual({ type: 'SKIP_WAITING_IF_SINGLE_CLIENT' });
+    controller.dispose();
+  });
+
+  it('shows banner on uncontrolled tab when waiting SW has a newer buildId', async () => {
+    const swContainer = new FakeSwContainer(null);
+    const waitingSw = new FakeServiceWorker('installed');
+    waitingSw.onPostMessage = (msg, transfer) => {
+      if ((msg as { type?: string })?.type === 'FUTARI_BUILD_ID_PROBE') {
+        const port = transfer?.[0] as MessagePort | undefined;
+        port?.postMessage({ type: 'FUTARI_BUILD_ID', buildId: 'build-v3' });
+      }
+    };
+    swContainer.registration.active = new FakeServiceWorker('activated');
+    swContainer.registration.waiting = waitingSw;
+
+    const onUpdateAvailable = vi.fn();
+    const controller = initSwUpdater({
+      enabled: true,
+      buildId: 'build-v2',
+      onUpdateAvailable,
+      serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+      win: new FakeWindow() as unknown as Window,
+      doc: new FakeDocument() as unknown as Document,
+      storage: new MemoryStorage(),
+      reload: vi.fn(),
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(onUpdateAvailable).toHaveBeenCalledWith(true);
+    controller.dispose();
+  });
+
+  it('auto-promotes a waiting SW arriving right after manual browser reload on a sole tab with zero banner flash', async () => {
+    const oldSw = new FakeServiceWorker('activated');
+    const swContainer = new FakeSwContainer(oldSw);
+    swContainer.registration.active = oldSw;
+    const storage = new MemoryStorage();
+    let clock = 100_000;
+
+    const onUpdateAvailable = vi.fn();
+    const reload = vi.fn();
+    const controller = initSwUpdater({
+      enabled: true,
+      navigationType: 'reload',
+      waitingSettleMs: 5,
+      onUpdateAvailable,
+      serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+      win: new FakeWindow() as unknown as Window,
+      doc: new FakeDocument() as unknown as Document,
+      storage,
+      reload,
+      now: () => clock,
+    });
+    await flushMicrotasks();
+
+    // Navigation SW check installs the new SW 200ms after reload boot
+    clock += 200;
+    const newSw = new FakeServiceWorker('installing');
+    newSw.onPostMessage = (msg, transfer) => {
+      if ((msg as { type?: string })?.type === 'SKIP_WAITING_IF_SINGLE_CLIENT') {
+        const port = transfer?.[0] as MessagePort | undefined;
+        port?.postMessage({ type: 'SKIP_WAITING_RESULT', promoted: true });
+      }
+    };
+    swContainer.registration.installing = newSw;
+    swContainer.registration.dispatch('updatefound');
+    swContainer.registration.installing = null;
+    swContainer.registration.waiting = newSw;
+    newSw.setState('installed');
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(newSw.messages).toContainEqual({ type: 'SKIP_WAITING_IF_SINGLE_CLIENT' });
+    expect(onUpdateAvailable).not.toHaveBeenCalled();
+    expect(storage.getItem(SW_RELOAD_PROMOTE_STORAGE_KEY)).toBe(String(clock));
+
+    // SW activates -> controllerchange cleanly reloads onto the new build
+    swContainer.registration.waiting = null;
+    swContainer.registration.active = newSw;
+    swContainer.controller = newSw;
+    swContainer.dispatch('controllerchange');
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(onUpdateAvailable).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it('shows banner cleanly on manual reload when multiple tabs decline single-client promotion, and respects cooldown', async () => {
+    const oldSw = new FakeServiceWorker('activated');
+    const waitingSw = new FakeServiceWorker('installed');
+    waitingSw.onPostMessage = (msg, transfer) => {
+      if ((msg as { type?: string })?.type === 'SKIP_WAITING_IF_SINGLE_CLIENT') {
+        const port = transfer?.[0] as MessagePort | undefined;
+        port?.postMessage({ type: 'SKIP_WAITING_RESULT', promoted: false });
+      }
+    };
+    const swContainer = new FakeSwContainer(oldSw);
+    swContainer.registration.active = oldSw;
+    swContainer.registration.waiting = waitingSw;
+    const storage = new MemoryStorage();
+    const clock = 200_000;
+
+    const onUpdateAvailable = vi.fn();
+    const reload = vi.fn();
+    const controller = initSwUpdater({
+      enabled: true,
+      navigationType: 'reload',
+      onUpdateAvailable,
+      serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+      win: new FakeWindow() as unknown as Window,
+      doc: new FakeDocument() as unknown as Document,
+      storage,
+      reload,
+      now: () => clock,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(waitingSw.messages).toContainEqual({ type: 'SKIP_WAITING_IF_SINGLE_CLIENT' });
+    expect(onUpdateAvailable).toHaveBeenCalledWith(true);
+    expect(reload).not.toHaveBeenCalled();
+
+    // If another tab reloads shortly after, controllerchange must NOT force-reload this tab
+    swContainer.controller = waitingSw;
+    swContainer.dispatch('controllerchange');
+    expect(reload).not.toHaveBeenCalled();
+    controller.dispose();
+
+    // Second manual reload within 10s cooldown skips auto-promote and immediately shows banner
+    const waitingSw2 = new FakeServiceWorker('installed');
+    const swContainer2 = new FakeSwContainer(oldSw);
+    swContainer2.registration.active = oldSw;
+    swContainer2.registration.waiting = waitingSw2;
+    const onUpdateAvailable2 = vi.fn();
+    const controller2 = initSwUpdater({
+      enabled: true,
+      navigationType: 'reload',
+      onUpdateAvailable: onUpdateAvailable2,
+      serviceWorker: swContainer2 as unknown as ServiceWorkerContainer,
+      win: new FakeWindow() as unknown as Window,
+      doc: new FakeDocument() as unknown as Document,
+      storage,
+      reload: vi.fn(),
+      now: () => clock + 3_000,
+    });
+    await flushMicrotasks();
+    expect(waitingSw2.messages).toEqual([]);
+    expect(onUpdateAvailable2).toHaveBeenCalledWith(true);
+    controller2.dispose();
+  });
+});
+
 describe('sw-migrate.js Service Worker message & install handlers', () => {
-  function loadSwMigrate(clientsList: Array<{ postMessage: ReturnType<typeof vi.fn> }>) {
+  function loadSwMigrate(
+    clientsList: Array<{ postMessage: ReturnType<typeof vi.fn> }>,
+    buildId?: string,
+  ) {
     const listeners = new Map<string, (ev: unknown) => void>();
     const skipWaiting = vi.fn(async () => {});
 
     const selfMock = {
+      __FUTARI_BUILD_ID__: buildId,
       addEventListener: (type: string, fn: (ev: unknown) => void) => {
         listeners.set(type, fn);
       },
@@ -441,6 +630,21 @@ describe('sw-migrate.js Service Worker message & install handlers', () => {
     return { listeners, skipWaiting };
   }
 
+  it('replies with FUTARI_BUILD_ID when probed by a client', () => {
+    const { listeners } = loadSwMigrate([], 'build-xyz-42');
+    const onMessage = listeners.get('message');
+    const replyPort = { postMessage: vi.fn() };
+    onMessage?.({
+      data: { type: 'FUTARI_BUILD_ID_PROBE' },
+      ports: [replyPort],
+      waitUntil: vi.fn(),
+    });
+    expect(replyPort.postMessage).toHaveBeenCalledWith({
+      type: 'FUTARI_BUILD_ID',
+      buildId: 'build-xyz-42',
+    });
+  });
+
   it('handles SKIP_WAITING via waitUntil and replies with SKIP_WAITING_ACK when a port is supplied', async () => {
     const { listeners, skipWaiting } = loadSwMigrate([]);
     const onMessage = listeners.get('message');
@@ -459,35 +663,45 @@ describe('sw-migrate.js Service Worker message & install handlers', () => {
     expect(replyPort.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING_ACK' });
   });
 
-  it('calls skipWaiting on SKIP_WAITING_IF_SINGLE_CLIENT when <= 1 window client exists', async () => {
+  it('calls skipWaiting on SKIP_WAITING_IF_SINGLE_CLIENT when <= 1 window client exists and replies promoted: true', async () => {
     const { listeners, skipWaiting } = loadSwMigrate([{ postMessage: vi.fn() }]);
     const onMessage = listeners.get('message');
     const waitPromises: Promise<unknown>[] = [];
+    const replyPort = { postMessage: vi.fn() };
     onMessage?.({
       data: { type: 'SKIP_WAITING_IF_SINGLE_CLIENT' },
-      ports: [],
+      ports: [replyPort],
       waitUntil: (p: Promise<unknown>) => waitPromises.push(p),
     });
 
     await Promise.all(waitPromises);
     expect(skipWaiting).toHaveBeenCalledTimes(1);
+    expect(replyPort.postMessage).toHaveBeenCalledWith({
+      type: 'SKIP_WAITING_RESULT',
+      promoted: true,
+    });
   });
 
-  it('does NOT call skipWaiting on SKIP_WAITING_IF_SINGLE_CLIENT when multiple tabs are open', async () => {
+  it('does NOT call skipWaiting on SKIP_WAITING_IF_SINGLE_CLIENT when multiple tabs are open and replies promoted: false', async () => {
     const { listeners, skipWaiting } = loadSwMigrate([
       { postMessage: vi.fn() },
       { postMessage: vi.fn() },
     ]);
     const onMessage = listeners.get('message');
     const waitPromises: Promise<unknown>[] = [];
+    const replyPort = { postMessage: vi.fn() };
     onMessage?.({
       data: { type: 'SKIP_WAITING_IF_SINGLE_CLIENT' },
-      ports: [],
+      ports: [replyPort],
       waitUntil: (p: Promise<unknown>) => waitPromises.push(p),
     });
 
     await Promise.all(waitPromises);
     expect(skipWaiting).not.toHaveBeenCalled();
+    expect(replyPort.postMessage).toHaveBeenCalledWith({
+      type: 'SKIP_WAITING_RESULT',
+      promoted: false,
+    });
   });
 
   it('stays in waiting during install when a modern client replies FUTARI_PROMPT_ACK', async () => {

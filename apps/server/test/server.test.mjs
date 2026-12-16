@@ -230,6 +230,7 @@ describe('Futari Production Server & Security Regression Suite', () => {
       '<!doctype html><html><body>Futari</body></html>',
     );
     await fs.writeFile(path.join(distDir, 'sw.js'), '// sw');
+    await fs.writeFile(path.join(distDir, 'sw-build-id.js'), 'self.__FUTARI_BUILD_ID__ = "test";');
     await fs.writeFile(path.join(distDir, 'sw-migrate.js'), '// sw-migrate');
     await fs.writeFile(path.join(distDir, 'assets', 'app-abc123.js'), 'console.log(1);');
     await fs.writeFile(path.join(distDir, 'tiles', 'regular', 'Man1.svg'), '<svg/>');
@@ -279,6 +280,10 @@ describe('Futari Production Server & Security Regression Suite', () => {
     const swRes = await fetch(`${baseUrl}/sw.js`);
     assert.equal(swRes.status, 200);
     assert.equal(swRes.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+
+    const swBuildIdRes = await fetch(`${baseUrl}/sw-build-id.js`);
+    assert.equal(swBuildIdRes.status, 200);
+    assert.equal(swBuildIdRes.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
 
     const swMigrateRes = await fetch(`${baseUrl}/sw-migrate.js`);
     assert.equal(swMigrateRes.status, 200);

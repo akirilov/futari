@@ -104,7 +104,7 @@ export const UkeirePopover: React.FC<UkeirePopoverProps> = ({
           count: ukeireCount,
           kinds: ukeireTiles.length,
         })}
-        className={`inline-flex cursor-pointer flex-wrap items-center gap-0.5 rounded-md px-1 py-0.5 -mx-1 -my-0.5 text-left transition ${
+        className={`inline-flex max-w-full cursor-pointer flex-wrap items-center gap-0.5 rounded-md px-1 py-0.5 -ms-1 -my-0.5 text-left transition ${
           isLight ? 'hover:bg-emerald-600/12' : 'hover:bg-white/10'
         }`}
       >

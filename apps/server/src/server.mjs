@@ -489,7 +489,8 @@ export function createFutariServer(options = {}) {
     const isHashedAsset = relReal.startsWith('assets/');
     const isTileSvg = relReal.startsWith('tiles/');
     // Service Worker scripts must never be served stale from browser/proxy HTTP caches.
-    const isServiceWorkerScript = relReal === 'sw.js' || relReal === 'sw-migrate.js';
+    const isServiceWorkerScript =
+      relReal === 'sw.js' || relReal === 'sw-migrate.js' || relReal === 'sw-build-id.js';
     const cacheControl = isHashedAsset
       ? 'public, max-age=31536000, immutable'
       : isServiceWorkerScript

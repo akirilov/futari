@@ -5,7 +5,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flame } from 'lucide-react';
+import { Flame, Loader2 } from 'lucide-react';
 import {
   classifyFuritenRisk,
   effectiveRealisticKRiichi,
@@ -100,6 +100,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
     : retainedSnapshot?.remainingByKind;
   const isShowingStale = Boolean(!currentEnriched && displayEnriched);
   const currentAnalysis = currentEnriched?.analysis ?? null;
+  const displayAnalysis = displayEnriched?.analysis ?? null;
   const furitenBadgesEnabled = showFuritenBadges ?? getModeCapabilities(settings).showFuritenBadges;
   const isLight = settings.theme === 'light';
   const riichiBadgeLabel = isDoubleRiichiEligible
@@ -163,83 +164,90 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
 
   return (
     <div
-      className="futari-panel flex flex-col p-4 xl:col-span-5 xl:min-h-[38rem]"
+      className="futari-panel flex flex-col p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:min-h-[min(34rem,calc(100dvh-6.75rem))] xl:overflow-hidden"
       aria-busy={effectivePending || undefined}
     >
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="text-sm font-bold tracking-wide">
-            {t('mahjong:btn_what_to_discard')} —{' '}
-            <Term id="ev" showTooltip={settings.glossaryTooltips} />
+      <div className="mb-3 space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex min-w-0 items-center gap-1.5 text-sm font-bold tracking-wide">
+            <span className="truncate">
+              {t('mahjong:btn_what_to_discard')} —{' '}
+              <Term id="ev" showTooltip={settings.glossaryTooltips} />
+            </span>
+            {effectivePending && (
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin opacity-65" aria-hidden="true" />
+            )}
           </h2>
-          <p className="min-h-[2rem] text-[11px] opacity-70">
-            {quizLocked
-              ? t('mahjong:ev_panel_quiz_locked_sub')
-              : !showEvPanel
-                ? analyzing
-                  ? t('mahjong:ev_panel_hidden_precomputing')
-                  : settings.assistEnabled && currentAnalysis
-                    ? t('mahjong:ev_panel_hidden_ready')
-                    : settings.assistEnabled
-                      ? t('mahjong:ev_panel_hidden_auto_on')
-                      : t('mahjong:ev_panel_hidden_auto_off')
-                : analyzing
-                  ? t('mahjong:engine_computing')
-                  : currentEnriched && currentAnalysis
-                    ? `${
-                        currentEnriched.candidates.some((c) => c.cand.ev_computed) ||
-                        currentEnriched.kitaCandidate?.ev_computed ||
-                        currentEnriched.ankanCandidates.some((a) => a.ev_computed)
-                          ? `${t('mahjong:ev_states_best_summary', {
-                              states: currentAnalysis.states_visited.toLocaleString(),
-                              ev: Math.round(currentEnriched.bestEv).toLocaleString(),
-                            })}${
-                              currentEnriched.bestIsKita
-                                ? ` (${t('mahjong:kita_short')})`
-                                : currentEnriched.bestAnkan
-                                  ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(currentEnriched.bestAnkan.tile.kind, false)})`
-                                  : currentEnriched.bestCandidate?.recommendedAction === 'riichi'
-                                    ? ` (${riichiBadgeLabel})`
-                                    : currentEnriched.bestCandidate?.recommendedAction === 'dama'
-                                      ? ` (${t('mahjong:ev_dama_badge')})`
-                                      : ''
-                            }`
-                          : `${currentAnalysis.states_visited.toLocaleString()} DP · ${
-                              !settings.assistEnabled
-                                ? t('mahjong:ev_panel_assist_off')
-                                : t('mahjong:ev_panel_above_shanten', {
-                                    shanten: settings.assistShantenThreshold,
-                                  })
-                            }`
-                      }${
-                        effectiveEvModel(settings) === 'realistic_4p'
-                          ? ` · ${
-                              isSanma
-                                ? t('mahjong:mode_realistic_3p')
-                                : t('mahjong:mode_realistic_4p')
-                            } (${[
-                              settings.realisticRon
-                                ? `Ron k=${effKRiichi.toFixed(1)}`
-                                : t('mahjong:ev_tsumo_only'),
-                              settings.realisticFuriten ? t('mahjong:realistic_opt_furiten') : null,
-                              settings.realisticCutoff ? t('mahjong:realistic_opt_cutoff') : null,
-                            ]
-                              .filter(Boolean)
-                              .join(', ')})`
-                          : settings.furitenAware
-                            ? ` · Furiten k=${settings.furitenK.toFixed(1)}`
-                            : ''
-                      }${settings.deepTegawari ? ` · ${t('mahjong:tegawari_toggle')}` : ''}`
-                    : t('mahjong:ev_panel_prompt')}
-          </p>
+          <button
+            type="button"
+            onClick={onToggleShowEvPanel}
+            className="futari-btn-secondary shrink-0 px-2 py-1 text-xs"
+          >
+            {showEvPanel ? t('mahjong:btn_hide_ev') : t('mahjong:btn_show_ev')}
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onToggleShowEvPanel}
-          className="futari-btn-secondary shrink-0 px-2 py-1 text-xs"
+        <p
+          className={`min-h-[2.25rem] text-[11px] leading-[1.125rem] transition-opacity ${
+            isShowingStale ? 'opacity-45' : 'opacity-70'
+          }`}
         >
-          {showEvPanel ? t('mahjong:btn_hide_ev') : t('mahjong:btn_show_ev')}
-        </button>
+          {quizLocked
+            ? t('mahjong:ev_panel_quiz_locked_sub')
+            : !showEvPanel
+              ? analyzing
+                ? t('mahjong:ev_panel_hidden_precomputing')
+                : settings.assistEnabled && currentAnalysis
+                  ? t('mahjong:ev_panel_hidden_ready')
+                  : settings.assistEnabled
+                    ? t('mahjong:ev_panel_hidden_auto_on')
+                    : t('mahjong:ev_panel_hidden_auto_off')
+              : displayEnriched && displayAnalysis
+                ? `${
+                    displayEnriched.candidates.some((c) => c.cand.ev_computed) ||
+                    displayEnriched.kitaCandidate?.ev_computed ||
+                    displayEnriched.ankanCandidates.some((a) => a.ev_computed)
+                      ? `${t('mahjong:ev_states_best_summary', {
+                          states: displayAnalysis.states_visited.toLocaleString(),
+                          ev: Math.round(displayEnriched.bestEv).toLocaleString(),
+                        })}${
+                          displayEnriched.bestIsKita
+                            ? ` (${t('mahjong:kita_short')})`
+                            : displayEnriched.bestAnkan
+                              ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(displayEnriched.bestAnkan.tile.kind, false)})`
+                              : displayEnriched.bestCandidate?.recommendedAction === 'riichi'
+                                ? ` (${riichiBadgeLabel})`
+                                : displayEnriched.bestCandidate?.recommendedAction === 'dama'
+                                  ? ` (${t('mahjong:ev_dama_badge')})`
+                                  : ''
+                        }`
+                      : `${displayAnalysis.states_visited.toLocaleString()} DP · ${
+                          !settings.assistEnabled
+                            ? t('mahjong:ev_panel_assist_off')
+                            : t('mahjong:ev_panel_above_shanten', {
+                                shanten: settings.assistShantenThreshold,
+                              })
+                        }`
+                  }${
+                    effectiveEvModel(settings) === 'realistic_4p'
+                      ? ` · ${
+                          isSanma ? t('mahjong:mode_realistic_3p') : t('mahjong:mode_realistic_4p')
+                        } (${[
+                          settings.realisticRon
+                            ? `Ron k=${effKRiichi.toFixed(1)}`
+                            : t('mahjong:ev_tsumo_only'),
+                          settings.realisticFuriten ? t('mahjong:realistic_opt_furiten') : null,
+                          settings.realisticCutoff ? t('mahjong:realistic_opt_cutoff') : null,
+                        ]
+                          .filter(Boolean)
+                          .join(', ')})`
+                      : settings.furitenAware
+                        ? ` · Furiten k=${settings.furitenK.toFixed(1)}`
+                        : ''
+                  }${settings.deepTegawari ? ` · ${t('mahjong:tegawari_toggle')}` : ''}`
+                : effectivePending
+                  ? t('mahjong:engine_computing')
+                  : t('mahjong:ev_panel_prompt')}
+        </p>
       </div>
 
       {quizLocked ? (
@@ -253,7 +261,10 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
             : t('mahjong:ev_panel_hidden')}
         </div>
       ) : (
-        <div className="space-y-2.5" style={{ overflowAnchor: 'none' }}>
+        <div
+          className="min-h-0 flex-1 space-y-2.5 xl:overflow-x-hidden xl:overflow-y-auto xl:pe-1"
+          style={{ overflowAnchor: 'none', scrollbarGutter: 'stable' }}
+        >
           {/* Compact Riichi vs. Dama Recommendation Strip for Top Tenpai Candidate */}
           {displayEnriched?.bestCandidate?.riichiDecision &&
             (() => {
@@ -387,7 +398,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                       </div>
                     </div>
                     <div
-                      className={`rounded-lg border px-2 py-1.5 ${
+                      className={`min-w-0 rounded-lg border px-2 py-1.5 ${
                         !rd.recommend_riichi
                           ? isLight
                             ? 'border-emerald-600/40 bg-emerald-500/12'
@@ -546,7 +557,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                   <th className="py-1.5 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
                   <th className="py-1.5 pe-2 text-right">{t('mahjong:col_tenpai_prob')}</th>
                   <th className="py-1.5 pe-2 text-right">{t('mahjong:col_avg_score')}</th>
-                  <th className="py-1.5">
+                  <th className="py-1.5 pe-1">
                     <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
                   </th>
                 </tr>
@@ -663,7 +674,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                             '—'
                           )}
                         </td>
-                        <td className="py-1.5 text-[11px] opacity-80">
+                        <td className="py-1.5 pe-1 text-[11px] opacity-80">
                           {t('mahjong:ankan_ukeire_note')}
                         </td>
                       </tr>
@@ -776,7 +787,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                             '—'
                           )}
                         </td>
-                        <td className="py-1.5 text-[11px] opacity-80">
+                        <td className="py-1.5 pe-1 text-[11px] opacity-80">
                           {t('mahjong:kita_ukeire_note')}
                         </td>
                       </tr>
@@ -993,7 +1004,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           '—'
                         )}
                       </td>
-                      <td className="py-1.5">
+                      <td className="py-1.5 pe-1">
                         <UkeirePopover
                           discard={cand.discard}
                           shantenAfter={cand.shanten}

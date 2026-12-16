@@ -14,6 +14,7 @@ import {
   Copy,
   Flame,
   Link2,
+  Loader2,
   Lock,
   Play,
   Share2,
@@ -955,7 +956,6 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   }, [isActive, jumpNextMistake, jumpPrevMistake, onBack, turns.length]);
 
   const currentEnriched = currentTurn ? analysisCache[turnIdx] : undefined;
-  const currentAnalysis = currentEnriched?.analysis;
   const canAnalyzeCurrentNonRiichi = Boolean(currentTurn && !currentTurn.was_riichi_locked);
   const reviewAnalysisPending =
     analyzingTurn || Boolean(canAnalyzeCurrentNonRiichi && !currentEnriched && !analyzingAll);
@@ -1661,7 +1661,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
 
       {/* Main Split: Board State + EV Comparison */}
       {currentTurn && (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-start">
           {/* Left: Exact Board Snapshot for Selected Turn */}
           <div className="futari-table rounded-2xl border border-white/15 p-3 sm:p-5 shadow-2xl xl:col-span-7 space-y-4">
             {/* Turn & Decision Verdict Banner */}
@@ -2173,81 +2173,94 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
 
           {/* Right: Full Exact EV Breakdown Table for This Turn */}
           <div
-            className="futari-panel flex flex-col p-4 xl:col-span-5 xl:min-h-[38rem]"
+            className="futari-panel flex flex-col p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:min-h-[min(34rem,calc(100dvh-6.75rem))] xl:overflow-hidden"
             aria-busy={reviewAnalysisPending || undefined}
           >
             <div className="mb-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold">
-                    {t('mahjong:review_turn_breakdown_prefix', { turn: currentTurn.turn })}{' '}
-                    <Term id="ev" showTooltip={settings.glossaryTooltips} />{' '}
-                    {t('mahjong:review_turn_breakdown_suffix')}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-bold">
+                    <span className="truncate">
+                      {t('mahjong:review_turn_breakdown_prefix', { turn: currentTurn.turn })}{' '}
+                      <Term id="ev" showTooltip={settings.glossaryTooltips} />{' '}
+                      {t('mahjong:review_turn_breakdown_suffix')}
+                    </span>
+                    {reviewAnalysisPending && (
+                      <Loader2
+                        className="h-3 w-3 shrink-0 animate-spin opacity-65"
+                        aria-hidden="true"
+                      />
+                    )}
                   </h3>
-                  <p className="min-h-[1.25rem] text-[11px] opacity-70">
-                    {isRiichiAnkanEvaluated
-                      ? t('mahjong:review_riichi_ankan_subtitle')
-                      : currentTurn.was_riichi_locked
-                        ? t('mahjong:review_hand_locked_by', {
-                            riichi: handDeclaredDoubleRiichi
-                              ? t('mahjong:ev_double_riichi_badge')
-                              : t('mahjong:ev_riichi_badge'),
-                          })
-                        : analyzingTurn
+                  <div className="inline-flex shrink-0 rounded-lg bg-[var(--input-bg)] p-0.5 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      disabled={analyzingAll || reviewRules.mode !== 'normal'}
+                      title={
+                        reviewRules.mode !== 'normal'
+                          ? t('mahjong:analysis_realistic_normal_only')
+                          : undefined
+                      }
+                      onClick={() => setReviewEvModel('realistic_4p')}
+                      className={`rounded-md px-2 py-0.5 transition ${
+                        reviewEvModel === 'realistic_4p'
+                          ? 'bg-sky-400 text-slate-950 shadow cursor-pointer'
+                          : reviewRules.mode === 'normal'
+                            ? 'opacity-75 hover:opacity-100 cursor-pointer'
+                            : 'opacity-35 cursor-not-allowed'
+                      } disabled:opacity-40`}
+                    >
+                      {reviewRules.sanma
+                        ? t('mahjong:review_engine_realistic_3p')
+                        : t('mahjong:review_engine_realistic_4p')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={analyzingAll}
+                      onClick={() => setReviewEvModel('solo')}
+                      className={`rounded-md px-2 py-0.5 transition cursor-pointer disabled:opacity-40 ${
+                        reviewEvModel === 'solo'
+                          ? 'bg-emerald-500 text-slate-950 shadow'
+                          : 'opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      {t('mahjong:review_engine_classic')}
+                    </button>
+                  </div>
+                </div>
+                <p
+                  className={`min-h-[1.25rem] text-[11px] transition-opacity ${
+                    isShowingStaleReview ? 'opacity-45' : 'opacity-70'
+                  }`}
+                >
+                  {isRiichiAnkanEvaluated
+                    ? t('mahjong:review_riichi_ankan_subtitle')
+                    : currentTurn.was_riichi_locked
+                      ? t('mahjong:review_hand_locked_by', {
+                          riichi: handDeclaredDoubleRiichi
+                            ? t('mahjong:ev_double_riichi_badge')
+                            : t('mahjong:ev_riichi_badge'),
+                        })
+                      : displayReviewEnriched && displayReviewEnriched.analysis
+                        ? `${t('mahjong:ev_states_best_summary', {
+                            states: displayReviewEnriched.analysis.states_visited.toLocaleString(),
+                            ev: Math.round(displayReviewEnriched.bestEv).toLocaleString(),
+                          })}${
+                            displayReviewEnriched.bestAction === 'kita'
+                              ? ` (${t('mahjong:kita_short')})`
+                              : displayReviewEnriched.bestAction === 'ankan' &&
+                                  displayReviewEnriched.bestAnkan
+                                ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(displayReviewEnriched.bestAnkan.tile.kind, false)})`
+                                : displayReviewEnriched.bestAction === 'riichi'
+                                  ? ` (${riichiLabel})`
+                                  : displayReviewEnriched.bestAction === 'dama'
+                                    ? ` (${t('mahjong:ev_dama_badge')})`
+                                    : ''
+                          }`
+                        : reviewAnalysisPending
                           ? t('mahjong:engine_computing')
-                          : currentEnriched && currentAnalysis
-                            ? `${t('mahjong:ev_states_best_summary', {
-                                states: currentAnalysis.states_visited.toLocaleString(),
-                                ev: Math.round(currentEnriched.bestEv).toLocaleString(),
-                              })}${
-                                bestAction === 'kita'
-                                  ? ` (${t('mahjong:kita_short')})`
-                                  : bestAction === 'ankan' && currentEnriched.bestAnkan
-                                    ? ` (${t('mahjong:ankan_badge')} ${kindToMpsz(currentEnriched.bestAnkan.tile.kind, false)})`
-                                    : bestAction === 'riichi'
-                                      ? ` (${riichiLabel})`
-                                      : bestAction === 'dama'
-                                        ? ` (${t('mahjong:ev_dama_badge')})`
-                                        : ''
-                              }`
-                            : t('mahjong:review_select_turn_prompt')}
-                  </p>
-                </div>
-                <div className="inline-flex shrink-0 rounded-lg bg-[var(--input-bg)] p-0.5 text-[11px] font-semibold">
-                  <button
-                    type="button"
-                    disabled={analyzingAll || reviewRules.mode !== 'normal'}
-                    title={
-                      reviewRules.mode !== 'normal'
-                        ? t('mahjong:analysis_realistic_normal_only')
-                        : undefined
-                    }
-                    onClick={() => setReviewEvModel('realistic_4p')}
-                    className={`rounded-md px-2 py-0.5 transition ${
-                      reviewEvModel === 'realistic_4p'
-                        ? 'bg-sky-400 text-slate-950 shadow cursor-pointer'
-                        : reviewRules.mode === 'normal'
-                          ? 'opacity-75 hover:opacity-100 cursor-pointer'
-                          : 'opacity-35 cursor-not-allowed'
-                    } disabled:opacity-40`}
-                  >
-                    {reviewRules.sanma
-                      ? t('mahjong:review_engine_realistic_3p')
-                      : t('mahjong:review_engine_realistic_4p')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={analyzingAll}
-                    onClick={() => setReviewEvModel('solo')}
-                    className={`rounded-md px-2 py-0.5 transition cursor-pointer disabled:opacity-40 ${
-                      reviewEvModel === 'solo'
-                        ? 'bg-emerald-500 text-slate-950 shadow'
-                        : 'opacity-75 hover:opacity-100'
-                    }`}
-                  >
-                    {t('mahjong:review_engine_classic')}
-                  </button>
-                </div>
+                          : t('mahjong:review_select_turn_prompt')}
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 border-b border-[var(--border-subtle)] pb-2 text-[11px]">
@@ -2529,7 +2542,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                 </div>
               )
             ) : (
-              <div className="space-y-3" style={{ overflowAnchor: 'none' }}>
+              <div
+                className="min-h-0 flex-1 space-y-3 xl:overflow-x-hidden xl:overflow-y-auto xl:pe-1"
+                style={{ overflowAnchor: 'none', scrollbarGutter: 'stable' }}
+              >
                 {/* Riichi vs. Dama Decision Breakdown Card (shown on Tenpai-eligible turns) */}
                 {primaryRiichiComp?.riichiDecision &&
                   (() => {
@@ -2879,7 +2895,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                         <th className="py-1.5 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
                         <th className="py-1.5 pe-2 text-right">{t('mahjong:col_tenpai_prob')}</th>
                         <th className="py-1.5 pe-2 text-right">{t('mahjong:col_avg_score')}</th>
-                        <th className="py-1.5">
+                        <th className="py-1.5 pe-1">
                           <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
                         </th>
                       </tr>
@@ -3070,7 +3086,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                     '—'
                                   )}
                                 </td>
-                                <td className="py-1.5 text-[11px] opacity-80">
+                                <td className="py-1.5 pe-1 text-[11px] opacity-80">
                                   {t('mahjong:kita_ukeire_note')}
                                 </td>
                               </tr>
@@ -3176,7 +3192,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                     '—'
                                   )}
                                 </td>
-                                <td className="py-1.5 text-[11px] opacity-80">
+                                <td className="py-1.5 pe-1 text-[11px] opacity-80">
                                   {t('mahjong:ankan_ukeire_note')}
                                 </td>
                               </tr>
@@ -3457,7 +3473,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                   '—'
                                 )}
                               </td>
-                              <td className="py-1.5">
+                              <td className="py-1.5 pe-1">
                                 <UkeirePopover
                                   discard={cand.discard}
                                   shantenAfter={cand.shanten}

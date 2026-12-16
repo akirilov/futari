@@ -2,16 +2,37 @@
  * Vite build, dev-server proxy, and PWA (Workbox) configuration for `@futari/web`.
  */
 
+import crypto from 'node:crypto';
 import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const BUILD_ID = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+
+/** Emits `dist/sw-build-id.js` so `sw.js` and the client bundle share an exact build identifier. */
+function futariSwBuildIdPlugin(): Plugin {
+  return {
+    name: 'futari-sw-build-id',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'sw-build-id.js',
+        source: `self.__FUTARI_BUILD_ID__ = ${JSON.stringify(BUILD_ID)};\n`,
+      });
+    },
+  };
+}
+
 export default defineConfig({
+  define: {
+    __FUTARI_BUILD_ID__: JSON.stringify(BUILD_ID),
+  },
   plugins: [
     react(),
     tailwindcss(),
+    futariSwBuildIdPlugin(),
     VitePWA({
       registerType: 'prompt',
       // Registration and reload promotion are owned by `src/pwa/swUpdate.ts`.
@@ -49,8 +70,8 @@ export default defineConfig({
         // Inline the Workbox runtime so `sw.js` registers its `install`/`message`
         // listeners synchronously at top level (no async AMD `define()` wrapper).
         inlineWorkboxRuntime: true,
-        importScripts: ['/sw-migrate.js'],
-        globIgnores: ['sw-migrate.js'],
+        importScripts: ['/sw-build-id.js', '/sw-migrate.js'],
+        globIgnores: ['sw-build-id.js', 'sw-migrate.js'],
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
           {

@@ -12,10 +12,15 @@
  */
 
 export const SW_REFRESH_RACE_STORAGE_KEY = 'futari_sw_refresh_ts';
+export const SW_RELOAD_PROMOTE_STORAGE_KEY = 'futari_sw_reload_promote_ts';
 const DEFAULT_WAITING_SETTLE_MS = 150;
 const DEFAULT_UPDATE_COOLDOWN_MS = 30_000;
 const DEFAULT_RELOAD_FALLBACK_MS = 2_500;
 const DEFAULT_REFRESH_RACE_TTL_MS = 5_000;
+const DEFAULT_RELOAD_PROMOTE_WINDOW_MS = 4_000;
+const DEFAULT_RELOAD_PROMOTE_COOLDOWN_MS = 10_000;
+const BUILD_ID_PROBE_TIMEOUT_MS = 300;
+const SINGLE_CLIENT_SKIP_TIMEOUT_MS = 400;
 
 export interface SwUpdaterOptions {
   /** Called whenever the update banner should be shown (`true`) or hidden (`false`). */
@@ -36,6 +41,10 @@ export interface SwUpdaterOptions {
   reloadFallbackMs?: number;
   /** Window for completing a single-client manual refresh race via `controllerchange` (ms). */
   refreshRaceTtlMs?: number;
+  /** Build identifier for the currently running client bundle (suppresses false banners when waiting SW matches). */
+  buildId?: string;
+  /** Navigation type override for testing (`'reload' | 'navigate' | ...`). */
+  navigationType?: string;
   /** Dependency-injection hooks for deterministic unit testing. */
   serviceWorker?: ServiceWorkerContainer;
   win?: Window;
@@ -83,6 +92,93 @@ function readAndConsumeRefreshRaceTs(
   return 0;
 }
 
+function detectNavigationType(win?: Window): string {
+  try {
+    const entries = win?.performance?.getEntriesByType?.('navigation');
+    const first = entries && (entries[0] as PerformanceNavigationTiming | undefined);
+    if (first?.type) return first.type;
+  } catch {
+    // Ignore unsupported performance API
+  }
+  return 'navigate';
+}
+
+function queryWorkerBuildId(worker: ServiceWorker): Promise<string | null> {
+  if (typeof MessageChannel === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => {
+      channel.port1.onmessage = null;
+      resolve(null);
+    }, BUILD_ID_PROBE_TIMEOUT_MS);
+    channel.port1.onmessage = (ev: MessageEvent) => {
+      clearTimeout(timer);
+      channel.port1.onmessage = null;
+      const data = ev.data as { type?: string; buildId?: unknown } | null;
+      resolve(
+        data && data.type === 'FUTARI_BUILD_ID' && typeof data.buildId === 'string'
+          ? data.buildId
+          : null,
+      );
+    };
+    try {
+      worker.postMessage({ type: 'FUTARI_BUILD_ID_PROBE' }, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      resolve(null);
+    }
+  });
+}
+
+function requestSingleClientSkipWaiting(worker: ServiceWorker): Promise<boolean> {
+  if (typeof MessageChannel === 'undefined') {
+    try {
+      worker.postMessage({ type: 'SKIP_WAITING_IF_SINGLE_CLIENT' });
+    } catch {
+      // Ignore messaging failure
+    }
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => {
+      channel.port1.onmessage = null;
+      resolve(false);
+    }, SINGLE_CLIENT_SKIP_TIMEOUT_MS);
+    channel.port1.onmessage = (ev: MessageEvent) => {
+      clearTimeout(timer);
+      channel.port1.onmessage = null;
+      const data = ev.data as { type?: string; promoted?: unknown } | null;
+      resolve(Boolean(data && data.type === 'SKIP_WAITING_RESULT' && data.promoted === true));
+    };
+    try {
+      worker.postMessage({ type: 'SKIP_WAITING_IF_SINGLE_CLIENT' }, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      resolve(false);
+    }
+  });
+}
+
+function canAutoPromoteOnReload(
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null,
+  now: () => number,
+): boolean {
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(SW_RELOAD_PROMOTE_STORAGE_KEY);
+    if (raw) {
+      const ts = Number(raw);
+      if (Number.isFinite(ts) && now() - ts < DEFAULT_RELOAD_PROMOTE_COOLDOWN_MS) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Registers Futari's Service Worker and manages prompt-based update notifications,
  * single-client manual refresh promotion, and reliable reload execution.
@@ -100,6 +196,9 @@ export function initSwUpdater(options: SwUpdaterOptions): SwUpdaterController {
     refreshRaceTtlMs = DEFAULT_REFRESH_RACE_TTL_MS,
     now = () => Date.now(),
   } = options;
+
+  const clientBuildId =
+    options.buildId ?? (typeof __FUTARI_BUILD_ID__ === 'string' ? __FUTARI_BUILD_ID__ : '');
 
   const win = options.win ?? (typeof window !== 'undefined' ? window : undefined);
   const doc = options.doc ?? (typeof document !== 'undefined' ? document : undefined);
@@ -126,7 +225,10 @@ export function initSwUpdater(options: SwUpdaterOptions): SwUpdaterController {
 
   const performReload = options.reload ?? (() => win.location.reload());
   const hadInitialController = Boolean(swContainer.controller);
+  const bootAt = now();
+  const navigationType = options.navigationType ?? detectNavigationType(win);
   let pendingRefreshRaceUntil = readAndConsumeRefreshRaceTs(storage, now, refreshRaceTtlMs);
+  let attemptedReloadPromote = false;
 
   let disposed = false;
   let applying = false;
@@ -172,6 +274,64 @@ export function initSwUpdater(options: SwUpdaterOptions): SwUpdaterController {
     performReload();
   };
 
+  const announceWaitingWorker = (worker: ServiceWorker) => {
+    if (disposed || registration?.waiting !== worker) return;
+
+    // If the user just manually refreshed a sole tab right after a deploy, the browser's
+    // navigation SW check often finishes installing the new SW 100-500ms after reload starts.
+    // Ask the waiting SW to promote itself ONLY when this is the sole client; if promoted,
+    // wait for `controllerchange` to reload with zero banner flash. If another tab is open
+    // (`promoted === false`), clear the refresh-race flag and show the banner normally.
+    if (
+      hadInitialController &&
+      navigationType === 'reload' &&
+      !attemptedReloadPromote &&
+      now() - bootAt <= DEFAULT_RELOAD_PROMOTE_WINDOW_MS &&
+      canAutoPromoteOnReload(storage, now)
+    ) {
+      attemptedReloadPromote = true;
+      pendingRefreshRaceUntil = now() + refreshRaceTtlMs;
+      try {
+        storage?.setItem(SW_RELOAD_PROMOTE_STORAGE_KEY, String(now()));
+      } catch {
+        // Ignore storage failures
+      }
+      void requestSingleClientSkipWaiting(worker).then((promoted) => {
+        if (disposed || reloaded) return;
+        if (promoted) {
+          return;
+        }
+        pendingRefreshRaceUntil = 0;
+        if (registration?.waiting === worker) {
+          emitUpdateAvailable(true);
+        }
+      });
+      return;
+    }
+
+    // On uncontrolled tabs (e.g., after a Hard Refresh Ctrl+Shift+R that already fetched the
+    // newest index.html while another tab keeps an older SW active), suppress the banner if
+    // the waiting SW is the exact same build this tab is already running. Also opportunistically
+    // let it activate if this is the sole client so the registration catches up cleanly.
+    if (!hadInitialController && clientBuildId) {
+      void queryWorkerBuildId(worker).then((swBuildId) => {
+        if (disposed || registration?.waiting !== worker) return;
+        if (swBuildId && swBuildId === clientBuildId) {
+          try {
+            worker.postMessage({ type: 'SKIP_WAITING_IF_SINGLE_CLIENT' });
+          } catch {
+            // Ignore messaging failures
+          }
+          return;
+        }
+        emitUpdateAvailable(true);
+      });
+      return;
+    }
+
+    emitUpdateAvailable(true);
+  };
+
   const trackWorker = (
     worker: ServiceWorker | null | undefined,
     { immediateIfWaiting = false } = {},
@@ -193,7 +353,7 @@ export function initSwUpdater(options: SwUpdaterOptions): SwUpdaterController {
             settleTimer = null;
             if (disposed) return;
             if (registration?.waiting === worker && worker.state === 'installed') {
-              emitUpdateAvailable(true);
+              announceWaitingWorker(worker);
             }
           }, waitingSettleMs);
         }
@@ -246,7 +406,7 @@ export function initSwUpdater(options: SwUpdaterOptions): SwUpdaterController {
     workerCleanupFns.push(() => worker.removeEventListener('statechange', onStateChange));
 
     if (immediateIfWaiting && registration?.waiting === worker) {
-      emitUpdateAvailable(true);
+      announceWaitingWorker(worker);
     }
   };
 

@@ -14,11 +14,15 @@
  *    - If no modern client replies (zero clients, or only legacy pre-prompt tabs),
  *      we call `self.skipWaiting()` so the next reload activates the new build.
  * 2. On `message`:
+ *    - `{ type: 'FUTARI_BUILD_ID_PROBE' }` replies `{ type: 'FUTARI_BUILD_ID', buildId }` on
+ *      `event.ports[0]` so uncontrolled tabs (e.g., hard refresh) can suppress false update
+ *      banners when they are already running the waiting SW's exact build.
  *    - `{ type: 'SKIP_WAITING' }` explicitly promotes this waiting SW via `event.waitUntil`
  *      and acknowledges on `event.ports[0]` when provided.
  *    - `{ type: 'SKIP_WAITING_IF_SINGLE_CLIENT' }` promotes this waiting SW only when at
  *      most one window client exists (used during manual browser refresh so a sole tab
- *      actually gets the new version instead of reloading back into the old SW).
+ *      actually gets the new version instead of reloading back into the old SW), and replies
+ *      `{ type: 'SKIP_WAITING_RESULT', promoted }` on `event.ports[0]` when provided.
  */
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -68,6 +72,20 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('message', (event) => {
   const type = event.data && event.data.type;
+  if (type === 'FUTARI_BUILD_ID_PROBE') {
+    try {
+      if (event.ports && event.ports[0]) {
+        event.ports[0].postMessage({
+          type: 'FUTARI_BUILD_ID',
+          buildId: self.__FUTARI_BUILD_ID__ || null,
+        });
+      }
+    } catch {
+      // Ignore closed reply ports
+    }
+    return;
+  }
+
   if (type === 'SKIP_WAITING') {
     event.waitUntil(
       Promise.resolve(self.skipWaiting()).finally(() => {
@@ -91,9 +109,20 @@ self.addEventListener('message', (event) => {
           includeUncontrolled: true,
         })
         .then((clients) => {
-          if (clients.length <= 1) {
-            return self.skipWaiting();
+          const promoted = clients.length <= 1;
+          const reply = () => {
+            try {
+              if (event.ports && event.ports[0]) {
+                event.ports[0].postMessage({ type: 'SKIP_WAITING_RESULT', promoted });
+              }
+            } catch {
+              // Ignore closed reply ports
+            }
+          };
+          if (promoted) {
+            return Promise.resolve(self.skipWaiting()).finally(reply);
           }
+          reply();
           return undefined;
         }),
     );

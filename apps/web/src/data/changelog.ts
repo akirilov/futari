@@ -17,7 +17,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.19';
+export const APP_VERSION = '0.6.20';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -27,6 +27,18 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.20',
+    date: '2026-12-16',
+    title: 'Zero-Bounce EV Panel, Contained Scroll & Smarter PWA Update Detection',
+    major: [],
+    minor: [],
+    bugfixes: [
+      'Fixed vertical bounce in the Play and Hand Review EV panel headers while recomputing: placed the heading and action control ("Hide Hints" / "Realistic · Classic") on a dedicated non-wrapping top row above a full-width fixed-height status line, kept the previous status summary dimmed during refresh with an inline spinner next to the heading so the header never wraps or changes line count.',
+      'Contained the side-by-side (`xl:`) EV breakdown panel height within the viewport (`xl:max-h-[calc(100dvh-6.75rem)]`) with internal scrolling (`xl:overflow-y-auto`, `scrollbar-gutter: stable`) and `xl:items-start` grid alignment so growing/shrinking discard lists or Tenpai Riichi/Dama cards no longer toggle full-page scrollbars or scroll the hand/river off screen, and removed the spurious 4px horizontal scrollbar caused by negative right margin (`-mx-1`) on wrapped `UkeirePopover` buttons in the rightmost table column.',
+      'Fixed false-positive "A new version of Futari is ready." banners after manual or hard browser refreshes: stamped a shared build identifier (`sw-build-id.js`) so hard-refreshed tabs already running the waiting Service Worker build suppress the banner, and auto-promoted newly installed waiting Service Workers within 4s of a sole-tab manual reload without flashing the banner (while keeping multi-tab sessions safe).',
+    ],
+  },
   {
     version: '0.6.19',
     date: '2026-12-16',

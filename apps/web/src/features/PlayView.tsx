@@ -2901,7 +2901,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   return (
     <div
-      className="grid grid-cols-1 gap-4 xl:grid-cols-12"
+      className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-start"
       onMouseDown={(e) => {
         // Middle-click anywhere on play surface advances to next hand (HMR parity)
         if (e.button === 1 && !windModalOpen && !riichiModal && !oddsModalOpen) {
