@@ -43,6 +43,7 @@ import {
 } from '../engine/handUtils';
 import { effectiveMaxTurnsForRules, getModeCapabilities } from '../engine/modeCapabilities';
 import { claimActivePopover } from '../components/popoverState';
+import { preloadPriorityTiles } from '../components/tilePreload';
 import {
   computeRemainingCounts,
   enrichAnalysisWithRiichi,
@@ -1956,6 +1957,20 @@ export const PlayView: React.FC<PlayViewProps> = ({
     claimActivePopover(0);
   }, [isActive, currentHandFingerprint]);
 
+  // Pre-warm the next scheduled draw and rinshan tile SVGs at high priority so newly drawn
+  // tile faces render instantaneously without competing with EV-table thumbnail icons.
+  useEffect(() => {
+    if (!isActive || !game || !dealt || game.finished !== 'playing') return;
+    const nextDraw = dealt.draws[game.turn];
+    const nextRinshan = dealt.rinshan_draws?.[game.rinshanIdx];
+    const nextKandora = dealt.kandora_indicators?.[game.kanIdx];
+    preloadPriorityTiles(
+      [game.drawn, nextDraw, nextRinshan, nextKandora],
+      settings.tileSet,
+      settings.theme,
+    );
+  }, [dealt, game, isActive, settings.theme, settings.tileSet]);
+
   // Keep latest callbacks/settings in refs so the 170ms auto-tsumogiri timer is never reset
   // by unrelated `settings` or `analysis` re-renders.
   const performDiscardRef = useRef(performDiscard);
@@ -2432,11 +2447,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
     game.ankans.length === 0,
   );
 
+  const analysisPending =
+    analyzing ||
+    Boolean(
+      isActive &&
+      game &&
+      dealt &&
+      game.finished === 'playing' &&
+      !game.riichi &&
+      game.drawn &&
+      !quizLocked &&
+      (settings.assistEnabled || showHints || isManualEvReveal) &&
+      !currentEnriched,
+    );
+
   // Right Column: Live Exact Analytical EV Table ("What to Discard?")
   const discardTableElement = (
     <DiscardTablePanel
       settings={settings}
       analyzing={analyzing}
+      isPending={analysisPending}
       quizLocked={quizLocked}
       showEvPanel={effectiveShowHints}
       currentEnriched={currentEnriched}

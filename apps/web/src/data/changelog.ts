@@ -17,7 +17,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.18';
+export const APP_VERSION = '0.6.19';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -27,6 +27,17 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '0.6.19',
+    date: '2026-12-16',
+    title: 'Scroll Stability on Discard & Instant Tile Face Rendering',
+    major: [],
+    minor: [],
+    bugfixes: [
+      'Fixed page scroll jumping and vertical scrollbar flicker when discarding a tile on wide side-by-side layouts (PlayView and HandReviewView): retained previous EV table rows dimmed and non-interactive while the next turn recomputes, locked panel min-height on side-by-side layouts, disabled CSS scroll anchoring on mutating EV rows, and enabled `scrollbar-gutter: stable` globally.',
+      'Prioritized hand and newly drawn tile SVG rendering by preloading and pre-decoding all 39 SVGs of the active tile set in memory, setting `fetchPriority="high"` / `decoding="sync"` on hand tiles (and low/async on tiny table preview icons), and adding HTTP caching (`public, max-age=86400`) for `/tiles/` assets.',
+    ],
+  },
   {
     version: '0.6.18',
     date: '2026-12-15',

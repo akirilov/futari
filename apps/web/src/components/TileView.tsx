@@ -44,6 +44,8 @@ export interface TileViewProps {
   onContextMenu?: (e: React.MouseEvent) => void;
   onLongPress?: () => void;
   shortcutLabel?: string;
+  /** Image fetch/decode priority override (defaults to `'high'` for hand/drawn tiles, `'low'` for `xs` icons). */
+  priority?: 'high' | 'low' | 'auto';
 }
 
 const SIZE_CLASSES: Record<NonNullable<TileViewProps['size']>, string> = {
@@ -87,6 +89,7 @@ export const TileView: React.FC<TileViewProps> = ({
   onContextMenu,
   onLongPress,
   shortcutLabel,
+  priority,
 }) => {
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef<boolean>(false);
@@ -133,6 +136,9 @@ export const TileView: React.FC<TileViewProps> = ({
 
   const isHand = size === 'hand';
   const isFill = size === 'fill';
+  const imgPriority: 'high' | 'low' | 'auto' =
+    priority ?? (isHand || isFill || isDrawnGap ? 'high' : size === 'xs' ? 'low' : 'auto');
+  const imgDecoding: 'sync' | 'async' = imgPriority === 'high' ? 'sync' : 'async';
 
   const tileBody = (
     <div
@@ -159,6 +165,8 @@ export const TileView: React.FC<TileViewProps> = ({
           alt=""
           aria-hidden="true"
           draggable={false}
+          decoding={imgDecoding}
+          fetchPriority={imgPriority}
           className="pointer-events-none absolute inset-0 h-full w-full object-contain drop-shadow"
         />
       )}
@@ -166,6 +174,8 @@ export const TileView: React.FC<TileViewProps> = ({
         src={mainSrc}
         alt={faceDown || !tile ? t('mahjong:tile_back_alt') : tileAccessibleName(tile)}
         draggable={false}
+        decoding={imgDecoding}
+        fetchPriority={imgPriority}
         className={`pointer-events-none relative object-contain ${
           faceDown || !tile ? 'h-full w-full drop-shadow' : 'h-[88%] w-[88%]'
         }`}

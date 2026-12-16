@@ -224,6 +224,7 @@ describe('Futari Production Server & Security Regression Suite', () => {
     distDir = path.join(tmpDir, 'dist');
     dataDir = path.join(tmpDir, 'data');
     await fs.mkdir(path.join(distDir, 'assets'), { recursive: true });
+    await fs.mkdir(path.join(distDir, 'tiles', 'regular'), { recursive: true });
     await fs.writeFile(
       path.join(distDir, 'index.html'),
       '<!doctype html><html><body>Futari</body></html>',
@@ -231,6 +232,7 @@ describe('Futari Production Server & Security Regression Suite', () => {
     await fs.writeFile(path.join(distDir, 'sw.js'), '// sw');
     await fs.writeFile(path.join(distDir, 'sw-migrate.js'), '// sw-migrate');
     await fs.writeFile(path.join(distDir, 'assets', 'app-abc123.js'), 'console.log(1);');
+    await fs.writeFile(path.join(distDir, 'tiles', 'regular', 'Man1.svg'), '<svg/>');
     await fs.writeFile(path.join(distDir, '.env'), 'SECRET=1');
 
     // Create a symlink inside distDir pointing outside distDir to verify escape blocking
@@ -288,6 +290,10 @@ describe('Futari Production Server & Security Regression Suite', () => {
       hashedAssetRes.headers.get('cache-control'),
       'public, max-age=31536000, immutable',
     );
+
+    const tileSvgRes = await fetch(`${baseUrl}/tiles/regular/Man1.svg`);
+    assert.equal(tileSvgRes.status, 200);
+    assert.equal(tileSvgRes.headers.get('cache-control'), 'public, max-age=86400');
 
     const headHealth = await rawHttpRequest(port, '/api/health', {}, null, 'HEAD');
     assert.equal(headHealth.status, 200);

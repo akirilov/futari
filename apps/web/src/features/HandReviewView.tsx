@@ -157,6 +157,9 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
   });
   const [analysisCache, setAnalysisCache] = useState<Record<number, EnrichedTurnAnalysis>>({});
   const [analyzingTurn, setAnalyzingTurn] = useState<boolean>(false);
+  const [retainedTurnEnriched, setRetainedTurnEnriched] = useState<EnrichedTurnAnalysis | null>(
+    null,
+  );
   const [analyzingAll, setAnalyzingAll] = useState<boolean>(false);
   const [analyzeProgress, setAnalyzeProgress] = useState<{ done: number; total: number } | null>(
     null,
@@ -169,6 +172,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
     setLocalRecord(record);
     setReviewEvModel(record.mode !== 'normal' ? 'solo' : (record.ev_model ?? settings.evModel));
     setAnalysisCache({});
+    setRetainedTurnEnriched(null);
     initialSettingsKeyRef.current = null;
     const tList = record.turn_log ?? [];
     const firstMistake = tList.findIndex(isMistakeTurn);
@@ -952,6 +956,21 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
 
   const currentEnriched = currentTurn ? analysisCache[turnIdx] : undefined;
   const currentAnalysis = currentEnriched?.analysis;
+  const canAnalyzeCurrentNonRiichi = Boolean(currentTurn && !currentTurn.was_riichi_locked);
+  const reviewAnalysisPending =
+    analyzingTurn || Boolean(canAnalyzeCurrentNonRiichi && !currentEnriched && !analyzingAll);
+
+  useEffect(() => {
+    if (currentEnriched && currentEnriched.analysis) {
+      setRetainedTurnEnriched(currentEnriched);
+    } else if (!reviewAnalysisPending) {
+      setRetainedTurnEnriched(null);
+    }
+  }, [currentEnriched, reviewAnalysisPending]);
+
+  const displayReviewEnriched =
+    currentEnriched ?? (reviewAnalysisPending ? (retainedTurnEnriched ?? undefined) : undefined);
+  const isShowingStaleReview = Boolean(!currentEnriched && displayReviewEnriched);
   const bestEnriched = currentEnriched?.bestCandidate ?? null;
   const chosenEnriched = currentEnriched?.chosenCandidate ?? null;
 
@@ -2153,7 +2172,10 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
           </div>
 
           {/* Right: Full Exact EV Breakdown Table for This Turn */}
-          <div className="futari-panel flex flex-col p-4 xl:col-span-5">
+          <div
+            className="futari-panel flex flex-col p-4 xl:col-span-5 xl:min-h-[38rem]"
+            aria-busy={reviewAnalysisPending || undefined}
+          >
             <div className="mb-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -2162,7 +2184,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                     <Term id="ev" showTooltip={settings.glossaryTooltips} />{' '}
                     {t('mahjong:review_turn_breakdown_suffix')}
                   </h3>
-                  <p className="text-[11px] opacity-70">
+                  <p className="min-h-[1.25rem] text-[11px] opacity-70">
                     {isRiichiAnkanEvaluated
                       ? t('mahjong:review_riichi_ankan_subtitle')
                       : currentTurn.was_riichi_locked
@@ -2507,7 +2529,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                 </div>
               )
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-3" style={{ overflowAnchor: 'none' }}>
                 {/* Riichi vs. Dama Decision Breakdown Card (shown on Tenpai-eligible turns) */}
                 {primaryRiichiComp?.riichiDecision &&
                   (() => {
@@ -2864,11 +2886,15 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                     </thead>
                     <tbody
                       className={`divide-y divide-white/5 transition-opacity ${
-                        analyzingTurn ? 'opacity-60' : 'opacity-100'
+                        isShowingStaleReview
+                          ? 'pointer-events-none select-none opacity-50'
+                          : analyzingTurn
+                            ? 'opacity-60'
+                            : 'opacity-100'
                       }`}
                     >
                       {(() => {
-                        if (!currentEnriched) return null;
+                        if (!displayReviewEnriched) return null;
                         type ReviewRow =
                           | {
                               kind: 'discard';
@@ -2893,7 +2919,7 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             };
 
                         const rows: ReviewRow[] = [];
-                        for (const [idx, item] of currentEnriched.candidates.entries()) {
+                        for (const [idx, item] of displayReviewEnriched.candidates.entries()) {
                           rows.push({
                             kind: 'discard',
                             item,
@@ -2902,16 +2928,16 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                             hasEv: item.cand.ev_computed,
                           });
                         }
-                        if (currentEnriched.kitaCandidate) {
+                        if (displayReviewEnriched.kitaCandidate) {
                           rows.push({
                             kind: 'kita',
-                            kita: currentEnriched.kitaCandidate,
+                            kita: displayReviewEnriched.kitaCandidate,
                             key: 'kita-north',
-                            sortEv: currentEnriched.kitaCandidate.expected_score,
-                            hasEv: currentEnriched.kitaCandidate.ev_computed,
+                            sortEv: displayReviewEnriched.kitaCandidate.expected_score,
+                            hasEv: displayReviewEnriched.kitaCandidate.ev_computed,
                           });
                         }
-                        for (const ak of currentEnriched.ankanCandidates) {
+                        for (const ak of displayReviewEnriched.ankanCandidates) {
                           rows.push({
                             kind: 'ankan',
                             ankan: ak,
@@ -3299,16 +3325,20 @@ export const HandReviewView: React.FC<HandReviewViewProps> = ({
                                         -{Math.round(item.effectiveEvLoss)}
                                       </div>
                                     )}
-                                    {chosenStanceDiffers && currentEnriched.chosenEv !== null && (
-                                      <div
-                                        className={`text-[10px] ${isLight ? 'text-amber-800' : 'text-amber-300'}`}
-                                      >
-                                        {yourAction === 'riichi'
-                                          ? riichiLabel
-                                          : t('mahjong:ev_dama_badge')}
-                                        : {Math.round(currentEnriched.chosenEv).toLocaleString()}
-                                      </div>
-                                    )}
+                                    {chosenStanceDiffers &&
+                                      displayReviewEnriched.chosenEv !== null && (
+                                        <div
+                                          className={`text-[10px] ${isLight ? 'text-amber-800' : 'text-amber-300'}`}
+                                        >
+                                          {yourAction === 'riichi'
+                                            ? riichiLabel
+                                            : t('mahjong:ev_dama_badge')}
+                                          :{' '}
+                                          {Math.round(
+                                            displayReviewEnriched.chosenEv,
+                                          ).toLocaleString()}
+                                        </div>
+                                      )}
                                   </div>
                                 ) : (
                                   '—'

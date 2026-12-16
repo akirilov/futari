@@ -3,7 +3,7 @@
  * showing ranked discard, Kita, and Ankan rows with hoverable Avg Win, Tenpai Wait, and Ukeire popovers.
  */
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flame } from 'lucide-react';
 import {
@@ -34,6 +34,8 @@ import { Term } from '../../i18n/Term';
 interface DiscardTablePanelProps {
   settings: AppSettings;
   analyzing: boolean;
+  /** True while a new turn's analysis is in flight or about to start on the next effect tick. */
+  isPending?: boolean;
   quizLocked: boolean;
   showEvPanel: boolean;
   currentEnriched: EnrichedHandAnalysis | null;
@@ -56,6 +58,7 @@ interface DiscardTablePanelProps {
 export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   settings,
   analyzing,
+  isPending,
   quizLocked,
   showEvPanel,
   currentEnriched,
@@ -70,6 +73,32 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   onCallAnkan,
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
+  const effectivePending = isPending ?? analyzing;
+  // Stale-while-revalidate snapshot so discarding a tile never empties the EV table
+  // (collapsing document height, flickering scrollbars, and jumping window.scrollY).
+  const [retainedSnapshot, setRetainedSnapshot] = useState<{
+    enriched: EnrichedHandAnalysis;
+    remainingByKind?: number[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (currentEnriched && !quizLocked && showEvPanel) {
+      setRetainedSnapshot({
+        enriched: currentEnriched,
+        remainingByKind: currentRemainingByKind,
+      });
+    } else if (quizLocked || !showEvPanel || !effectivePending) {
+      setRetainedSnapshot(null);
+    }
+  }, [currentEnriched, currentRemainingByKind, effectivePending, quizLocked, showEvPanel]);
+
+  const displayEnriched =
+    currentEnriched ??
+    (effectivePending && !quizLocked && showEvPanel ? (retainedSnapshot?.enriched ?? null) : null);
+  const displayRemainingByKind = currentEnriched
+    ? currentRemainingByKind
+    : retainedSnapshot?.remainingByKind;
+  const isShowingStale = Boolean(!currentEnriched && displayEnriched);
   const currentAnalysis = currentEnriched?.analysis ?? null;
   const furitenBadgesEnabled = showFuritenBadges ?? getModeCapabilities(settings).showFuritenBadges;
   const isLight = settings.theme === 'light';
@@ -97,8 +126,8 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
     | { kind: 'ankan'; ankan: AnkanAnalysis; key: string; sortEv: number; hasEv: boolean };
 
   const tableRows: TableRow[] = [];
-  if (currentEnriched) {
-    for (const [idx, item] of currentEnriched.candidates.entries()) {
+  if (displayEnriched) {
+    for (const [idx, item] of displayEnriched.candidates.entries()) {
       tableRows.push({
         kind: 'discard',
         item,
@@ -107,16 +136,16 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
         hasEv: item.cand.ev_computed,
       });
     }
-    if (currentEnriched.kitaCandidate) {
+    if (displayEnriched.kitaCandidate) {
       tableRows.push({
         kind: 'kita',
-        kita: currentEnriched.kitaCandidate,
+        kita: displayEnriched.kitaCandidate,
         key: 'kita-north',
-        sortEv: currentEnriched.kitaCandidate.expected_score,
-        hasEv: currentEnriched.kitaCandidate.ev_computed,
+        sortEv: displayEnriched.kitaCandidate.expected_score,
+        hasEv: displayEnriched.kitaCandidate.ev_computed,
       });
     }
-    for (const ak of currentEnriched.ankanCandidates) {
+    for (const ak of displayEnriched.ankanCandidates) {
       tableRows.push({
         kind: 'ankan',
         ankan: ak,
@@ -133,14 +162,17 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   }
 
   return (
-    <div className="futari-panel flex flex-col p-4 xl:col-span-5">
+    <div
+      className="futari-panel flex flex-col p-4 xl:col-span-5 xl:min-h-[38rem]"
+      aria-busy={effectivePending || undefined}
+    >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-sm font-bold tracking-wide">
             {t('mahjong:btn_what_to_discard')} —{' '}
             <Term id="ev" showTooltip={settings.glossaryTooltips} />
           </h2>
-          <p className="text-[11px] opacity-70">
+          <p className="min-h-[2rem] text-[11px] opacity-70">
             {quizLocked
               ? t('mahjong:ev_panel_quiz_locked_sub')
               : !showEvPanel
@@ -221,11 +253,11 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
             : t('mahjong:ev_panel_hidden')}
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-2.5" style={{ overflowAnchor: 'none' }}>
           {/* Compact Riichi vs. Dama Recommendation Strip for Top Tenpai Candidate */}
-          {currentEnriched?.bestCandidate?.riichiDecision &&
+          {displayEnriched?.bestCandidate?.riichiDecision &&
             (() => {
-              const bestItem = currentEnriched.bestCandidate;
+              const bestItem = displayEnriched.bestCandidate;
               const rd = bestItem.riichiDecision!;
               const bestStanceEv = Math.max(rd.riichi_ev, rd.dama_ev);
               const diffPts = Math.round(Math.abs(rd.ev_diff));
@@ -234,7 +266,9 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
               const damaStick = Math.round(rd.dama_stick_cost ?? 0);
               return (
                 <div
-                  className={`space-y-2 rounded-xl border px-3 py-2 text-xs tabular-nums ${
+                  className={`space-y-2 rounded-xl border px-3 py-2 text-xs tabular-nums transition-opacity ${
+                    isShowingStale ? 'pointer-events-none select-none opacity-50' : ''
+                  } ${
                     isLight
                       ? 'border-slate-300 bg-slate-100/80 text-slate-900'
                       : 'border-white/15 bg-black/25 text-slate-100'
@@ -519,7 +553,11 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
               </thead>
               <tbody
                 className={`divide-y divide-[var(--border-subtle)] transition-opacity ${
-                  analyzing ? 'opacity-60' : 'opacity-100'
+                  isShowingStale
+                    ? 'pointer-events-none select-none opacity-50'
+                    : effectivePending
+                      ? 'opacity-60'
+                      : 'opacity-100'
                 }`}
               >
                 {tableRows.map((row, idx) => {
@@ -962,7 +1000,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                           ukeireCount={cand.ukeire_count}
                           ukeireTiles={cand.ukeire_tiles}
                           isFuriten={furitenBadgesEnabled && cand.is_furiten}
-                          remainingByKind={currentRemainingByKind}
+                          remainingByKind={displayRemainingByKind}
                           maxInline={6}
                           theme={settings.theme}
                           tileSet={settings.tileSet}

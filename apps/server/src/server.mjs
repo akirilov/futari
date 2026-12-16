@@ -487,13 +487,16 @@ export function createFutariServer(options = {}) {
     const ext = path.extname(realFile).toLowerCase();
     const mime = MIME_BY_EXT[ext] || 'application/octet-stream';
     const isHashedAsset = relReal.startsWith('assets/');
+    const isTileSvg = relReal.startsWith('tiles/');
     // Service Worker scripts must never be served stale from browser/proxy HTTP caches.
     const isServiceWorkerScript = relReal === 'sw.js' || relReal === 'sw-migrate.js';
     const cacheControl = isHashedAsset
       ? 'public, max-age=31536000, immutable'
       : isServiceWorkerScript
         ? 'no-cache, no-store, must-revalidate'
-        : 'no-cache';
+        : isTileSvg
+          ? 'public, max-age=86400'
+          : 'no-cache';
 
     applySecurityHeaders(res, { mode: 'static' });
     res.setHeader('Content-Type', mime);

@@ -37,6 +37,10 @@
   --input-bg: #000000;
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   background-color: var(--bg-page);
   color: var(--text-main);

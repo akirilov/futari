@@ -25,6 +25,7 @@ import { getEngine } from './engine/adapter';
 import { buildAnkanQuad } from './engine/handUtils';
 import { getModeCapabilities, isKindAllowedInDeck } from './engine/modeCapabilities';
 import { claimActivePopover } from './components/popoverState';
+import { preloadTileSet } from './components/tilePreload';
 import {
   getWindSequence,
   parseQuizHash,
@@ -255,6 +256,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme;
   }, [settings.theme]);
+
+  // Preload & decode all 39 SVGs for the active tile set so newly drawn tiles paint instantaneously
+  useEffect(() => {
+    if (!booted) return;
+    preloadTileSet(settings.tileSet, settings.theme, settings.tileBack);
+  }, [booted, settings.theme, settings.tileBack, settings.tileSet]);
 
   // Load most recent saved hand for the active profile so "Last Run" review is immediately available
   useEffect(() => {
