@@ -738,5 +738,14 @@
   "rule_return_score_4p": "4P Return Score",
   "rule_starting_score_3p": "3P Start Score",
   "rule_return_score_3p": "3P Return Score",
-  "rule_sanma_noten_bappu": "3P Noten Bappu Pool"
+  "rule_sanma_noten_bappu": "3P Noten Bappu Pool",
+  "table4p_review_log": "Review in Log Review",
+  "log_saved_games_title": "My Played Games (vs. COM)",
+  "log_saved_games_empty": "Completed vs. COM rounds are automatically saved here for turn-by-turn review and MJAI export.",
+  "log_saved_rounds": "{count} round(s)",
+  "log_saved_open": "Review",
+  "log_saved_export": "MJAI",
+  "log_saved_delete": "Delete saved game",
+  "log_saved_deleted": "Deleted saved game.",
+  "log_open_solo_history": "Solo Trainer Hands"
 }

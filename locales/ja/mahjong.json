@@ -738,5 +738,14 @@
   "rule_return_score_4p": "4人 返し点",
   "rule_starting_score_3p": "三麻 持ち点",
   "rule_return_score_3p": "三麻 返し点",
-  "rule_sanma_noten_bappu": "三麻 ノーテン罰符"
+  "rule_sanma_noten_bappu": "三麻 ノーテン罰符",
+  "table4p_review_log": "牌譜検討で開く",
+  "log_saved_games_title": "自分の対局履歴（COM対局）",
+  "log_saved_games_empty": "COM対局で完了した局は自動的にここへ保存され、1巡ごとの検討やMJAI出力ができます。",
+  "log_saved_rounds": "{count}局",
+  "log_saved_open": "検討",
+  "log_saved_export": "MJAI出力",
+  "log_saved_delete": "保存済み対局を削除",
+  "log_saved_deleted": "保存済み対局を削除しました。",
+  "log_open_solo_history": "一人効率の履歴"
 }

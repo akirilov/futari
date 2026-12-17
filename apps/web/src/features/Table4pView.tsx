@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   FastForward,
+  FileText,
   GitBranch,
   Loader2,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
+import { LiveRoundRecorder } from '../engine/mjaiRecorder';
 import {
   calledMeldToTiles,
   handCountsToTiles,
@@ -38,6 +40,8 @@ import {
   type Match4pStepOutput,
   type MatchLength,
   type MatchState4p,
+  type ParsedGameLog,
+  type ParsedKyoku,
   type RoundState4p,
   type SeatState4p,
   type Tile,
@@ -45,7 +49,7 @@ import {
   type TurnAction4p,
   type Wind,
 } from '../engine/types';
-import type { AppSettings } from '../storage/db';
+import { upsertTableGame, type AppSettings, type StoredTableGame } from '../storage/db';
 import { TileView } from '../components/TileView';
 import { TableCoachPanel } from '../components/TableCoachPanel';
 
@@ -62,6 +66,7 @@ interface Table4pViewProps {
   isActive: boolean;
   branchedLaunch: BranchedRoundLaunch | null;
   onClearBranchedLaunch: () => void;
+  onReviewLog?: (log: ParsedGameLog, kyokuIndex?: number) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -112,6 +117,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   isActive,
   branchedLaunch,
   onClearBranchedLaunch,
+  onReviewLog,
   onNotify,
 }) => {
   const { t } = useTranslation(['mahjong', 'common', 'yaku']);
@@ -130,10 +136,81 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const [showCoach, setShowCoach] = useState<boolean>(true);
   const [coach, setCoach] = useState<Coach4pAnalysis | null>(null);
   const [coachLoading, setCoachLoading] = useState<boolean>(false);
+  const [recordedLog, setRecordedLog] = useState<ParsedGameLog | null>(null);
 
   const botTimerRef = useRef<number | null>(null);
   const lastBranchNonceRef = useRef<number>(0);
   const coachReqIdRef = useRef<number>(0);
+  const gameMetaRef = useRef<{
+    id: string;
+    createdAt: number;
+    sanma: boolean;
+    length: MatchLength;
+    botKind: BotKind;
+    humanSeat: number;
+    kyokus: ParsedKyoku[];
+  } | null>(null);
+  const recorderRef = useRef<LiveRoundRecorder | null>(null);
+  const prevRoundRef = useRef<RoundState4p | null>(null);
+
+  const initMatchRecording = useCallback((ms: MatchState4p, hs: number, bk: BotKind) => {
+    const id = `game-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
+    gameMetaRef.current = {
+      id,
+      createdAt: Date.now(),
+      sanma: Boolean(ms.rules.sanma),
+      length: ms.length,
+      botKind: bk,
+      humanSeat: hs,
+      kyokus: [],
+    };
+    recorderRef.current = new LiveRoundRecorder(ms.round, 0);
+    prevRoundRef.current = ms.round;
+    setRecordedLog(null);
+  }, []);
+
+  const recordStepTransition = useCallback(
+    (nextMs: MatchState4p) => {
+      const prev = prevRoundRef.current;
+      const rec = recorderRef.current;
+      const meta = gameMetaRef.current;
+      prevRoundRef.current = nextMs.round;
+      if (!prev || !rec || !meta) return;
+      const completedKyoku = rec.recordTransition(prev, nextMs.round);
+      if (!completedKyoku) return;
+
+      meta.kyokus = [...meta.kyokus, completedKyoku];
+      const names: [string, string, string, string] = ['COM 1', 'COM 2', 'COM 3', 'COM 4'];
+      names[meta.humanSeat % (meta.sanma ? 3 : 4)] = t('mahjong:table4p_you');
+      const log: ParsedGameLog = {
+        format: 'futari_recorded',
+        player_names: names,
+        rules: nextMs.rules,
+        kyokus: meta.kyokus,
+      };
+      setRecordedLog(log);
+      const stored: StoredTableGame = {
+        id: meta.id,
+        profileId: settings.activeProfileId,
+        createdAt: meta.createdAt,
+        updatedAt: Date.now(),
+        sanma: meta.sanma,
+        length: meta.length,
+        botKind: meta.botKind,
+        humanSeat: meta.humanSeat,
+        completed: nextMs.match_over,
+        finalScores: [
+          nextMs.round.seats[0].score,
+          nextMs.round.seats[1].score,
+          nextMs.round.seats[2].score,
+          nextMs.round.seats[3].score,
+        ],
+        log,
+      };
+      void upsertTableGame(stored);
+    },
+    [settings.activeProfileId, t],
+  );
 
   const startFreshMatch = useCallback(
     async (len = matchLength, sanma = isSanmaTable) => {
@@ -151,6 +228,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           human_seat: 0,
         });
         setHumanSeat(0);
+        initMatchRecording(out.match_state, 0, botKind);
         setStepData(out);
       } catch (err) {
         onNotify(String(err));
@@ -158,7 +236,16 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         setBusy(false);
       }
     },
-    [engine, isSanmaTable, matchLength, onClearBranchedLaunch, onNotify, settings.rules],
+    [
+      botKind,
+      engine,
+      initMatchRecording,
+      isSanmaTable,
+      matchLength,
+      onClearBranchedLaunch,
+      onNotify,
+      settings.rules,
+    ],
   );
 
   // Boot initial match on first visit
@@ -198,6 +285,11 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     setHumanSeat(hs);
     setBranchLabel(branchedLaunch.label);
     setRiichiArmed(false);
+    // Branched rounds are temporary what-if playouts — do not overwrite saved match history
+    gameMetaRef.current = null;
+    recorderRef.current = null;
+    prevRoundRef.current = null;
+    setRecordedLog(null);
     // Query exact legal actions via no-op bot step when human acts (or step if bot acts)
     void (async () => {
       setBusy(true);
@@ -258,6 +350,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
             human_seat: humanSeat,
             bot_kind: botKind,
           });
+          recordStepTransition(out.match_state);
           setStepData(out);
         } catch (err) {
           onNotify(String(err));
@@ -273,7 +366,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         botTimerRef.current = null;
       }
     };
-  }, [botKind, busy, engine, humanSeat, matchState, needsBotStep, onNotify]);
+  }, [botKind, busy, engine, humanSeat, matchState, needsBotStep, onNotify, recordStepTransition]);
 
   // Run 4P Coach whenever it is the human's decision (turn or call window)
   useEffect(() => {
@@ -302,44 +395,52 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
       });
   }, [engine, humanSeat, isActive, isHumanCallWindow, isHumanTurn, round, showCoach]);
 
-  const handleTurnAction = async (action: TurnAction4p) => {
-    if (!matchState || busy) return;
-    setBusy(true);
-    setRiichiArmed(false);
-    try {
-      const out = await engine.apply4pTurnAction({
-        match_state: matchState,
-        seat: humanSeat,
-        action,
-        human_seat: humanSeat,
-      });
-      setStepData(out);
-    } catch (err) {
-      onNotify(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleTurnAction = useCallback(
+    async (action: TurnAction4p) => {
+      if (!matchState || busy) return;
+      setBusy(true);
+      setRiichiArmed(false);
+      try {
+        const out = await engine.apply4pTurnAction({
+          match_state: matchState,
+          seat: humanSeat,
+          action,
+          human_seat: humanSeat,
+        });
+        recordStepTransition(out.match_state);
+        setStepData(out);
+      } catch (err) {
+        onNotify(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, engine, humanSeat, matchState, onNotify, recordStepTransition],
+  );
 
-  const handleCallAction = async (action: CallAction4p) => {
-    if (!matchState || busy) return;
-    setBusy(true);
-    try {
-      const out = await engine.resolve4pCalls({
-        match_state: matchState,
-        human_seat: humanSeat,
-        human_action: action,
-        bot_kind: botKind,
-      });
-      setStepData(out);
-    } catch (err) {
-      onNotify(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleCallAction = useCallback(
+    async (action: CallAction4p) => {
+      if (!matchState || busy) return;
+      setBusy(true);
+      try {
+        const out = await engine.resolve4pCalls({
+          match_state: matchState,
+          human_seat: humanSeat,
+          human_action: action,
+          bot_kind: botKind,
+        });
+        recordStepTransition(out.match_state);
+        setStepData(out);
+      } catch (err) {
+        onNotify(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [botKind, busy, engine, humanSeat, matchState, onNotify, recordStepTransition],
+  );
 
-  const handleAdvanceRound = async () => {
+  const handleAdvanceRound = useCallback(async () => {
     if (!matchState || busy) return;
     setBusy(true);
     setCoach(null);
@@ -350,6 +451,29 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         match_state: matchState,
         human_seat: humanSeat,
       });
+      if (res.continued && gameMetaRef.current) {
+        recorderRef.current = new LiveRoundRecorder(
+          res.match_state.round,
+          gameMetaRef.current.kyokus.length,
+        );
+        prevRoundRef.current = res.match_state.round;
+      } else if (!res.continued && gameMetaRef.current && recordedLog) {
+        // Mark match completed in IndexedDB with final post-riichi-stick scores
+        const meta = gameMetaRef.current;
+        void upsertTableGame({
+          id: meta.id,
+          profileId: settings.activeProfileId,
+          createdAt: meta.createdAt,
+          updatedAt: Date.now(),
+          sanma: meta.sanma,
+          length: meta.length,
+          botKind: meta.botKind,
+          humanSeat: meta.humanSeat,
+          completed: true,
+          finalScores: [...res.match_state.scores],
+          log: recordedLog,
+        });
+      }
       setStepData({
         match_state: res.match_state,
         legal_turn_actions: res.legal_turn_actions,
@@ -362,7 +486,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     } finally {
       setBusy(false);
     }
-  };
+  }, [busy, engine, humanSeat, matchState, onNotify, recordedLog, settings.activeProfileId]);
 
   const safetyByKind = useMemo(() => {
     const map = new Map<number, TileSafety>();
@@ -383,7 +507,10 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     () => stepData?.legal_turn_actions ?? [],
     [stepData?.legal_turn_actions],
   );
-  const legalCallActions = stepData?.legal_call_actions ?? [];
+  const legalCallActions = useMemo(
+    () => stepData?.legal_call_actions ?? [],
+    [stepData?.legal_call_actions],
+  );
 
   const riichiLegalTileKeys = useMemo(() => {
     const set = new Set<string>();
@@ -610,6 +737,159 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const doraTiles = round ? wall136DoraIndicators(round.wall) : [];
   const liveRemaining = round ? wall136LiveRemaining(round.wall) : 0;
 
+  // Keyboard shortcuts matching Solo Trainer (`H` Coach, `R`/↑ Riichi, `K` Kita, `Space` Tsumogiri,
+  // `Enter` Tsumo/Ron/Next, `Esc` Cancel/Pass, `1-9,0,-,=,Backspace` quick discards)
+  useEffect(() => {
+    if (!isActive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const onInteractiveControl =
+        target instanceof HTMLButtonElement ||
+        target instanceof HTMLAnchorElement ||
+        Boolean(target?.closest('button, a, [role="button"]'));
+
+      const keyLower = e.key.toLowerCase();
+
+      if (keyLower === 'h') {
+        e.preventDefault();
+        setShowCoach((v) => !v);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (riichiArmed) {
+          e.preventDefault();
+          setRiichiArmed(false);
+          return;
+        }
+        if (isHumanCallWindow && !busy) {
+          e.preventDefault();
+          void handleCallAction({ action: 'pass' });
+          return;
+        }
+        return;
+      }
+
+      if (phase?.phase === 'round_over') {
+        if ((e.key === 'Enter' || e.key === ' ') && !onInteractiveControl && !busy) {
+          if (matchState && !matchState.match_over) {
+            e.preventDefault();
+            void handleAdvanceRound();
+          }
+        }
+        return;
+      }
+
+      if (isHumanCallWindow && !busy) {
+        if (e.key === 'Enter' && !onInteractiveControl) {
+          const canRon = legalCallActions.some((a) => a.action === 'ron');
+          if (canRon) {
+            e.preventDefault();
+            void handleCallAction({ action: 'ron' });
+          }
+        }
+        return;
+      }
+
+      if (!isHumanTurn || busy) return;
+
+      if (e.key === 'Enter' && !onInteractiveControl && canTsumo) {
+        e.preventDefault();
+        void handleTurnAction({ action: 'tsumo' });
+        return;
+      }
+
+      if (keyLower === 'r' || e.key === 'ArrowUp') {
+        if (riichiLegalTileKeys.size > 0) {
+          e.preventDefault();
+          setRiichiArmed((v) => !v);
+        }
+        return;
+      }
+
+      if (keyLower === 'k') {
+        if (canKita) {
+          e.preventDefault();
+          void handleTurnAction({ action: 'kita' });
+        }
+        return;
+      }
+
+      if (e.key === ' ' && !onInteractiveControl && humanTiles.length > 0) {
+        const lastTile = humanTiles[humanTiles.length - 1];
+        const tk = tileKey(lastTile);
+        const wantRiichi = riichiArmed;
+        if (wantRiichi ? riichiLegalTileKeys.has(tk) : normalDiscardTileKeys.has(tk)) {
+          e.preventDefault();
+          void handleTurnAction({
+            action: 'discard',
+            tile: lastTile,
+            declare_riichi: wantRiichi,
+          });
+        }
+        return;
+      }
+
+      const codeMap: Record<string, number> = {
+        Digit1: 0,
+        Digit2: 1,
+        Digit3: 2,
+        Digit4: 3,
+        Digit5: 4,
+        Digit6: 5,
+        Digit7: 6,
+        Digit8: 7,
+        Digit9: 8,
+        Digit0: 9,
+        Minus: 10,
+        Equal: 11,
+        Backspace: 12,
+      };
+      if (e.code in codeMap && codeMap[e.code] < humanTiles.length) {
+        const tile = humanTiles[codeMap[e.code]];
+        const tk = tileKey(tile);
+        const wantRiichi = riichiArmed || e.shiftKey;
+        if (wantRiichi && riichiLegalTileKeys.has(tk)) {
+          e.preventDefault();
+          void handleTurnAction({ action: 'discard', tile, declare_riichi: true });
+        } else if (!wantRiichi && normalDiscardTileKeys.has(tk)) {
+          e.preventDefault();
+          void handleTurnAction({ action: 'discard', tile, declare_riichi: false });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    busy,
+    canKita,
+    canTsumo,
+    handleAdvanceRound,
+    handleCallAction,
+    handleTurnAction,
+    humanTiles,
+    isActive,
+    isHumanCallWindow,
+    isHumanTurn,
+    legalCallActions,
+    matchState,
+    normalDiscardTileKeys,
+    phase?.phase,
+    riichiArmed,
+    riichiLegalTileKeys,
+  ]);
+
   return (
     <div className="space-y-4">
       {/* Top 4P Toolbar */}
@@ -712,10 +992,16 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           <button
             type="button"
             onClick={() => setShowCoach((v) => !v)}
+            title={`${showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')} (H)`}
             className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold"
           >
             {showCoach ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            {showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')}
+            <span>
+              {showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')}
+            </span>
+            <kbd className="rounded bg-black/15 px-1 py-0.5 font-mono text-[10px] opacity-80">
+              H
+            </kbd>
           </button>
           <button
             type="button"
@@ -909,26 +1195,40 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                       )}
                     </div>
 
-                    {matchState?.match_over ? (
-                      <button
-                        type="button"
-                        onClick={() => void startFreshMatch(matchLength, activeSanma)}
-                        className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        {t('mahjong:table4p_new_match')}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleAdvanceRound()}
-                        className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
-                      >
-                        <FastForward className="h-3.5 w-3.5" />
-                        {t('mahjong:table4p_next_round')}
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {recordedLog && onReviewLog && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onReviewLog(recordedLog, Math.max(0, recordedLog.kyokus.length - 1))
+                          }
+                          className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          {t('mahjong:table4p_review_log')}
+                        </button>
+                      )}
+                      {matchState?.match_over ? (
+                        <button
+                          type="button"
+                          onClick={() => void startFreshMatch(matchLength, activeSanma)}
+                          className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          {t('mahjong:table4p_new_match')}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleAdvanceRound()}
+                          className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
+                        >
+                          <FastForward className="h-3.5 w-3.5" />
+                          {t('mahjong:table4p_next_round')}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}

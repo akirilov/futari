@@ -104,6 +104,8 @@ export const App: React.FC = () => {
   const [branchedLaunch, setBranchedLaunch] = useState<BranchedRoundLaunch | null>(null);
   const [externalGameLog, setExternalGameLog] = useState<{
     log: ParsedGameLog;
+    kyokuIndex?: number;
+    perspectiveSeat?: number;
     nonce: number;
   } | null>(null);
 
@@ -723,6 +725,15 @@ export const App: React.FC = () => {
             isActive={noGlobalModalOpen}
             branchedLaunch={branchedLaunch}
             onClearBranchedLaunch={() => setBranchedLaunch(null)}
+            onReviewLog={(log, kyokuIndex) => {
+              setExternalGameLog({
+                log,
+                kyokuIndex,
+                perspectiveSeat: 0,
+                nonce: nextScenarioNonce(),
+              });
+              setRoute('log_review');
+            }}
             onNotify={notify}
           />
         )}
@@ -740,6 +751,10 @@ export const App: React.FC = () => {
                 nonce: nextScenarioNonce(),
               });
               setRoute('table4p');
+            }}
+            onOpenSoloHistory={() => {
+              setAnalysisSource('player');
+              setRoute('analysis');
             }}
             onNotify={notify}
           />

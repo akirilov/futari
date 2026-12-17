@@ -12,15 +12,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  BarChart3,
   ChevronLeft,
   ChevronRight,
+  Download,
   Eye,
   EyeOff,
   FileText,
   FlaskConical,
   GitBranch,
+  History,
   Loader2,
   Play,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
@@ -42,7 +46,12 @@ import {
   type TurnSnapshot,
   type Wind,
 } from '../engine/types';
-import type { AppSettings } from '../storage/db';
+import {
+  deleteTableGame,
+  listTableGames,
+  type AppSettings,
+  type StoredTableGame,
+} from '../storage/db';
 import { TileView } from '../components/TileView';
 import { TableCoachPanel } from '../components/TableCoachPanel';
 
@@ -50,8 +59,14 @@ interface LogReviewViewProps {
   settings: AppSettings;
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   isActive: boolean;
-  externalLog?: { log: ParsedGameLog; nonce: number } | null;
+  externalLog?: {
+    log: ParsedGameLog;
+    kyokuIndex?: number;
+    perspectiveSeat?: number;
+    nonce: number;
+  } | null;
   onBranchToTable: (round: RoundState4p, humanSeat: number, label: string) => void;
+  onOpenSoloHistory?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -76,18 +91,28 @@ function seatWindFor(seat: number, dealer: number, playerCount = 4): Wind {
   return winds[(seat + n - (dealer % n)) % n];
 }
 
+function logToMjaiText(log: ParsedGameLog): string {
+  return log.kyokus
+    .flatMap((k) => k.events)
+    .map((ev) => JSON.stringify(ev))
+    .join('\n');
+}
+
 export const LogReviewView: React.FC<LogReviewViewProps> = ({
   settings,
   onUpdateSettings,
   isActive,
   externalLog,
   onBranchToTable,
+  onOpenSoloHistory,
   onNotify,
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
   const engine = useMemo(() => getEngine(), []);
   const isLight = settings.theme === 'light';
 
+  const [savedGames, setSavedGames] = useState<StoredTableGame[]>([]);
+  const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
   const [rawInput, setRawInput] = useState<string>('');
   const [parsedLog, setParsedLog] = useState<ParsedGameLog | null>(null);
   const [selectedKyokuIdx, setSelectedKyokuIdx] = useState<number>(0);
@@ -95,6 +120,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
   const [turnIdx, setTurnIdx] = useState<number>(0);
   const [perspectiveSeat, setPerspectiveSeat] = useState<number>(0);
   const [fogOfWar, setFogOfWar] = useState<boolean>(false);
+  const [showCoach, setShowCoach] = useState<boolean>(true);
   const [reshuffleOnBranch, setReshuffleOnBranch] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(false);
   const [coach, setCoach] = useState<Coach4pAnalysis | null>(null);
@@ -131,13 +157,62 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
     [engine, onNotify],
   );
 
-  // Load external log passed from 4P Self-Play tab
+  // Refresh auto-saved vs. COM matches from IndexedDB whenever tab activates or profile changes
+  useEffect(() => {
+    if (!isActive) return;
+    let cancelled = false;
+    void listTableGames(settings.activeProfileId).then((games) => {
+      if (!cancelled) setSavedGames(games);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isActive, settings.activeProfileId]);
+
+  // Load external log passed from vs. COM or 4P/3P Self-Play tab
   useEffect(() => {
     if (!externalLog || externalLog.nonce === lastExtNonceRef.current) return;
     lastExtNonceRef.current = externalLog.nonce;
+    const targetKyoku = Math.max(
+      0,
+      Math.min(externalLog.kyokuIndex ?? 0, Math.max(0, externalLog.log.kyokus.length - 1)),
+    );
+    setSelectedGameId(null);
+    setRawInput(logToMjaiText(externalLog.log));
     setParsedLog(externalLog.log);
-    void loadKyoku(externalLog.log, 0);
+    if (externalLog.perspectiveSeat !== undefined) {
+      setPerspectiveSeat(externalLog.perspectiveSeat);
+    }
+    void loadKyoku(externalLog.log, targetKyoku);
   }, [externalLog, loadKyoku]);
+
+  const handleOpenSavedGame = (game: StoredTableGame) => {
+    setSelectedGameId(game.id);
+    setRawInput(logToMjaiText(game.log));
+    setParsedLog(game.log);
+    setPerspectiveSeat(game.humanSeat);
+    void loadKyoku(game.log, 0);
+  };
+
+  const handleDownloadSavedGame = (game: StoredTableGame) => {
+    const content = logToMjaiText(game.log);
+    const blob = new Blob([content], { type: 'application/x-ndjson;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `futari-${game.sanma ? '3p' : '4p'}-${game.id}.jsonl`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDeleteSavedGame = async (gameId: string) => {
+    await deleteTableGame(gameId);
+    setSavedGames((prev) => prev.filter((g) => g.id !== gameId));
+    if (selectedGameId === gameId) setSelectedGameId(null);
+    onNotify(t('mahjong:log_saved_deleted'));
+  };
 
   const handleImportText = async (text: string) => {
     if (!text.trim()) return;
@@ -219,21 +294,28 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
 
   const activeSnap = snapshots[turnIdx] ?? null;
 
-  // Keyboard arrow scrubbing
+  // Keyboard shortcuts: Left/Right turn scrubbing + `H` toggle Coach panel
   useEffect(() => {
     if (!isActive || snapshots.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
       ) {
         return;
       }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'ArrowLeft') {
+        e.preventDefault();
         setTurnIdx((i) => Math.max(0, i - 1));
       } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
         setTurnIdx((i) => Math.min(snapshots.length - 1, i + 1));
+      } else if (e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        setShowCoach((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -242,8 +324,8 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
 
   // Run 4P Coach at active snapshot
   useEffect(() => {
-    if (!isActive || !activeSnap) {
-      setCoach(null);
+    if (!isActive || !showCoach || !activeSnap) {
+      if (!showCoach || !activeSnap) setCoach(null);
       return;
     }
     const reqId = ++coachReqRef.current;
@@ -267,7 +349,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
           setCoachLoading(false);
         }
       });
-  }, [activeSnap, engine, isActive]);
+  }, [activeSnap, engine, isActive, showCoach]);
 
   const handlePlayOutFromHere = async () => {
     if (!activeSnap) return;
@@ -380,6 +462,120 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Auto-Saved vs. COM Game History */}
+      <div className="futari-panel space-y-2.5 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <History className="h-4 w-4 text-emerald-400" />
+            <h2 className="text-sm font-bold">{t('mahjong:log_saved_games_title')}</h2>
+            {savedGames.length > 0 && (
+              <span
+                className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                  isLight ? 'bg-slate-200 text-slate-800' : 'bg-white/10 text-slate-200'
+                }`}
+              >
+                {savedGames.length}
+              </span>
+            )}
+          </div>
+          {onOpenSoloHistory && (
+            <button
+              type="button"
+              onClick={onOpenSoloHistory}
+              className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold"
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              <span>{t('mahjong:log_open_solo_history')}</span>
+            </button>
+          )}
+        </div>
+
+        {savedGames.length === 0 ? (
+          <p className="text-xs opacity-70">{t('mahjong:log_saved_games_empty')}</p>
+        ) : (
+          <div className="max-h-56 space-y-1.5 overflow-y-auto pe-1">
+            {savedGames.map((game) => {
+              const isSelected = selectedGameId === game.id;
+              const yourScore = game.finalScores[game.humanSeat] ?? 0;
+              return (
+                <div
+                  key={game.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition ${
+                    isSelected
+                      ? isLight
+                        ? 'border-emerald-600/60 bg-emerald-50/80'
+                        : 'border-emerald-400/60 bg-emerald-500/15'
+                      : isLight
+                        ? 'border-slate-300/80 bg-white/70'
+                        : 'border-white/10 bg-black/20'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
+                        game.sanma
+                          ? isLight
+                            ? 'bg-cyan-100 text-cyan-900'
+                            : 'bg-cyan-500/20 text-cyan-200'
+                          : isLight
+                            ? 'bg-emerald-100 text-emerald-900'
+                            : 'bg-emerald-500/20 text-emerald-200'
+                      }`}
+                    >
+                      {game.sanma ? t('mahjong:mode_3p_short') : t('mahjong:mode_4p_short')}
+                    </span>
+                    <span className="font-bold">
+                      {game.length === 'east_only'
+                        ? t('mahjong:table4p_east_only')
+                        : t('mahjong:table4p_hanchan')}
+                    </span>
+                    <span className="opacity-75">
+                      {t('mahjong:log_saved_rounds', { count: game.log.kyokus.length })}
+                    </span>
+                    <span className="font-mono font-bold tabular-nums">
+                      {yourScore.toLocaleString()} pts
+                    </span>
+                    <span className="text-[11px] opacity-60">
+                      {new Date(game.updatedAt).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => handleOpenSavedGame(game)}
+                      className="futari-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold"
+                    >
+                      <Play className="h-3 w-3" />
+                      <span>{t('mahjong:log_saved_open')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadSavedGame(game)}
+                      title={t('mahjong:log_saved_export')}
+                      aria-label={t('mahjong:log_saved_export')}
+                      className="futari-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span className="hidden sm:inline">{t('mahjong:log_saved_export')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSavedGame(game.id)}
+                      title={t('mahjong:log_saved_delete')}
+                      aria-label={t('mahjong:log_saved_delete')}
+                      className="futari-btn-secondary p-1 text-rose-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Importer Panel */}
       <div className="futari-panel space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -483,6 +679,20 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowCoach((v) => !v)}
+                  title={`${showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')} (H)`}
+                  className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold"
+                >
+                  {showCoach ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                  <span>
+                    {showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')}
+                  </span>
+                  <kbd className="rounded bg-black/15 px-1 py-0.5 font-mono text-[10px] opacity-80">
+                    H
+                  </kbd>
+                </button>
                 <button
                   type="button"
                   onClick={() => setFogOfWar((v) => !v)}
@@ -609,7 +819,9 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
           {/* 4-Seat Snapshot + Coach Analysis */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
             {/* 4-Seat / 3-Seat State Inspector */}
-            <div className="futari-panel space-y-2.5 p-4 xl:col-span-7">
+            <div
+              className={`futari-panel space-y-2.5 p-4 ${showCoach ? 'xl:col-span-7' : 'xl:col-span-12'}`}
+            >
               {Array.from({ length: playerCount }, (_, s) => {
                 const seatIdx = ((perspectiveSeat % playerCount) + s) % playerCount;
                 const st = round.seats[seatIdx];
@@ -739,63 +951,65 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
             </div>
 
             {/* Shared Full-Parity Coach + Rollout Side Panel */}
-            <div className="futari-panel space-y-3 p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:overflow-y-auto">
-              {rolloutActual && (
-                <div className="space-y-2 rounded-xl border border-sky-400/40 bg-sky-500/10 p-3 text-xs">
-                  <div className="font-bold">
-                    {t('mahjong:log_rollout_title', { trials: rolloutActual.trials })}
-                  </div>
-                  <div className="flex justify-between">
-                    <span>{activeSnap.actual_action_label}</span>
-                    <span className="font-mono font-bold">
-                      {rolloutActual.avg_point_delta >= 0 ? '+' : ''}
-                      {Math.round(rolloutActual.avg_point_delta)} pts ·{' '}
-                      {(rolloutActual.win_rate * 100).toFixed(0)}% W /{' '}
-                      {(rolloutActual.deal_in_rate * 100).toFixed(0)}% DI
-                    </span>
-                  </div>
-                  {rolloutAlt && (
-                    <div
-                      className={`flex justify-between border-t pt-1.5 ${
-                        isLight ? 'border-slate-300' : 'border-white/10'
-                      }`}
-                    >
-                      <span>{rolloutAlt.label}</span>
-                      <span
-                        className={`font-mono font-bold ${
-                          isLight ? 'text-emerald-700' : 'text-emerald-300'
-                        }`}
-                      >
-                        {rolloutAlt.report.avg_point_delta >= 0 ? '+' : ''}
-                        {Math.round(rolloutAlt.report.avg_point_delta)} pts ·{' '}
-                        {(rolloutAlt.report.win_rate * 100).toFixed(0)}% W /{' '}
-                        {(rolloutAlt.report.deal_in_rate * 100).toFixed(0)}% DI
+            {showCoach && (
+              <div className="futari-panel space-y-3 p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:overflow-y-auto">
+                {rolloutActual && (
+                  <div className="space-y-2 rounded-xl border border-sky-400/40 bg-sky-500/10 p-3 text-xs">
+                    <div className="font-bold">
+                      {t('mahjong:log_rollout_title', { trials: rolloutActual.trials })}
+                    </div>
+                    <div className="flex justify-between">
+                      <span>{activeSnap.actual_action_label}</span>
+                      <span className="font-mono font-bold">
+                        {rolloutActual.avg_point_delta >= 0 ? '+' : ''}
+                        {Math.round(rolloutActual.avg_point_delta)} pts ·{' '}
+                        {(rolloutActual.win_rate * 100).toFixed(0)}% W /{' '}
+                        {(rolloutActual.deal_in_rate * 100).toFixed(0)}% DI
                       </span>
                     </div>
-                  )}
-                </div>
-              )}
+                    {rolloutAlt && (
+                      <div
+                        className={`flex justify-between border-t pt-1.5 ${
+                          isLight ? 'border-slate-300' : 'border-white/10'
+                        }`}
+                      >
+                        <span>{rolloutAlt.label}</span>
+                        <span
+                          className={`font-mono font-bold ${
+                            isLight ? 'text-emerald-700' : 'text-emerald-300'
+                          }`}
+                        >
+                          {rolloutAlt.report.avg_point_delta >= 0 ? '+' : ''}
+                          {Math.round(rolloutAlt.report.avg_point_delta)} pts ·{' '}
+                          {(rolloutAlt.report.win_rate * 100).toFixed(0)}% W /{' '}
+                          {(rolloutAlt.report.deal_in_rate * 100).toFixed(0)}% DI
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              <TableCoachPanel
-                settings={settings}
-                coach={coach}
-                loading={coachLoading}
-                contextKey={coachContextKey}
-                onExplainYaku={handleExplainCoachYaku}
-                onToggleOpenEvStats={
-                  onUpdateSettings
-                    ? () =>
-                        onUpdateSettings({ showOpenEvStats: settings.showOpenEvStats === false })
-                    : undefined
-                }
-                actualPlayedTile={
-                  activeSnap.kind.kind === 'turn_decision' ? activeSnap.actual_tile : null
-                }
-                actualActionLabel={activeSnap.actual_action_label}
-                seatLabels={parsedLog.player_names}
-                isSanma={isSanmaLog}
-              />
-            </div>
+                <TableCoachPanel
+                  settings={settings}
+                  coach={coach}
+                  loading={coachLoading}
+                  contextKey={coachContextKey}
+                  onExplainYaku={handleExplainCoachYaku}
+                  onToggleOpenEvStats={
+                    onUpdateSettings
+                      ? () =>
+                          onUpdateSettings({ showOpenEvStats: settings.showOpenEvStats === false })
+                      : undefined
+                  }
+                  actualPlayedTile={
+                    activeSnap.kind.kind === 'turn_decision' ? activeSnap.actual_tile : null
+                  }
+                  actualActionLabel={activeSnap.actual_action_label}
+                  seatLabels={parsedLog.player_names}
+                  isSanma={isSanmaLog}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

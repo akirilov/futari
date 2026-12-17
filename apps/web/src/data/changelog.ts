@@ -40,10 +40,13 @@ export const CHANGELOG_RELEASES: ChangelogRelease[] = [
     ],
     minor: [
       'Clarified top-level navigation to distinguish Solo Trainer (`一人練習`), vs. COM (`対局 (COM)`), and Log Review (`牌譜検討`), and exposed configurable 4P/3P table match rules (start/return scores, 3P noten bappu, 3P Kita Chankan, Kuitan, Double Ron, Kuikae, Abortive Draws, Nagashi Mangan) in Settings synced with Mahjong Soul & Tenhou presets.',
+      'Added automatic MJAI round recording & IndexedDB match history (`db.tableGames`) for `vs. COM` 4P/3P games: completed rounds appear automatically under "My Played Games (vs. COM)" at the top of Log Review (with one-click Review, MJAI `.jsonl` export, Delete, and a shortcut to Solo Trainer hands in Detailed Analysis), plus a direct "Review in Log Review" button on the `vs. COM` Round Over banner.',
+      'Added full Solo-parity keyboard shortcuts to `vs. COM` (`H` toggle Coach panel, `R`/`↑` arm Riichi, `K` extract 3P Kita, `Space` Tsumogiri / Next Round, `Enter` Tsumo / Ron / Next Round, `Esc` cancel Riichi / Pass call, `1–9, 0, -, =, Backspace` quick discards with `Shift` for quick Riichi) and `H` Coach toggle in `Log Review`.',
       'Audited and documented all Phase 1–5 statistical parameters, table-aware EV weighting, and published Tenhou Houou provenance in `docs/STATISTICAL_METHODOLOGY.md` and `docs/data/houou_reference_stats.json`, with 100% EN/JA localization parity.',
     ],
     bugfixes: [
       'Fixed `RoundPhase::RoundOver` WASM/Serde struct tagging so Tsumo, Ron, Exhaustive Draw, and Abortive Draw outcomes round-trip losslessly into the Round Over banner and Next Round transition, and fixed `Option::None` -> `undefined` Riichi badge checks and light-theme contrast across 4P/3P views.',
+      'Fixed horizontal scrollbar across the player hand rack in `vs. COM` (`Table4pView`) by adopting `PlayView`’s responsive fluid `TileView size="fill"` layout across desktop, tablet, and mobile viewports.',
     ],
   },
   {

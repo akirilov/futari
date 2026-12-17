@@ -6,9 +6,12 @@
 import Dexie, { type Table } from 'dexie';
 import type {
   AssistBadgeStyle,
+  BotKind,
   EvModel,
   EvOptions,
   HandRecord,
+  MatchLength,
+  ParsedGameLog,
   Rules,
   TerminologyPreset,
   ThemeId,
@@ -48,6 +51,20 @@ export interface StoredComBenchmark {
   mode: string;
   updatedAt: number;
   records: HandRecord[];
+}
+
+export interface StoredTableGame {
+  id: string;
+  profileId: string;
+  createdAt: number;
+  updatedAt: number;
+  sanma: boolean;
+  length: MatchLength;
+  botKind: BotKind;
+  humanSeat: number;
+  completed: boolean;
+  finalScores: [number, number, number, number];
+  log: ParsedGameLog;
 }
 
 export interface AppSettings {
@@ -175,6 +192,7 @@ class FutariDB extends Dexie {
   comBenchmarks!: Table<StoredComBenchmark, string>;
   languagePacks!: Table<StoredLanguagePack, string>;
   settings!: Table<AppSettings, string>;
+  tableGames!: Table<StoredTableGame, string>;
 
   constructor() {
     super('FutariMahjongDB');
@@ -191,6 +209,14 @@ class FutariDB extends Dexie {
       comBenchmarks: 'key, preset, mode',
       languagePacks: 'id',
       settings: 'id',
+    });
+    this.version(3).stores({
+      profiles: 'id, name',
+      hands: '++id, profile_id, [profile_id+timestamp_ms], mode, timestamp_ms, total_ev_loss',
+      comBenchmarks: 'key, preset, mode',
+      languagePacks: 'id',
+      settings: 'id',
+      tableGames: 'id, profileId, [profileId+updatedAt], updatedAt',
     });
   }
 }
@@ -348,6 +374,41 @@ export async function loadComBenchmark(
     return await db.comBenchmarks.get(`${preset}:${mode}`);
   } catch {
     return undefined;
+  }
+}
+
+export async function upsertTableGame(game: StoredTableGame): Promise<void> {
+  try {
+    await db.tableGames.put(game);
+  } catch {
+    // Graceful degradation if IndexedDB is restricted or quota-full
+  }
+}
+
+export async function listTableGames(profileId: string, limit = 40): Promise<StoredTableGame[]> {
+  try {
+    const all = await db.tableGames
+      .where('[profileId+updatedAt]')
+      .between([profileId, Dexie.minKey], [profileId, Dexie.maxKey])
+      .reverse()
+      .limit(limit)
+      .toArray();
+    return all;
+  } catch {
+    try {
+      const fallback = await db.tableGames.where('profileId').equals(profileId).toArray();
+      return fallback.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+    } catch {
+      return [];
+    }
+  }
+}
+
+export async function deleteTableGame(id: string): Promise<void> {
+  try {
+    await db.tableGames.delete(id);
+  } catch {
+    // Graceful degradation
   }
 }
 
