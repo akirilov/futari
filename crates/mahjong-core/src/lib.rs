@@ -13,10 +13,14 @@
 //! - `scoring`: Exact Han/Fu/Yaku/Yakuman scoring and unknown-indicator (uradora/kandora) EV.
 //! - `ev`: Analytical DP EV solver, Riichi vs. Dama / Pure Dama DP, Kita/Ankan, open-call EV, and yaku/wait explanations.
 //! - `safety`: Deterministic + Tenhou Houou-calibrated Bayesian discard safety & push/fold evaluator.
+//! - `game4p`: Deterministic 4-player game & match state machine (136-tile & zero-sum conservation).
+//! - `bot`: Pluggable 4-player bots (`FastBot`, `HououAnalyticalBot`) and 4P self-play simulator.
 //! - `yaku_odds`: CRN Monte Carlo target-yaku probability estimator.
 //! - `sim`: Wall dealing, continuation walls, COM batch simulation, and detailed analytics.
 
+pub mod bot;
 pub mod ev;
+pub mod game4p;
 pub mod meld;
 pub mod rules;
 pub mod safety;
@@ -26,6 +30,10 @@ pub mod sim;
 pub mod tile;
 pub mod yaku_odds;
 
+pub use bot::{
+    make_bot, play_round_to_completion, simulate_4p_matches, simulate_4p_rounds,
+    step_round_with_bots, BotConfig, BotKind, BotPolicy, FastBot, HououAnalyticalBot, Sim4pReport,
+};
 pub use ev::{
     analyze_discards, analyze_discards_full, analyze_discards_with_kita, effective_cutoff_hazard,
     effective_k_open, effective_realistic_k_riichi, enumerate_legal_calls, evaluate_call_decision,
@@ -42,6 +50,11 @@ pub use ev::{
     DEFAULT_REALISTIC_K_RIICHI, HOUOU_OPEN_TENPAI_PROB_T8, HOUOU_OPEN_TO_RIICHI_VALUE_RATIO,
     KO_CUTOFF_SCALE, KO_K_RIICHI_OPP_SCALE, OYA_CUTOFF_SCALE, OYA_K_RIICHI_OPP_SCALE,
     RIICHI_STICK_COST,
+};
+pub use game4p::{
+    build_safety_context, AbortiveDrawKind, CallAction, MatchLength, MatchState, RiverTile,
+    RonWinner, RoundOutcome, RoundPhase, RoundState, SeatState, TurnAction, Wall136,
+    DEAD_WALL_SIZE, STARTING_SCORE_4P, TARGET_RETURN_SCORE_4P, WALL_SIZE_4P,
 };
 pub use meld::{pack_melds_dp_key, CallFrom, CalledMeld};
 pub use rules::{PracticeMode, RulePreset, Rules, Wind};
