@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
 import { LiveRoundRecorder } from '../engine/mjaiRecorder';
+import { buildHandTileAssistMap, shortSafetyTagKey } from '../engine/tableCoachUtils';
 import {
   calledMeldToTiles,
   handCountsToTiles,
@@ -76,6 +77,8 @@ const WIND_KEYS: Record<Wind, string> = {
   west: 'mahjong:wind_west',
   north: 'mahjong:wind_north',
 };
+
+const SHORTCUT_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '⌫'];
 
 function seatWindFor(seat: number, dealer: number, playerCount = 4): Wind {
   const n = playerCount === 3 ? 3 : 4;
@@ -138,7 +141,15 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const [stepData, setStepData] = useState<Match4pStepOutput | null>(null);
   const [riichiArmed, setRiichiArmed] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
-  const [showCoach, setShowCoach] = useState<boolean>(true);
+  const [localShowCoach, setLocalShowCoach] = useState<boolean>(settings.showHints !== false);
+  const showCoach = onUpdateSettings ? settings.showHints !== false : localShowCoach;
+  const toggleShowCoach = useCallback(() => {
+    if (onUpdateSettings) {
+      onUpdateSettings({ showHints: settings.showHints === false });
+    } else {
+      setLocalShowCoach((v) => !v);
+    }
+  }, [onUpdateSettings, settings.showHints]);
   const [coach, setCoach] = useState<Coach4pAnalysis | null>(null);
   const [coachLoading, setCoachLoading] = useState<boolean>(false);
   const [recordedLog, setRecordedLog] = useState<ParsedGameLog | null>(null);
@@ -518,6 +529,12 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     [coach],
   );
 
+  // Floating tile ratings on the player's hand matching Solo Trainer (`PlayView`) 1:1
+  const handAssistByTile = useMemo(
+    () => (showCoach && isHumanTurn ? buildHandTileAssistMap(coach) : new Map()),
+    [coach, isHumanTurn, showCoach],
+  );
+
   const legalTurnActions = useMemo(
     () => stepData?.legal_turn_actions ?? [],
     [stepData?.legal_turn_actions],
@@ -777,7 +794,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
 
       if (keyLower === 'h') {
         e.preventDefault();
-        setShowCoach((v) => !v);
+        toggleShowCoach();
         return;
       }
 
@@ -903,6 +920,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     phase?.phase,
     riichiArmed,
     riichiLegalTileKeys,
+    toggleShowCoach,
   ]);
 
   return (
@@ -1016,7 +1034,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           )}
           <button
             type="button"
-            onClick={() => setShowCoach((v) => !v)}
+            onClick={toggleShowCoach}
             title={`${showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')} (H)`}
             className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold"
           >
@@ -1461,8 +1479,8 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                   )}
 
                   {/* Human Closed Hand + Called Melds */}
-                  <div className="space-y-2.5 pt-2" dir="ltr">
-                    <div className="mx-auto flex w-full flex-nowrap items-end justify-center gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-3">
+                  <div className="space-y-2.5 pb-5 pt-4" dir="ltr">
+                    <div className="mx-auto flex w-full flex-nowrap items-end justify-center gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-5">
                       {humanTiles.map((tile, idx) => {
                         const tk = tileKey(tile);
                         const isLastDrawn =
@@ -1473,7 +1491,10 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                           (riichiArmed
                             ? riichiLegalTileKeys.has(tk)
                             : normalDiscardTileKeys.has(tk));
+                        const canQuickRiichi = isHumanTurn && !busy && riichiLegalTileKeys.has(tk);
                         const safety = safetyByKind.get(tile.kind);
+                        const safetyTagKey = safety ? shortSafetyTagKey(safety) : null;
+                        const tileAssist = handAssistByTile.get(tk);
                         const riichiHighlight =
                           isHumanTurn && riichiArmed && riichiLegalTileKeys.size > 0
                             ? riichiLegalTileKeys.has(tk)
@@ -1483,19 +1504,24 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                         return (
                           <div
                             key={`${tk}-${idx}`}
-                            className={`flex min-w-0 flex-1 max-w-[3.4rem] flex-col items-center gap-1 max-[460px]:w-[calc((100%-20px)/7)] max-[460px]:flex-none ${
+                            className={`flex min-w-0 flex-1 max-w-[3.4rem] flex-col items-center max-[460px]:w-[calc((100%-20px)/7)] max-[460px]:flex-none ${
                               isLastDrawn ? 'ms-1.5 sm:ms-3 max-[460px]:ms-0' : ''
                             }`}
                           >
                             {showCoach && hasActiveThreat && safety && (
                               <span
-                                title={safety.reasons.join(' · ')}
-                                className={`rounded border px-1 py-0.5 text-[9px] font-black leading-none tabular-nums ${safetyBadgeStyle(
+                                title={
+                                  safetyTagKey
+                                    ? `${t(safetyTagKey)} · ${safety.reasons.join(' · ')}`
+                                    : safety.reasons.join(' · ')
+                                }
+                                className={`mb-3 rounded border px-1 py-0.5 text-[9px] font-black leading-none tabular-nums ${safetyBadgeStyle(
                                   safety,
                                   isLight,
                                 )}`}
                               >
-                                {safety.deal_in_prob <= 0.0005
+                                {safety.category === 'absolute_safe' ||
+                                safety.deal_in_prob <= 0.0005
                                   ? '0%'
                                   : `${(safety.deal_in_prob * 100).toFixed(0)}%`}
                               </span>
@@ -1505,7 +1531,15 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                                 tile={tile}
                                 size="fill"
                                 interactive={canClick}
+                                assistGrade={tileAssist?.grade}
+                                assistEvLoss={tileAssist?.evLoss}
+                                assistBadgeStyle={settings.assistBadgeStyle}
+                                furitenRisk={tileAssist?.furitenRisk}
+                                furitenProb={tileAssist?.furitenProb}
                                 riichiHighlight={riichiHighlight}
+                                shortcutLabel={
+                                  isHumanTurn ? (isLastDrawn ? '␣' : SHORTCUT_KEYS[idx]) : undefined
+                                }
                                 theme={settings.theme}
                                 tileSet={settings.tileSet}
                                 indicesMode={settings.tileIndices}
@@ -1517,6 +1551,26 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                                           action: 'discard',
                                           tile,
                                           declare_riichi: riichiArmed,
+                                        })
+                                    : undefined
+                                }
+                                onContextMenu={
+                                  canQuickRiichi
+                                    ? () =>
+                                        void handleTurnAction({
+                                          action: 'discard',
+                                          tile,
+                                          declare_riichi: true,
+                                        })
+                                    : undefined
+                                }
+                                onLongPress={
+                                  canQuickRiichi
+                                    ? () =>
+                                        void handleTurnAction({
+                                          action: 'discard',
+                                          tile,
+                                          declare_riichi: true,
                                         })
                                     : undefined
                                 }

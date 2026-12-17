@@ -28,11 +28,13 @@ import {
   Upload,
 } from 'lucide-react';
 import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
+import { buildHandTileAssistMap } from '../engine/tableCoachUtils';
 import {
   calledMeldToTiles,
   handCountsToTiles,
   kindToMpsz,
   RULES_PRESETS,
+  tileKey,
   wall136DoraIndicators,
   wall136LiveRemaining,
   type BranchRolloutReport,
@@ -460,6 +462,11 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
     return `log:${selectedKyokuIdx}:${activeSnap.turn_index}:${activeSnap.actor}:${activeSnap.kind.kind}`;
   }, [activeSnap, selectedKyokuIdx]);
 
+  const activeActorAssistByTile = useMemo(
+    () => (showCoach ? buildHandTileAssistMap(coach) : new Map()),
+    [coach, showCoach],
+  );
+
   return (
     <div className="space-y-4">
       {/* Auto-Saved vs. COM Game History */}
@@ -876,18 +883,35 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                           {t('mahjong:log_hidden_hand', { count: handTiles.length })}
                         </span>
                       ) : (
-                        <div className="flex flex-wrap gap-0.5">
-                          {handTiles.map((ht, hi) => (
-                            <TileView
-                              key={hi}
-                              tile={ht}
-                              size="xs"
-                              theme={settings.theme}
-                              tileSet={settings.tileSet}
-                              indicesMode={settings.tileIndices}
-                              colorblindMarkers={settings.colorblindMarkers}
-                            />
-                          ))}
+                        <div
+                          className={`flex flex-wrap gap-0.5 ${
+                            isActor && showCoach && activeActorAssistByTile.size > 0
+                              ? 'gap-y-3 pt-2.5'
+                              : ''
+                          }`}
+                        >
+                          {handTiles.map((ht, hi) => {
+                            const assist =
+                              isActor && showCoach
+                                ? activeActorAssistByTile.get(tileKey(ht))
+                                : undefined;
+                            return (
+                              <TileView
+                                key={hi}
+                                tile={ht}
+                                size={isActor ? 'sm' : 'xs'}
+                                assistGrade={assist?.grade}
+                                assistEvLoss={assist?.evLoss}
+                                assistBadgeStyle={settings.assistBadgeStyle}
+                                furitenRisk={assist?.furitenRisk}
+                                furitenProb={assist?.furitenProb}
+                                theme={settings.theme}
+                                tileSet={settings.tileSet}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                            );
+                          })}
                         </div>
                       )}
                       {st.melds.map((m, mi) => (
