@@ -366,6 +366,7 @@ const workerApi = {
   async get4pCoachAnalysis(params: {
     round: RoundState4p;
     seat: number;
+    options?: EvOptions;
     max_cache_states?: number;
   }): Promise<Coach4pAnalysis> {
     await ensureReady();
@@ -379,6 +380,7 @@ const workerApi = {
     tile: Tile;
     force_dama?: boolean | null;
     pure_dama?: boolean;
+    options?: EvOptions;
     max_cache_states?: number;
   }): Promise<DiscardYakuBreakdown> {
     await ensureReady();

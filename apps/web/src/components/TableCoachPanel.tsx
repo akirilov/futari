@@ -16,6 +16,7 @@ import { AlertTriangle, Flame, Loader2, Shield } from 'lucide-react';
 import {
   calledMeldToTiles,
   classifyFuritenRisk,
+  effectiveRealisticKRiichi,
   GRADE_SYMBOLS,
   kindToMpsz,
   tileKey,
@@ -80,6 +81,12 @@ export interface TableCoachPanelProps {
   onSelectPass?: () => void;
   /** Toggle Open EV parentheticals on closed hands. */
   onToggleOpenEvStats?: () => void;
+  /** Optional settings updater for inline solver toggles (used in `LogReviewView` matching `HandReviewView`). */
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
+  /** When true, renders the compact inline solver toggle row (Deep Tegawari, Furiten, Ron + k, Cutoff). */
+  showInlineSolverOptions?: boolean;
+  /** When true (live `vs. COM`), explains above-threshold / auto-assist-off states in the subtitle like `DiscardTablePanel`. */
+  respectAssistThreshold?: boolean;
   /** In `LogReviewView`: the actual tile discarded/played at this snapshot (highlights row + shows divergence pill). */
   actualPlayedTile?: Tile | null;
   /** In `LogReviewView`: the actual action label (e.g. `"Discard 5p"`, `"Riichi 9m"`, `"Kita N"`). */
@@ -448,6 +455,9 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
   onSelectCall,
   onSelectPass,
   onToggleOpenEvStats,
+  onUpdateSettings,
+  showInlineSolverOptions = false,
+  respectAssistThreshold = false,
   actualPlayedTile,
   actualActionLabel,
   seatLabels = DEFAULT_SEAT_LABELS,
@@ -617,9 +627,9 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
 
   // Detect any notable table-aware wait boost/discount for a quick informative badge
   const tablePatternNote = useMemo(() => {
-    if (!activeCoach?.table_ron_weights) return null;
+    if (!activeCoach) return null;
     const notes: string[] = [];
-    if (activeCoach.seat_wind !== activeCoach.round_wind) {
+    if (activeCoach.table_ron_weights && activeCoach.seat_wind !== activeCoach.round_wind) {
       notes.push(t('mahjong:coach_table_jikaze_note'));
     }
     if (activeCoach.table_cutoff_bonus > 0.005) {
@@ -700,8 +710,18 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
     return null;
   }, [activeCoach, adjustedOpenDiscards, enriched]);
 
+  const effKRiichi = effectiveRealisticKRiichi(
+    settings.realisticKRiichi,
+    isSanma,
+    activeCoach?.seat_wind === 'east',
+    settings.realisticSeatAdjustments,
+  );
+
   const statusSummaryLine = useMemo(() => {
     if (!showEvPanel) {
+      if (respectAssistThreshold && !settings.assistEnabled) {
+        return t('mahjong:ev_panel_hidden_auto_off');
+      }
       return loading
         ? t('mahjong:ev_panel_hidden_precomputing')
         : t('mahjong:ev_panel_hidden_ready');
@@ -712,8 +732,8 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
         : (emptyMessage ?? t('mahjong:coach_waiting_turn'));
     }
     const parts: string[] = [];
+    const statesVisited = activeCoach.discard_analysis?.states_visited ?? 0;
     if (bestSummaryEv !== null) {
-      const statesVisited = activeCoach.discard_analysis?.states_visited ?? 0;
       parts.push(
         statesVisited > 0
           ? t('mahjong:ev_states_best_summary', {
@@ -724,12 +744,32 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
               ev: Math.round(bestSummaryEv).toLocaleString(),
             }),
       );
+    } else if (respectAssistThreshold) {
+      parts.push(
+        `${statesVisited.toLocaleString()} DP · ${
+          !settings.assistEnabled
+            ? t('mahjong:ev_panel_assist_off')
+            : t('mahjong:ev_panel_above_shanten', {
+                shanten: settings.assistShantenThreshold,
+              })
+        }`,
+      );
     } else {
       parts.push(shantenLabel(activeCoach.shanten));
     }
+    const realisticFlags = [
+      settings.realisticRon ? `Ron k=${effKRiichi.toFixed(1)}` : t('mahjong:ev_tsumo_only'),
+      settings.realisticFuriten ? t('mahjong:realistic_opt_furiten') : null,
+      settings.realisticCutoff ? t('mahjong:realistic_opt_cutoff') : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
     parts.push(
-      `${isSanma ? t('mahjong:mode_realistic_3p') : t('mahjong:mode_realistic_4p')} · ${t('mahjong:coach_table_aware_badge')}`,
+      `${isSanma ? t('mahjong:mode_realistic_3p') : t('mahjong:mode_realistic_4p')} (${realisticFlags}) · ${t('mahjong:coach_table_aware_badge')}`,
     );
+    if (settings.deepTegawari) {
+      parts.push(t('mahjong:tegawari_toggle'));
+    }
     if (activeCoach.is_open) {
       parts.push(t('mahjong:coach_open_hand_badge'));
     }
@@ -743,9 +783,17 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
   }, [
     activeCoach,
     bestSummaryEv,
+    effKRiichi,
     emptyMessage,
     isSanma,
     loading,
+    respectAssistThreshold,
+    settings.assistEnabled,
+    settings.assistShantenThreshold,
+    settings.deepTegawari,
+    settings.realisticCutoff,
+    settings.realisticFuriten,
+    settings.realisticRon,
     shantenLabel,
     showEvPanel,
     t,
@@ -767,26 +815,23 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
             )}
           </h2>
           <div className="flex shrink-0 items-center gap-1.5">
-            {showEvPanel &&
-              !activeCoach?.is_open &&
-              onToggleOpenEvStats &&
-              enriched?.candidates.some((c) => c.cand.open_ev_computed) && (
-                <button
-                  type="button"
-                  aria-pressed={settings.showOpenEvStats !== false}
-                  onClick={onToggleOpenEvStats}
-                  title={t('mahjong:open_ev_toggle_tooltip')}
-                  className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
-                    settings.showOpenEvStats !== false
-                      ? isLight
-                        ? 'border-teal-600/50 bg-teal-100 text-teal-900'
-                        : 'border-teal-400/55 bg-teal-500/20 text-teal-200'
-                      : 'futari-btn-secondary opacity-75'
-                  }`}
-                >
-                  {t('mahjong:open_ev_toggle_label')}
-                </button>
-              )}
+            {showEvPanel && !activeCoach?.is_open && onToggleOpenEvStats && (
+              <button
+                type="button"
+                aria-pressed={settings.showOpenEvStats !== false}
+                onClick={onToggleOpenEvStats}
+                title={t('mahjong:open_ev_toggle_tooltip')}
+                className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+                  settings.showOpenEvStats !== false
+                    ? isLight
+                      ? 'border-teal-600/50 bg-teal-100 text-teal-900'
+                      : 'border-teal-400/55 bg-teal-500/20 text-teal-200'
+                    : 'futari-btn-secondary opacity-75'
+                }`}
+              >
+                {t('mahjong:open_ev_toggle_label')}
+              </button>
+            )}
             {onToggleShowEvPanel && (
               <button
                 type="button"
@@ -805,11 +850,77 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
         >
           {statusSummaryLine}
         </p>
+        {showInlineSolverOptions && onUpdateSettings && showEvPanel && (
+          <div className="flex flex-wrap items-center gap-2.5 border-b border-[var(--border-subtle)] pb-2 pt-1 text-[11px]">
+            <label className="inline-flex cursor-pointer items-center gap-1">
+              <input
+                type="checkbox"
+                checked={settings.deepTegawari}
+                onChange={(e) => onUpdateSettings({ deepTegawari: e.target.checked })}
+                className="rounded accent-emerald-500"
+              />
+              <span>{t('mahjong:tegawari_toggle')}</span>
+            </label>
+            <label
+              className="inline-flex cursor-pointer items-center gap-1"
+              title={t('mahjong:realistic_opt_furiten_hint')}
+            >
+              <input
+                type="checkbox"
+                checked={settings.realisticFuriten}
+                onChange={(e) => onUpdateSettings({ realisticFuriten: e.target.checked })}
+                className="rounded accent-sky-400"
+              />
+              <span>{t('mahjong:realistic_opt_furiten')}</span>
+            </label>
+            <label
+              className="inline-flex cursor-pointer items-center gap-1"
+              title={t('mahjong:realistic_opt_ron_hint')}
+            >
+              <input
+                type="checkbox"
+                checked={settings.realisticRon}
+                onChange={(e) => onUpdateSettings({ realisticRon: e.target.checked })}
+                className="rounded accent-sky-400"
+              />
+              <span>{t('mahjong:realistic_opt_ron')}</span>
+            </label>
+            {settings.realisticRon && (
+              <select
+                value={settings.realisticKRiichi}
+                onChange={(e) => onUpdateSettings({ realisticKRiichi: Number(e.target.value) })}
+                className="futari-select py-0 text-[11px] tabular-nums"
+                aria-label={t('mahjong:realistic_defense_label')}
+              >
+                <option value={1.8}>k=1.8</option>
+                <option value={2.0}>k=2.0</option>
+                <option value={2.2}>k=2.2</option>
+                <option value={2.5}>k=2.5</option>
+                <option value={3.0}>k=3.0</option>
+                <option value={4.0}>k=4.0</option>
+              </select>
+            )}
+            <label
+              className="inline-flex cursor-pointer items-center gap-1"
+              title={t('mahjong:realistic_opt_cutoff_hint')}
+            >
+              <input
+                type="checkbox"
+                checked={settings.realisticCutoff}
+                onChange={(e) => onUpdateSettings({ realisticCutoff: e.target.checked })}
+                className="rounded accent-sky-400"
+              />
+              <span>{t('mahjong:realistic_opt_cutoff')}</span>
+            </label>
+          </div>
+        )}
       </div>
 
       {!showEvPanel ? (
         <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-sm opacity-65">
-          {t('mahjong:ev_panel_hidden')}
+          {respectAssistThreshold && settings.assistEnabled
+            ? t('mahjong:ev_panel_hidden_precompute_body')
+            : t('mahjong:ev_panel_hidden')}
         </div>
       ) : !activeCoach ? (
         <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-sm opacity-65">

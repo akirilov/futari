@@ -821,8 +821,16 @@ impl RoundState {
             *w = mult.clamp(0.55, 1.65);
         }
 
-        base.table_ron_weights = Some(weights);
-        base.table_cutoff_bonus = cutoff_bonus.clamp(0.0, 0.14);
+        base.table_ron_weights = if base.realistic_ron {
+            Some(weights)
+        } else {
+            None
+        };
+        base.table_cutoff_bonus = if base.realistic_cutoff {
+            cutoff_bonus.clamp(0.0, 0.14)
+        } else {
+            0.0
+        };
         base
     }
 
@@ -2562,5 +2570,23 @@ mod tests {
             w_riichi[4]
         );
         assert!(real_vs_riichi.table_cutoff_bonus >= 0.04);
+
+        // Toggling realistic_ron / realistic_cutoff off suppresses the respective table adjustments
+        // while preserving user-selected solver flags (max_ev_shanten, allow_tegawari, cache cap).
+        let custom_base = EvOptions {
+            ev_model: EvModel::Realistic4p,
+            max_ev_shanten: 3,
+            allow_tegawari: true,
+            max_cache_states: 300_000,
+            realistic_ron: false,
+            realistic_cutoff: false,
+            ..EvOptions::default()
+        };
+        let custom_out = round.build_table_ev_options(2, custom_base);
+        assert!(custom_out.table_ron_weights.is_none());
+        assert_eq!(custom_out.table_cutoff_bonus, 0.0);
+        assert_eq!(custom_out.max_ev_shanten, 3);
+        assert!(custom_out.allow_tegawari);
+        assert_eq!(custom_out.max_cache_states, 300_000);
     }
 }

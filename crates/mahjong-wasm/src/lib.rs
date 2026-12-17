@@ -942,7 +942,39 @@ pub struct Coach4pRequest {
     pub round: RoundState,
     pub seat: u8,
     #[serde(default)]
+    pub options: Option<EvOptions>,
+    #[serde(default)]
     pub max_cache_states: Option<usize>,
+}
+
+/// Builds sanitized, table-aware `EvOptions` for `get_4p_coach_analysis_js` and
+/// `explain_4p_coach_yaku_js` so live tables and Log Review honor Solo-parity solver settings
+/// (`max_ev_shanten`, `allow_tegawari`, `max_cache_states`, `realistic_*`, `compute_open_ev`)
+/// while always staying in `EvModel::Realistic4p` (preserving `EvModel::Solo` isolation).
+fn build_coach_ev_options(
+    round: &RoundState,
+    seat: u8,
+    is_open: bool,
+    options: Option<EvOptions>,
+    fallback_cache_states: Option<usize>,
+) -> EvOptions {
+    let fallback_cap = fallback_cache_states
+        .unwrap_or(200_000)
+        .clamp(1, MAX_CACHE_STATES_CAP);
+    let mut base = options.unwrap_or_else(|| {
+        let mut d = EvOptions::default();
+        d.max_ev_shanten = 2;
+        d.max_cache_states = fallback_cap;
+        d.compute_open_ev = true;
+        d
+    });
+    base.ev_model = EvModel::Realistic4p;
+    if base.max_cache_states == 0 {
+        base.max_cache_states = fallback_cap;
+    }
+    sanitize_ev_options(&mut base);
+    base.compute_open_ev = base.compute_open_ev && !is_open;
+    round.build_table_ev_options(seat, base)
 }
 
 #[derive(Serialize)]
@@ -1036,22 +1068,14 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         }
     }
 
-    let cache_cap = req
-        .max_cache_states
-        .unwrap_or(15_000)
-        .min(MAX_CACHE_STATES_CAP);
-    let mut base_ev_opts = EvOptions::default();
-    base_ev_opts.ev_model = EvModel::Realistic4p;
-    base_ev_opts.max_ev_shanten = 2;
-    base_ev_opts.max_cache_states = cache_cap;
-    base_ev_opts.compute_open_ev = !st.is_open();
-    let ev_opts = round.build_table_ev_options(seat, base_ev_opts);
+    let ev_opts =
+        build_coach_ev_options(round, seat, st.is_open(), req.options, req.max_cache_states);
     let table_ron_weights = ev_opts.table_ron_weights.map(|w| w.to_vec());
     let table_cutoff_bonus = ev_opts.table_cutoff_bonus;
 
     let call_opts = CallEvalOptions {
-        max_open_shanten: 2,
-        max_open_states: cache_cap.min(12_000),
+        max_open_shanten: ev_opts.max_ev_shanten.clamp(-1, 3),
+        max_open_states: ev_opts.max_cache_states.min(40_000),
         defense_penalty_override: None,
     };
     let (vis_outside, vis_aka) = round.visible_outside_own_hand_and_melds(seat);
@@ -1110,7 +1134,7 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
                     push_fold = Some(evaluate_push_fold(&safety_model, &push_inputs, &safety_ctx));
                 }
                 // Evaluate Riichi vs. Dama / Pure Dama for ALL closed tenpai discard candidates
-                if !st.is_riichi() {
+                if !st.is_riichi() && ev_opts.max_ev_shanten >= 0 {
                     for cand in &res.candidates {
                         if cand.shanten != 0 {
                             continue;
@@ -1250,22 +1274,24 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
             } else {
                 CallFrom::from_relative_4p(delta)
             };
-            call_decision = Some(evaluate_call_decision(
-                &st.hand,
-                &st.melds,
-                tile,
-                from_seat,
-                &dora_inds,
-                &vo,
-                va,
-                discarded_mask,
-                turn,
-                kita_dora,
-                &rules,
-                &ev_opts,
-                &call_opts,
-                None,
-            ));
+            if ev_opts.max_ev_shanten >= 0 {
+                call_decision = Some(evaluate_call_decision(
+                    &st.hand,
+                    &st.melds,
+                    tile,
+                    from_seat,
+                    &dora_inds,
+                    &vo,
+                    va,
+                    discarded_mask,
+                    turn,
+                    kita_dora,
+                    &rules,
+                    &ev_opts,
+                    &call_opts,
+                    None,
+                ));
+            }
         }
         _ => {}
     }
@@ -1305,6 +1331,8 @@ pub struct Explain4pCoachYakuRequest {
     #[serde(default)]
     pub pure_dama: bool,
     #[serde(default)]
+    pub options: Option<EvOptions>,
+    #[serde(default)]
     pub max_cache_states: Option<usize>,
 }
 
@@ -1333,15 +1361,8 @@ pub fn explain_4p_coach_yaku_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let discarded_mask = st.discarded_mask();
     let turn = round.current_turn();
 
-    let cache_cap = req
-        .max_cache_states
-        .unwrap_or(15_000)
-        .min(MAX_CACHE_STATES_CAP);
-    let mut base_ev_opts = EvOptions::default();
-    base_ev_opts.ev_model = EvModel::Realistic4p;
-    base_ev_opts.max_ev_shanten = 2;
-    base_ev_opts.max_cache_states = cache_cap;
-    let ev_opts = round.build_table_ev_options(seat, base_ev_opts);
+    let ev_opts =
+        build_coach_ev_options(round, seat, st.is_open(), req.options, req.max_cache_states);
 
     if !st.is_open() {
         let ankans: Vec<u8> = st

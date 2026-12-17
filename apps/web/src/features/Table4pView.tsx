@@ -50,7 +50,12 @@ import {
   type TurnAction4p,
   type Wind,
 } from '../engine/types';
-import { upsertTableGame, type AppSettings, type StoredTableGame } from '../storage/db';
+import {
+  buildTableEvOptions,
+  upsertTableGame,
+  type AppSettings,
+  type StoredTableGame,
+} from '../storage/db';
 import { TileView } from '../components/TileView';
 import { TableCoachPanel } from '../components/TableCoachPanel';
 
@@ -133,14 +138,8 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const [cursorIdx, setCursorIdx] = useState<number>(13);
   const [busy, setBusy] = useState<boolean>(false);
   const [localShowCoach, setLocalShowCoach] = useState<boolean>(settings.showHints !== false);
-  const showCoach = onUpdateSettings ? settings.showHints !== false : localShowCoach;
-  const toggleShowCoach = useCallback(() => {
-    if (onUpdateSettings) {
-      onUpdateSettings({ showHints: settings.showHints === false });
-    } else {
-      setLocalShowCoach((v) => !v);
-    }
-  }, [onUpdateSettings, settings.showHints]);
+  const [manualEvDecisionKey, setManualEvDecisionKey] = useState<string | null>(null);
+  const showHints = onUpdateSettings ? settings.showHints !== false : localShowCoach;
   const [coach, setCoach] = useState<Coach4pAnalysis | null>(null);
   const [coachLoading, setCoachLoading] = useState<boolean>(false);
   const [recordedLog, setRecordedLog] = useState<ParsedGameLog | null>(null);
@@ -233,6 +232,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     async (len = matchLength, sanma = isSanmaTable) => {
       setBusy(true);
       setRiichiArmed(false);
+      setManualEvDecisionKey(null);
       setBranchLabel(null);
       setCoach(null);
       onClearBranchedLaunch();
@@ -302,6 +302,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     setHumanSeat(hs);
     setBranchLabel(branchedLaunch.label);
     setRiichiArmed(false);
+    setManualEvDecisionKey(null);
     // Branched rounds are temporary what-if playouts — do not overwrite saved match history
     gameMetaRef.current = null;
     recorderRef.current = null;
@@ -385,19 +386,96 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     };
   }, [botKind, busy, engine, humanSeat, matchState, needsBotStep, onNotify, recordStepTransition]);
 
-  // Run 4P Coach whenever it is the human's decision (turn or call window)
+  const decisionKey = useMemo(() => {
+    if (!round) return '';
+    const riverLens = round.seats
+      .slice(0, playerCount)
+      .map((s) => `${s.river.length}.${s.melds.length}.${s.kita_tiles?.length ?? 0}`)
+      .join('-');
+    return `t4p:${round.wall.seed}:${round.wall.live_cursor}:${round.wall.dead_wall_draws}:${riverLens}:${phase?.phase ?? 'none'}`;
+  }, [phase?.phase, playerCount, round]);
+
+  const isManualEvReveal = Boolean(
+    decisionKey && manualEvDecisionKey && manualEvDecisionKey === decisionKey,
+  );
+  const effectiveShowCoach = showHints || isManualEvReveal;
+
+  const toggleShowCoach = useCallback(() => {
+    if (effectiveShowCoach) {
+      setManualEvDecisionKey(null);
+      if (onUpdateSettings) {
+        onUpdateSettings({ showHints: false });
+      } else {
+        setLocalShowCoach(false);
+      }
+    } else if (onUpdateSettings) {
+      onUpdateSettings({ showHints: true });
+    } else {
+      setLocalShowCoach(true);
+    }
+  }, [effectiveShowCoach, onUpdateSettings]);
+
+  const coachOptionsSig = useMemo(
+    () =>
+      JSON.stringify([
+        settings.assistEnabled,
+        settings.assistShantenThreshold,
+        settings.deepTegawari,
+        settings.maxCacheStates,
+        settings.realisticFuriten,
+        settings.realisticRon,
+        settings.realisticCutoff,
+        settings.realisticKRiichi,
+        settings.realisticKDama,
+        settings.realisticIppatsuKeep,
+        settings.realisticWaitWeights,
+        settings.realisticSeatAdjustments,
+        settings.showOpenEvStats !== false,
+        isManualEvReveal,
+      ]),
+    [
+      isManualEvReveal,
+      settings.assistEnabled,
+      settings.assistShantenThreshold,
+      settings.deepTegawari,
+      settings.maxCacheStates,
+      settings.realisticCutoff,
+      settings.realisticFuriten,
+      settings.realisticIppatsuKeep,
+      settings.realisticKDama,
+      settings.realisticKRiichi,
+      settings.realisticRon,
+      settings.realisticSeatAdjustments,
+      settings.realisticWaitWeights,
+      settings.showOpenEvStats,
+    ],
+  );
+
+  // Run 4P Coach whenever it is the human's decision (turn or call window), honoring Solo-parity
+  // Auto-Assist, shanten threshold, Deep Tegawari, and Realistic calibration settings.
   useEffect(() => {
-    if (!isActive || !showCoach || !round || (!isHumanTurn && !isHumanCallWindow)) {
-      if (!showCoach) setCoach(null);
+    if (!isActive || !round || (!isHumanTurn && !isHumanCallWindow)) {
       return;
     }
+    if (!effectiveShowCoach && !settings.assistEnabled) {
+      engine.cancelAnalysis();
+      setCoach(null);
+      setCoachLoading(false);
+      return;
+    }
+    const maxEvShanten = isManualEvReveal
+      ? 3
+      : !settings.assistEnabled
+        ? -1
+        : settings.assistShantenThreshold;
+    const options = buildTableEvOptions(settings, maxEvShanten);
     const reqId = ++coachReqIdRef.current;
     setCoachLoading(true);
     void engine
       .get4pCoachAnalysis({
         round,
         seat: humanSeat,
-        max_cache_states: 12_000,
+        options,
       })
       .then((res) => {
         if (coachReqIdRef.current === reqId) {
@@ -410,7 +488,18 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           setCoachLoading(false);
         }
       });
-  }, [engine, humanSeat, isActive, isHumanCallWindow, isHumanTurn, round, showCoach]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `coachOptionsSig` tracks every EV field read from `settings`
+  }, [
+    coachOptionsSig,
+    effectiveShowCoach,
+    engine,
+    humanSeat,
+    isActive,
+    isHumanCallWindow,
+    isHumanTurn,
+    isManualEvReveal,
+    round,
+  ]);
 
   const handleTurnAction = useCallback(
     async (action: TurnAction4p) => {
@@ -463,6 +552,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     setCoach(null);
     setCoachLoading(false);
     setRiichiArmed(false);
+    setManualEvDecisionKey(null);
     try {
       const res = await engine.advance4pMatchRound({
         match_state: matchState,
@@ -522,8 +612,8 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
 
   // Floating tile ratings on the player's hand matching Solo Trainer (`PlayView`) 1:1
   const handAssistByTile = useMemo(
-    () => (showCoach && isHumanTurn ? buildHandTileAssistMap(coach) : new Map()),
-    [coach, isHumanTurn, showCoach],
+    () => (effectiveShowCoach && isHumanTurn ? buildHandTileAssistMap(coach) : new Map()),
+    [coach, effectiveShowCoach, isHumanTurn],
   );
 
   const legalTurnActions = useMemo(
@@ -573,6 +663,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
       pureDama?: boolean,
     ): Promise<DiscardYakuBreakdown> => {
       if (!round) throw new Error('No active round');
+      const maxEvShanten = Math.max(3, settings.assistShantenThreshold);
       return engine.explain4pCoachYaku({
         round,
         seat: humanSeat,
@@ -580,20 +671,16 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         tile,
         force_dama: forceDama ?? null,
         pure_dama: Boolean(pureDama),
-        max_cache_states: 12_000,
+        options: buildTableEvOptions(settings, maxEvShanten),
       });
     },
-    [engine, humanSeat, round],
+    [engine, humanSeat, round, settings],
   );
 
   const coachContextKey = useMemo(() => {
-    if (!round) return 'empty';
-    const riverLens = round.seats
-      .slice(0, playerCount)
-      .map((s) => `${s.river.length}.${s.melds.length}.${s.kita_tiles?.length ?? 0}`)
-      .join('-');
-    return `t4p:${round.wall.seed}:${round.wall.live_cursor}:${round.wall.dead_wall_draws}:${riverLens}:${phase?.phase ?? 'none'}`;
-  }, [phase?.phase, playerCount, round]);
+    if (!decisionKey) return 'empty';
+    return `${decisionKey}:${coachOptionsSig}`;
+  }, [coachOptionsSig, decisionKey]);
 
   const seatWindLabels = useMemo(() => {
     if (!round) return ['East', 'South', 'West', 'North'];
@@ -641,7 +728,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         </div>
 
         {/* Threat summary chip when Coach is visible */}
-        {showCoach && threat && (threat.is_riichi || threat.open_melds_count > 0) && (
+        {effectiveShowCoach && threat && (threat.is_riichi || threat.open_melds_count > 0) && (
           <div className="mb-1.5 flex flex-wrap gap-1 text-[10px]">
             <span
               className={`rounded border px-1.5 py-0.5 font-semibold ${
@@ -786,6 +873,16 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
       if (keyLower === 'h') {
         e.preventDefault();
         toggleShowCoach();
+        return;
+      }
+
+      if (keyLower === 'a' && onUpdateSettings) {
+        e.preventDefault();
+        const next = !settings.assistEnabled;
+        if (!next) {
+          setManualEvDecisionKey(null);
+        }
+        onUpdateSettings({ assistEnabled: next });
         return;
       }
 
@@ -965,10 +1062,12 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     matchState,
     normalDiscardTileKeys,
     onNotify,
+    onUpdateSettings,
     phase?.phase,
     riichiArmed,
     riichiLegalTileKeys,
     round,
+    settings.assistEnabled,
     t,
     toggleShowCoach,
   ]);
@@ -1480,7 +1579,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                               isLastDrawn ? 'ms-1.5 sm:ms-3 max-[460px]:ms-0' : ''
                             }`}
                           >
-                            {showCoach && hasActiveThreat && safety && (
+                            {effectiveShowCoach && hasActiveThreat && safety && (
                               <span
                                 title={
                                   safetyTagKey
@@ -1608,15 +1707,21 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                     )}
                   </div>
 
-                  {/* Persistent Bottom Action Bar below Hand (matching PlayView 1:1) */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+                  {/* Persistent Bottom Action Bar & Assist/EV Controls (matching PlayView 1:1) */}
+                  <div className="space-y-2.5 border-t border-white/10 pt-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => {
-                          if (!showCoach) toggleShowCoach();
+                          if (decisionKey) {
+                            setManualEvDecisionKey(decisionKey);
+                          }
                         }}
-                        disabled={showCoach}
+                        disabled={
+                          (!isHumanTurn && !isHumanCallWindow) ||
+                          busy ||
+                          humanSeatState.riichi_turn != null
+                        }
                         className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-45"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
@@ -1697,6 +1802,107 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {/* Assist & EV Controls (1:1 parity with Solo Trainer PlayView) */}
+                    {onUpdateSettings && (
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <label
+                          className="inline-flex cursor-pointer items-center gap-1.5"
+                          title={t('mahjong:assist_toggle_tooltip')}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={settings.assistEnabled}
+                            onChange={(e) => {
+                              const next = e.target.checked;
+                              if (!next) {
+                                setManualEvDecisionKey(null);
+                              }
+                              onUpdateSettings({ assistEnabled: next });
+                            }}
+                            className="rounded accent-emerald-500"
+                          />
+                          <span>{t('mahjong:assist_toggle')} (A)</span>
+                        </label>
+
+                        <label className="inline-flex items-center gap-1.5">
+                          <span className={settings.assistEnabled ? 'opacity-75' : 'opacity-40'}>
+                            ≤
+                          </span>
+                          <select
+                            value={settings.assistShantenThreshold}
+                            disabled={!settings.assistEnabled}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                assistShantenThreshold: Number(e.target.value),
+                              })
+                            }
+                            className="futari-select text-xs disabled:opacity-45"
+                            aria-label={t('mahjong:assist_threshold')}
+                          >
+                            <option value={0}>{t('mahjong:status_shanten', { count: 0 })}</option>
+                            <option value={1}>{t('mahjong:status_shanten', { count: 1 })}</option>
+                            <option value={2}>{t('mahjong:status_shanten', { count: 2 })}</option>
+                            <option value={3}>{t('mahjong:status_shanten', { count: 3 })}</option>
+                          </select>
+                        </label>
+
+                        <label className="inline-flex cursor-pointer items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={settings.deepTegawari}
+                            onChange={(e) => onUpdateSettings({ deepTegawari: e.target.checked })}
+                            className="rounded accent-emerald-500"
+                          />
+                          <span>{t('mahjong:tegawari_toggle')}</span>
+                        </label>
+
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <label
+                            className="inline-flex cursor-pointer items-center gap-1.5"
+                            title={t('mahjong:realistic_opt_furiten_hint')}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={settings.realisticFuriten}
+                              onChange={(e) =>
+                                onUpdateSettings({ realisticFuriten: e.target.checked })
+                              }
+                              className="rounded accent-sky-400"
+                            />
+                            <span>{t('mahjong:realistic_opt_furiten')}</span>
+                          </label>
+
+                          <label
+                            className="inline-flex cursor-pointer items-center gap-1.5"
+                            title={t('mahjong:realistic_opt_ron_hint')}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={settings.realisticRon}
+                              onChange={(e) => onUpdateSettings({ realisticRon: e.target.checked })}
+                              className="rounded accent-sky-400"
+                            />
+                            <span>{t('mahjong:realistic_opt_ron')}</span>
+                          </label>
+
+                          <label
+                            className="inline-flex cursor-pointer items-center gap-1.5"
+                            title={t('mahjong:realistic_opt_cutoff_hint')}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={settings.realisticCutoff}
+                              onChange={(e) =>
+                                onUpdateSettings({ realisticCutoff: e.target.checked })
+                              }
+                              className="rounded accent-sky-400"
+                            />
+                            <span>{t('mahjong:realistic_opt_cutoff')}</span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1711,8 +1917,9 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           settings={settings}
           coach={coach}
           loading={coachLoading}
-          showEvPanel={showCoach}
+          showEvPanel={effectiveShowCoach}
           onToggleShowEvPanel={toggleShowCoach}
+          respectAssistThreshold
           contextKey={coachContextKey}
           onExplainYaku={handleExplainCoachYaku}
           onSelectDiscard={

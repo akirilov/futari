@@ -186,6 +186,27 @@ export function buildEvOptions(
   };
 }
 
+/**
+ * Builds consistent `EvOptions` for live 4P/3P tables (`Table4pView`) and `LogReviewView`.
+ * Mirrors `buildEvOptions` (`deepTegawari`, `maxCacheStates`, `realistic_*`, `showOpenEvStats`)
+ * while always staying in `realistic_4p` on a normal deck so Classic Solo stays isolated.
+ */
+export function buildTableEvOptions(
+  settings: AppSettings,
+  maxEvShanten: number,
+  maxCacheStates?: number,
+): EvOptions {
+  return buildEvOptions(
+    {
+      ...settings,
+      evModel: 'realistic_4p',
+      rules: { ...settings.rules, mode: 'normal' },
+    },
+    maxEvShanten,
+    maxCacheStates,
+  );
+}
+
 class FutariDB extends Dexie {
   profiles!: Table<UserProfile, string>;
   hands!: Table<HandRecord, number>;

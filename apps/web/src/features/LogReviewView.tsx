@@ -49,6 +49,7 @@ import {
   type Wind,
 } from '../engine/types';
 import {
+  buildTableEvOptions,
   deleteTableGame,
   listTableGames,
   type AppSettings,
@@ -324,7 +325,37 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [isActive, snapshots.length]);
 
-  // Run 4P Coach at active snapshot
+  const coachOptionsSig = useMemo(
+    () =>
+      JSON.stringify([
+        settings.deepTegawari,
+        settings.maxCacheStates,
+        settings.realisticFuriten,
+        settings.realisticRon,
+        settings.realisticCutoff,
+        settings.realisticKRiichi,
+        settings.realisticKDama,
+        settings.realisticIppatsuKeep,
+        settings.realisticWaitWeights,
+        settings.realisticSeatAdjustments,
+        settings.showOpenEvStats !== false,
+      ]),
+    [
+      settings.deepTegawari,
+      settings.maxCacheStates,
+      settings.realisticCutoff,
+      settings.realisticFuriten,
+      settings.realisticIppatsuKeep,
+      settings.realisticKDama,
+      settings.realisticKRiichi,
+      settings.realisticRon,
+      settings.realisticSeatAdjustments,
+      settings.realisticWaitWeights,
+      settings.showOpenEvStats,
+    ],
+  );
+
+  // Run 4P Coach at active snapshot (evaluates up to 3-shanten matching HandReviewView)
   useEffect(() => {
     if (!isActive || !showCoach || !activeSnap) {
       if (!showCoach || !activeSnap) setCoach(null);
@@ -338,7 +369,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
       .get4pCoachAnalysis({
         round: activeSnap.round_state,
         seat: activeSnap.actor,
-        max_cache_states: 12_000,
+        options: buildTableEvOptions(settings, 3),
       })
       .then((res) => {
         if (coachReqRef.current === reqId) {
@@ -351,7 +382,8 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
           setCoachLoading(false);
         }
       });
-  }, [activeSnap, engine, isActive, showCoach]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `coachOptionsSig` tracks every EV field read from `settings`
+  }, [activeSnap, coachOptionsSig, engine, isActive, showCoach]);
 
   const handlePlayOutFromHere = async () => {
     if (!activeSnap) return;
@@ -451,16 +483,16 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
         tile,
         force_dama: forceDama ?? null,
         pure_dama: Boolean(pureDama),
-        max_cache_states: 12_000,
+        options: buildTableEvOptions(settings, 3),
       });
     },
-    [activeSnap, engine],
+    [activeSnap, engine, settings],
   );
 
   const coachContextKey = useMemo(() => {
     if (!activeSnap) return 'log-empty';
-    return `log:${selectedKyokuIdx}:${activeSnap.turn_index}:${activeSnap.actor}:${activeSnap.kind.kind}`;
-  }, [activeSnap, selectedKyokuIdx]);
+    return `log:${selectedKyokuIdx}:${activeSnap.turn_index}:${activeSnap.actor}:${activeSnap.kind.kind}:${coachOptionsSig}`;
+  }, [activeSnap, coachOptionsSig, selectedKyokuIdx]);
 
   const activeActorAssistByTile = useMemo(
     () => (showCoach ? buildHandTileAssistMap(coach) : new Map()),
@@ -1003,6 +1035,8 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                 loading={coachLoading}
                 showEvPanel={showCoach}
                 onToggleShowEvPanel={() => setShowCoach((v) => !v)}
+                onUpdateSettings={onUpdateSettings}
+                showInlineSolverOptions
                 contextKey={coachContextKey}
                 onExplainYaku={handleExplainCoachYaku}
                 onToggleOpenEvStats={

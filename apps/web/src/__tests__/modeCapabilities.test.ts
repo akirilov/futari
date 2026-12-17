@@ -7,6 +7,7 @@ import {
 import { RULES_PRESETS, type HandRecord } from '../engine/types';
 import {
   buildEvOptions,
+  buildTableEvOptions,
   DEFAULT_SETTINGS,
   effectiveEvModel,
   exportHandsToCsv,
@@ -107,6 +108,28 @@ describe('modeCapabilities & Classic isolation', () => {
 
     const huge = buildEvOptions(makeSettings({ maxCacheStates: 5_000_000 }), 3);
     expect(huge.max_cache_states).toBe(1_000_000);
+  });
+
+  it('builds unified table EvOptions honoring 3-shanten, Deep Tegawari, and Realistic flags', () => {
+    const custom = makeSettings({
+      evModel: 'solo', // even if Solo Trainer is in Classic/Chinitsu, live 4P/3P tables stay realistic_4p
+      rules: { ...RULES_PRESETS.mahjong_soul, mode: 'chinitsu' },
+      deepTegawari: true,
+      maxCacheStates: 300_000,
+      realisticFuriten: false,
+      realisticRon: false,
+      realisticCutoff: true,
+      showOpenEvStats: false,
+    });
+    const tableOpts = buildTableEvOptions(custom, 3);
+    expect(tableOpts.ev_model).toBe('realistic_4p');
+    expect(tableOpts.max_ev_shanten).toBe(3);
+    expect(tableOpts.allow_tegawari).toBe(true);
+    expect(tableOpts.max_cache_states).toBe(300_000);
+    expect(tableOpts.realistic_furiten).toBe(false);
+    expect(tableOpts.realistic_ron).toBe(false);
+    expect(tableOpts.realistic_cutoff).toBe(true);
+    expect(tableOpts.compute_open_ev).toBe(false);
   });
 
   it('exports extended HandRecord metadata cleanly to CSV with formula neutralization', () => {
