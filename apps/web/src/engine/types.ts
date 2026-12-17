@@ -804,7 +804,7 @@ export type CalledMeld =
   | { kind: 'kakan'; tile: number; from: CallFrom; red_count: number };
 
 export type SafetyCategory =
-  'genbutsu' | 'very_safe' | 'safe' | 'moderate' | 'dangerous' | 'very_dangerous';
+  'absolute_safe' | 'very_safe' | 'moderate_safe' | 'risky' | 'dangerous';
 
 export interface FlushBias {
   suit: number;

@@ -532,6 +532,15 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                     <span className="opacity-75">
                       {t('mahjong:log_saved_rounds', { count: game.log.kyokus.length })}
                     </span>
+                    {!game.completed && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          isLight ? 'bg-amber-100 text-amber-900' : 'bg-amber-500/20 text-amber-200'
+                        }`}
+                      >
+                        {t('mahjong:log_saved_in_progress')}
+                      </span>
+                    )}
                     <span className="font-mono font-bold tabular-nums">
                       {yourScore.toLocaleString()} pts
                     </span>

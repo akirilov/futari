@@ -90,6 +90,7 @@ describe('LiveRoundRecorder', () => {
   it('records 4P Riichi discard, reach_accepted, draw, and Tsumo into a finalized ParsedKyoku', () => {
     const r0 = makeRound(false);
     const rec = new LiveRoundRecorder(r0, 0);
+    expect(rec.hasActions()).toBe(false);
 
     // Seat 0 declares Riichi and discards 1m (tedashi)
     const r1 = cloneRound(r0);
@@ -108,6 +109,9 @@ describe('LiveRoundRecorder', () => {
       chankan_is_ankan: false,
     };
     expect(rec.recordTransition(r0, r1)).toBeNull();
+    expect(rec.hasActions()).toBe(true);
+    const partial = rec.snapshotInProgress(r1);
+    expect(eventTypes(partial.events)).toEqual(['start_kyoku', 'tsumo', 'reach', 'dahai']);
 
     // Everyone passes -> reach_accepted + Seat 1 draws 5pr
     const r2 = cloneRound(r1);

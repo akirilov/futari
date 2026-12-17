@@ -84,17 +84,22 @@ function seatWindFor(seat: number, dealer: number, playerCount = 4): Wind {
 }
 
 function safetyBadgeStyle(safety: TileSafety, isLight: boolean): string {
-  if (safety.category === 'genbutsu' || safety.deal_in_prob <= 0.0005) {
+  if (safety.category === 'absolute_safe' || safety.deal_in_prob <= 0.0005) {
     return isLight
       ? 'bg-emerald-100 text-emerald-900 border-emerald-500/50'
       : 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50';
   }
-  if (safety.category === 'very_safe' || safety.category === 'safe') {
+  if (safety.category === 'very_safe') {
     return isLight
       ? 'bg-teal-100 text-teal-900 border-teal-500/40'
       : 'bg-teal-500/20 text-teal-200 border-teal-400/40';
   }
-  if (safety.category === 'moderate') {
+  if (safety.category === 'moderate_safe') {
+    return isLight
+      ? 'bg-sky-100 text-sky-900 border-sky-500/45'
+      : 'bg-sky-500/20 text-sky-200 border-sky-400/45';
+  }
+  if (safety.category === 'risky') {
     return isLight
       ? 'bg-amber-100 text-amber-900 border-amber-500/50'
       : 'bg-amber-500/20 text-amber-200 border-amber-400/50';
@@ -148,7 +153,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     length: MatchLength;
     botKind: BotKind;
     humanSeat: number;
-    kyokus: ParsedKyoku[];
+    completedKyokus: ParsedKyoku[];
   } | null>(null);
   const recorderRef = useRef<LiveRoundRecorder | null>(null);
   const prevRoundRef = useRef<RoundState4p | null>(null);
@@ -162,7 +167,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
       length: ms.length,
       botKind: bk,
       humanSeat: hs,
-      kyokus: [],
+      completedKyokus: [],
     };
     recorderRef.current = new LiveRoundRecorder(ms.round, 0);
     prevRoundRef.current = ms.round;
@@ -176,17 +181,27 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
       const meta = gameMetaRef.current;
       prevRoundRef.current = nextMs.round;
       if (!prev || !rec || !meta) return;
-      const completedKyoku = rec.recordTransition(prev, nextMs.round);
-      if (!completedKyoku) return;
 
-      meta.kyokus = [...meta.kyokus, completedKyoku];
+      const completedKyoku = rec.recordTransition(prev, nextMs.round);
+      if (completedKyoku) {
+        meta.completedKyokus = [...meta.completedKyokus, completedKyoku];
+      }
+
+      // Persist both completed rounds and active partially-played rounds (once >= 1 action occurs)
+      const kyokus: ParsedKyoku[] = completedKyoku
+        ? [...meta.completedKyokus]
+        : rec.hasActions()
+          ? [...meta.completedKyokus, rec.snapshotInProgress(nextMs.round)]
+          : [...meta.completedKyokus];
+      if (kyokus.length === 0) return;
+
       const names: [string, string, string, string] = ['COM 1', 'COM 2', 'COM 3', 'COM 4'];
       names[meta.humanSeat % (meta.sanma ? 3 : 4)] = t('mahjong:table4p_you');
       const log: ParsedGameLog = {
         format: 'futari_recorded',
         player_names: names,
         rules: nextMs.rules,
-        kyokus: meta.kyokus,
+        kyokus,
       };
       setRecordedLog(log);
       const stored: StoredTableGame = {
@@ -454,7 +469,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
       if (res.continued && gameMetaRef.current) {
         recorderRef.current = new LiveRoundRecorder(
           res.match_state.round,
-          gameMetaRef.current.kyokus.length,
+          gameMetaRef.current.completedKyokus.length,
         );
         prevRoundRef.current = res.match_state.round;
       } else if (!res.continued && gameMetaRef.current && recordedLog) {
@@ -989,6 +1004,16 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {recordedLog && onReviewLog && (
+            <button
+              type="button"
+              onClick={() => onReviewLog(recordedLog, Math.max(0, recordedLog.kyokus.length - 1))}
+              className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span>{t('mahjong:table4p_review_log')}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowCoach((v) => !v)}

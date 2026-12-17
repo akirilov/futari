@@ -322,6 +322,7 @@ While Phase 1 (open-meld scoring & open-call EV) and Phase 2 (discard safety & p
 | `HOUOU_NON_RYANMEN_BASE_BY_RANK` | `2.6% / 4.3% / 5.2% / 3.0%` | `crates/mahjong-core/src/safety.rs` | Published Houou non-ryanmen deal-in baseline by rank (`1/9`, `2/8`, `3/7`, `4/5/6`) |
 | `HOUOU_KO_RIICHI_AVG_COST` / `HOUOU_OYA_RIICHI_AVG_COST` | `6,650` / `9,500` pts | `crates/mahjong-core/src/safety.rs` | Published Houou average Riichi deal-in payouts (non-dealer / dealer) |
 | `HOUOU_KO_OPEN_AVG_COST` / `HOUOU_OYA_OPEN_AVG_COST` | `3,788` / `5,682` pts | `crates/mahjong-core/src/safety.rs` | Published Houou average open-hand payouts (non-dealer / dealer) |
+| `HOUOU_SOTOGAWA_EARLY_*` / `HOUOU_SOTOGAWA_MID_*` | `0.55×/0.75×` (T1–4), `0.72×/0.86×` (T5–6) | `crates/mahjong-core/src/safety.rs` | Published Houou early-row Sotogawa (外側) ryanmen & narrow-wait risk discounts outside pre-Riichi `2/3/4` or `6/7/8` discards (excludes early `5` per Chanta/ura-suji data) |
 
 ---
 

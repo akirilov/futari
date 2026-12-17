@@ -349,6 +349,46 @@ export class LiveRoundRecorder {
     return null;
   }
 
+  /** Returns true once at least one discard, call, Kita, or Kan has been recorded beyond initial deal/draw. */
+  hasActions(): boolean {
+    return this.events.some(
+      (ev) =>
+        ev.type === 'dahai' ||
+        ev.type === 'chi' ||
+        ev.type === 'pon' ||
+        ev.type === 'daiminkan' ||
+        ev.type === 'ankan' ||
+        ev.type === 'kakan' ||
+        ev.type === 'nukidora' ||
+        ev.type === 'hora' ||
+        ev.type === 'ryukyoku',
+    );
+  }
+
+  /**
+   * Produces a non-finalized `ParsedKyoku` snapshot of an in-progress round so partially-played
+   * games can be saved to IndexedDB and replayed immediately in `LogReviewView`.
+   */
+  snapshotInProgress(currentRound: RoundState4p): ParsedKyoku {
+    return {
+      index: this.kyokuIndex,
+      round_wind: this.roundWind,
+      kyoku_number: this.kyokuNumber,
+      dealer: this.dealer,
+      honba: this.honba,
+      kyotaku: this.kyotaku,
+      start_scores: [...this.startScores],
+      end_scores: [
+        currentRound.seats[0].score,
+        currentRound.seats[1].score,
+        currentRound.seats[2].score,
+        currentRound.seats[3].score,
+      ],
+      dora_markers: [...this.doraMarkers],
+      events: [...this.events],
+    };
+  }
+
   private finalize(endRound: RoundState4p): ParsedKyoku {
     this.finalized = true;
     this.events.push({ type: 'end_kyoku' });

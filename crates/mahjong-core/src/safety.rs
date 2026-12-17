@@ -52,6 +52,17 @@ pub const HOUOU_NON_RYANMEN_BASE_BY_RANK: [f64; 9] = [
     0.026, 0.043, 0.052, 0.030, 0.030, 0.030, 0.052, 0.043, 0.026,
 ];
 
+/// `[Published Houou]` Early Sotogawa (外側 — outer tiles outside a first-row `2/3/4` or `6/7/8`
+/// discard before Riichi) discount multipliers calibrated to Tenhou Houou Sotogawa tables
+/// (NPMahjong / Miinin / *Path of Houou*):
+/// - Turns 1–4 (`river_idx < 4`): strong shape-elimination signal (`0.55×` ryanmen, `0.75×` narrow).
+/// - Turns 5–6 (`river_idx 4..6`): decaying late-first-row signal (`0.72×` ryanmen, `0.86×` narrow).
+/// - Early `5` is intentionally excluded due to empirical Chanta/ura-suji behavior.
+pub const HOUOU_SOTOGAWA_EARLY_RYANMEN_MULT: f64 = 0.55;
+pub const HOUOU_SOTOGAWA_EARLY_NON_RYANMEN_MULT: f64 = 0.75;
+pub const HOUOU_SOTOGAWA_MID_RYANMEN_MULT: f64 = 0.72;
+pub const HOUOU_SOTOGAWA_MID_NON_RYANMEN_MULT: f64 = 0.86;
+
 /// `[Published Houou]` Non-dealer / Dealer average winning payouts (pts) for Riichi & Open hands.
 pub const HOUOU_KO_RIICHI_AVG_COST: f64 = 6_650.0;
 pub const HOUOU_OYA_RIICHI_AVG_COST: f64 = 9_500.0;
@@ -490,6 +501,75 @@ fn detect_flush_bias(opp: &OpponentPublicState) -> Option<FlushBias> {
     None
 }
 
+/// Formats a suited tile kind (`0..27`) concisely (e.g., `"3m"`, `"6s"`) for safety reason tags.
+#[inline]
+fn short_suited_label(kind: usize) -> String {
+    let suit_ch = match tile_suit(kind) {
+        0 => 'm',
+        1 => 'p',
+        _ => 's',
+    };
+    format!("{}{}", tile_rank(kind) + 1, suit_ch)
+}
+
+/// Detects whether suited tile `tile_kind` (`0..27`) qualifies as **Early Sotogawa (外側)**
+/// against `opp`: strictly outside a first-row (`turns 1..=6`, pre-Riichi, non-declaration)
+/// discard of `2/3/4` (low side -> protects `1..rank`) or `6/7/8` (high side -> protects
+/// `rank..9`). Early `5` is intentionally excluded per published Houou empirical data.
+///
+/// Returns `Some((anchor_turn_1based, anchor_kind, ryanmen_mult, non_ryanmen_mult))` for the
+/// earliest (strongest) qualifying discard in the opponent's first row.
+fn detect_early_sotogawa(
+    tile_kind: usize,
+    opp: &OpponentPublicState,
+    rules: &Rules,
+) -> Option<(u8, usize, f64, f64)> {
+    if is_honor(tile_kind) || !rules.allows_kind(tile_kind) {
+        return None;
+    }
+    let suit = tile_suit(tile_kind);
+    let rank = tile_rank(tile_kind);
+    // Only outer tiles (`1/2/3` or `7/8/9`) can be Sotogawa; middle `4/5/6` cannot.
+    if (3..=5).contains(&rank) {
+        return None;
+    }
+
+    for (idx, d) in opp.river.iter().enumerate().take(6) {
+        let turn_1based = (idx as u8) + 1;
+        // Riichi declaration tile and post-Riichi discards never count as early Sotogawa
+        if d.is_riichi_decl || opp.riichi_turn.is_some_and(|rt| turn_1based >= rt) {
+            continue;
+        }
+        let dk = d.kind as usize;
+        if dk >= NUM_TILES || is_honor(dk) || tile_suit(dk) != suit {
+            continue;
+        }
+        let r_d = tile_rank(dk);
+        let qualifies = if rank <= 2 {
+            // Low-side Sotogawa: early `2` -> `1`; early `3` -> `1/2`; early `4` -> `1/2/3`
+            r_d > rank && r_d <= 3
+        } else {
+            // High-side Sotogawa: early `8` -> `9`; early `7` -> `8/9`; early `6` -> `7/8/9`
+            r_d < rank && r_d >= 5
+        };
+        if qualifies {
+            let (rm_mult, nrm_mult) = if idx < 4 {
+                (
+                    HOUOU_SOTOGAWA_EARLY_RYANMEN_MULT,
+                    HOUOU_SOTOGAWA_EARLY_NON_RYANMEN_MULT,
+                )
+            } else {
+                (
+                    HOUOU_SOTOGAWA_MID_RYANMEN_MULT,
+                    HOUOU_SOTOGAWA_MID_NON_RYANMEN_MULT,
+                )
+            };
+            return Some((turn_1based, dk, rm_mult, nrm_mult));
+        }
+    }
+    None
+}
+
 /// Checks if `tile_kind` is a visible dora tile or a red-five-capable 5-tile (when akadora ON).
 #[inline]
 fn is_dora_tile(tile_kind: usize, dora_indicators: &[u8], sanma: bool) -> bool {
@@ -760,7 +840,15 @@ impl SafetyModel for HououBayesianSafetyModel {
             non_ryanmen_prob *= 0.60;
         }
 
-        let mut prob = ryanmen_prob + non_ryanmen_prob;
+        // Early Sotogawa (外側): outer tile outside an early first-row `2/3/4` or `6/7/8` discard
+        let sotogawa_hit = detect_early_sotogawa(k, opp, ctx.rules);
+        let mut eff_ryanmen_prob = ryanmen_prob;
+        if let Some((_, _, rm_mult, nrm_mult)) = sotogawa_hit {
+            eff_ryanmen_prob *= rm_mult;
+            non_ryanmen_prob *= nrm_mult;
+        }
+
+        let mut prob = eff_ryanmen_prob + non_ryanmen_prob;
 
         // Classify primary human-readable safety reason
         let is_middle = (3..=5).contains(&rank);
@@ -792,10 +880,18 @@ impl SafetyModel for HououBayesianSafetyModel {
                 "One-Chance ({}/{} suji left)",
                 live_suji_cnt, total_suji_cnt
             ));
-        } else {
+        } else if sotogawa_hit.is_none() {
             reasons.push(format!(
                 "Non-Suji ({}/{} suji left)",
                 live_suji_cnt, total_suji_cnt
+            ));
+        }
+
+        if let Some((soto_turn, anchor_kind, _, _)) = sotogawa_hit {
+            reasons.push(format!(
+                "Early Sotogawa (outside T{} {})",
+                soto_turn,
+                short_suited_label(anchor_kind)
             ));
         }
 
@@ -1311,6 +1407,101 @@ mod tests {
             "Flush suit 5m ({:.4}) must be vastly more dangerous than off-suit 5p ({:.4})",
             s_man.deal_in_prob,
             s_pin.deal_in_prob
+        );
+    }
+
+    #[test]
+    fn test_early_sotogawa_reduces_deal_in_and_respects_turn_decay_and_early_5_exception() {
+        let rules = Rules::mahjong_soul();
+        let model = HououBayesianSafetyModel;
+        // Opponent 1 river:
+        // T1: 4m (3) -> low sotogawa for 1m/2m/3m (1m also suji!)
+        // T2: 6s (23) -> high sotogawa for 7s/8s/9s (9s also suji!)
+        // T3: East (27)
+        // T4: South (28)
+        // T5: 3p (11) -> late-row-1 sotogawa for 1p/2p (weaker than T1/T2, both musuji!)
+        // T6: West (29)
+        // T7: North (30)
+        // T8 (Riichi decl): 7m (6) -> row-2 + Riichi decl MUST NOT trigger sotogawa for 8m/9m
+        let opp = make_riichi_opponent(1, false, &[3, 23, 27, 28, 11, 29, 30, 6], 0);
+        let mut vis = [0u8; NUM_TILES];
+        for d in &opp.river {
+            vis[d.kind as usize] = 1;
+        }
+        let ctx = TableSafetyContext {
+            turn: 9,
+            self_is_dealer: false,
+            visible_counts: vis,
+            table_visible_counts: vis,
+            dora_indicators: &[31], // White -> Green dora (neutral for suits)
+            opponents: &[opp],
+            rules: &rules,
+        };
+
+        let s_2m = model.evaluate_tile_safety(1, &ctx); // Musuji + T1 4m sotogawa (strong)
+        let s_2p = model.evaluate_tile_safety(10, &ctx); // Musuji + T5 3p sotogawa (mid)
+        let s_2s = model.evaluate_tile_safety(19, &ctx); // Raw musuji 2s (no sotogawa)
+        let s_8s = model.evaluate_tile_safety(25, &ctx); // Musuji + T2 6s high-side sotogawa (strong)
+        let s_8m = model.evaluate_tile_safety(7, &ctx); // Outside T8 Riichi-decl 7m (NO sotogawa)
+        let s_1m = model.evaluate_tile_safety(0, &ctx); // Suji + T1 4m sotogawa
+        let s_4m = model.evaluate_tile_safety(3, &ctx); // Genbutsu
+
+        assert_eq!(s_4m.deal_in_prob, 0.0);
+        assert!(
+            s_2m.reasons.iter().any(|r| r.contains("Early Sotogawa")),
+            "2m outside T1 4m must carry Early Sotogawa reason: {:?}",
+            s_2m.reasons
+        );
+        assert!(
+            s_8s.reasons.iter().any(|r| r.contains("Early Sotogawa")),
+            "8s outside T2 6s must carry Early Sotogawa reason: {:?}",
+            s_8s.reasons
+        );
+        assert!(
+            !s_8m.reasons.iter().any(|r| r.contains("Sotogawa")),
+            "8m outside T8 Riichi declaration 7m must NOT trigger Sotogawa: {:?}",
+            s_8m.reasons
+        );
+        // Monotonic ladder: Genbutsu < Suji+Sotogawa 1m < T1 Sotogawa 2m < T5 Sotogawa 2p < Raw Musuji 2s
+        assert!(
+            s_4m.deal_in_prob < s_1m.deal_in_prob
+                && s_1m.deal_in_prob < s_2m.deal_in_prob
+                && s_2m.deal_in_prob < s_2p.deal_in_prob
+                && s_2p.deal_in_prob < s_2s.deal_in_prob,
+            "Safety ladder violated: gen={:.4}, 1m={:.4}, 2m={:.4}, 2p={:.4}, 2s={:.4}",
+            s_4m.deal_in_prob,
+            s_1m.deal_in_prob,
+            s_2m.deal_in_prob,
+            s_2p.deal_in_prob,
+            s_2s.deal_in_prob
+        );
+        // High-side symmetry: T2 6s sotogawa 8s strictly safer than raw musuji 8m
+        assert!(
+            s_8s.deal_in_prob < s_8m.deal_in_prob,
+            "High-side sotogawa 8s ({:.4}) must be safer than non-sotogawa 8m ({:.4})",
+            s_8s.deal_in_prob,
+            s_8m.deal_in_prob
+        );
+
+        // Opponent 2: Early 5p (T1) MUST NOT trigger Sotogawa for 1p or 9p (Chanta/ura-suji exception)
+        let opp_early5 = make_riichi_opponent(2, false, &[13, 27, 28, 29, 30, 32], 0);
+        let ctx_early5 = TableSafetyContext {
+            turn: 7,
+            self_is_dealer: false,
+            visible_counts: [0u8; NUM_TILES],
+            table_visible_counts: [0u8; NUM_TILES],
+            dora_indicators: &[31],
+            opponents: &[opp_early5],
+            rules: &rules,
+        };
+        let s_1p_e5 = model.evaluate_tile_safety(9, &ctx_early5);
+        let s_9p_e5 = model.evaluate_tile_safety(17, &ctx_early5);
+        assert!(
+            !s_1p_e5.reasons.iter().any(|r| r.contains("Sotogawa"))
+                && !s_9p_e5.reasons.iter().any(|r| r.contains("Sotogawa")),
+            "Early 5p must NOT trigger Sotogawa on 1p/9p: 1p={:?}, 9p={:?}",
+            s_1p_e5.reasons,
+            s_9p_e5.reasons
         );
     }
 }

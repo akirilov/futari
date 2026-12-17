@@ -92,6 +92,15 @@
         "1_visible_range": [0.023, 0.028],
         "2_visible_tanki_only_range": [0.003, 0.006],
         "3_visible_dead": 0.0
+      },
+      "early_sotogawa_discounts": {
+        "source_note": "Tenhou Houou Sotogawa studies (NPMahjong / Miinin / Path of Houou)",
+        "qualifying_anchors": ["2->1", "3->1,2", "4->1,2,3", "6->7,8,9", "7->8,9", "8->9"],
+        "excluded_anchors": ["5 (Chanta / ura-suji exception)", "riichi_declaration_tile", "row_2_plus"],
+        "turns_1_4_ryanmen_mult": 0.55,
+        "turns_1_4_non_ryanmen_mult": 0.75,
+        "turns_5_6_ryanmen_mult": 0.72,
+        "turns_5_6_non_ryanmen_mult": 0.86
       }
     },
     "oya_vs_ko": {

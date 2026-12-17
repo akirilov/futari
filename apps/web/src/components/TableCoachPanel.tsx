@@ -120,7 +120,7 @@ function gradeBadgeClasses(grade: AssistGrade, isLight: boolean): string {
 
 function safetyBadgeClasses(cat: SafetyCategory, isLight: boolean): string {
   switch (cat) {
-    case 'genbutsu':
+    case 'absolute_safe':
       return isLight
         ? 'bg-emerald-100 text-emerald-900 border-emerald-500/60'
         : 'bg-emerald-500/25 text-emerald-200 border-emerald-400/55';
@@ -128,19 +128,15 @@ function safetyBadgeClasses(cat: SafetyCategory, isLight: boolean): string {
       return isLight
         ? 'bg-teal-100 text-teal-900 border-teal-500/50'
         : 'bg-teal-500/20 text-teal-200 border-teal-400/45';
-    case 'safe':
+    case 'moderate_safe':
       return isLight
         ? 'bg-sky-100 text-sky-900 border-sky-400/50'
         : 'bg-sky-500/20 text-sky-200 border-sky-400/45';
-    case 'moderate':
+    case 'risky':
       return isLight
         ? 'bg-amber-100 text-amber-950 border-amber-500/55'
         : 'bg-amber-500/20 text-amber-200 border-amber-400/50';
     case 'dangerous':
-      return isLight
-        ? 'bg-orange-100 text-orange-950 border-orange-500/60'
-        : 'bg-orange-500/25 text-orange-200 border-orange-400/55';
-    case 'very_dangerous':
     default:
       return isLight
         ? 'bg-rose-100 text-rose-950 border-rose-500/65'
@@ -148,14 +144,63 @@ function safetyBadgeClasses(cat: SafetyCategory, isLight: boolean): string {
   }
 }
 
+/** Maps Rust `TileSafety.reasons` strings into a concise localized strategy badge. */
+function shortSafetyTagKey(safety: TileSafety): string | null {
+  const joined = safety.reasons.join(' | ');
+  if (joined.includes('Genbutsu')) return 'mahjong:safety_tag_genbutsu';
+  if (joined.includes('Dead honor')) return 'mahjong:safety_tag_dead_honor';
+  if (joined.includes('Double Suji')) return 'mahjong:safety_tag_double_suji';
+  if (joined.includes('4th-tile Kabe')) return 'mahjong:safety_tag_kabe';
+  const hasSuji = joined.includes('Suji tile') || joined.includes('Suji terminal');
+  const hasSotogawa = joined.includes('Early Sotogawa');
+  if (hasSuji && hasSotogawa) return 'mahjong:safety_tag_suji_sotogawa';
+  if (hasSuji) return 'mahjong:safety_tag_suji';
+  if (hasSotogawa) return 'mahjong:safety_tag_sotogawa';
+  if (joined.includes('Half-Suji')) return 'mahjong:safety_tag_half_suji';
+  if (joined.includes('One-Chance')) return 'mahjong:safety_tag_one_chance';
+  if (joined.includes('2-visible honor')) return 'mahjong:safety_tag_2vis';
+  if (joined.includes('1-visible honor')) return 'mahjong:safety_tag_1vis';
+  if (joined.includes('Live honor')) return 'mahjong:safety_tag_live_honor';
+  if (joined.includes('Non-Suji')) return 'mahjong:safety_tag_musuji';
+  return null;
+}
+
+function gradeFromNetEv(ev: number, bestEv: number): AssistGrade {
+  if (bestEv > 0) {
+    return gradeFromEvRatio(Math.max(0, ev), bestEv);
+  }
+  const loss = Math.max(0, bestEv - ev);
+  if (loss < 25) return 'optimal';
+  if (loss < 150) return 'excellent';
+  if (loss < 350) return 'good';
+  if (loss < 700) return 'fair';
+  if (loss < 1200) return 'poor';
+  return 'blunder';
+}
+
 /**
- * Synchronously converts a closed-hand `Coach4pAnalysis` (which already carries `discard_analysis`
- * and per-tenpai-candidate `riichi_decisions` computed in Rust with live table weights) into an
- * `EnrichedHandAnalysis` matching Solo Trainer's `DiscardTablePanel`.
+ * Synchronously converts a closed-hand `Coach4pAnalysis` (which already carries `discard_analysis`,
+ * `tile_safeties`, and per-tenpai-candidate `riichi_decisions` computed in Rust with live table
+ * weights) into an `EnrichedHandAnalysis` matching Solo Trainer's `DiscardTablePanel`.
+ *
+ * When any active table threat is present (`Riichi`, open melds, or `tenpai_prob >= 0.20`),
+ * deducts each tile's immediate Houou Bayesian deal-in cost (`expected_loss`, incorporating
+ * Genbutsu, Suji, Sotogawa, Kabe, and One-Chance) so EV rankings and grades reflect true
+ * risk-adjusted table value.
  */
 function buildEnrichedFromCoach(coach: Coach4pAnalysis): EnrichedHandAnalysis | null {
   const analysis = coach.discard_analysis;
   if (!analysis) return null;
+
+  const hasActiveThreat = coach.threats.some(
+    (th) => th.is_riichi || th.open_melds_count > 0 || th.tenpai_prob >= 0.2,
+  );
+  const safetyLossByKind = new Map<number, number>();
+  if (hasActiveThreat) {
+    for (const ts of coach.tile_safeties) {
+      safetyLossByKind.set(ts.tile_kind, ts.expected_loss);
+    }
+  }
 
   const riichiMap = new Map<string, RiichiDecisionResult>();
   for (const entry of coach.riichi_decisions ?? []) {
@@ -165,9 +210,10 @@ function buildEnrichedFromCoach(coach: Coach4pAnalysis): EnrichedHandAnalysis | 
 
   const candidates: EnrichedDiscardCandidate[] = analysis.candidates.map((cand) => {
     const rd = riichiMap.get(tileKey(cand.discard)) ?? null;
+    const safetyLoss = hasActiveThreat ? (safetyLossByKind.get(cand.discard.kind) ?? 0) : 0;
     if (rd && cand.ev_computed && cand.shanten === 0) {
       const recommendRiichi = rd.recommend_riichi;
-      const effectiveEv = recommendRiichi ? rd.riichi_ev : rd.dama_ev;
+      const effectiveEv = (recommendRiichi ? rd.riichi_ev : rd.dama_ev) - safetyLoss;
       const effectiveWinProb = recommendRiichi ? rd.riichi_win_prob : rd.dama_win_prob;
       const effectiveAvgWinScore = recommendRiichi
         ? rd.riichi_avg_win_score
@@ -187,7 +233,7 @@ function buildEnrichedFromCoach(coach: Coach4pAnalysis): EnrichedHandAnalysis | 
       cand,
       riichiDecision: null,
       recommendedAction: 'discard',
-      effectiveEv: cand.expected_score,
+      effectiveEv: cand.ev_computed ? cand.expected_score - safetyLoss : cand.expected_score,
       effectiveWinProb: cand.win_prob,
       effectiveAvgWinScore: cand.avg_win_score,
       effectiveEvLoss: cand.ev_loss,
@@ -207,7 +253,7 @@ function buildEnrichedFromCoach(coach: Coach4pAnalysis): EnrichedHandAnalysis | 
   const kitaCandidate: KitaAnalysis | null = analysis.kita_candidate ?? null;
   const ankanCandidates: AnkanAnalysis[] = analysis.ankan_candidates ?? [];
 
-  let bestEv = 0;
+  let bestEv = -Infinity;
   for (const c of candidates) {
     if (c.cand.ev_computed && c.effectiveEv > bestEv) bestEv = c.effectiveEv;
   }
@@ -217,11 +263,12 @@ function buildEnrichedFromCoach(coach: Coach4pAnalysis): EnrichedHandAnalysis | 
   for (const ak of ankanCandidates) {
     if (ak.ev_computed && ak.expected_score > bestEv) bestEv = ak.expected_score;
   }
+  if (!Number.isFinite(bestEv)) bestEv = 0;
 
   for (const c of candidates) {
     if (c.cand.ev_computed) {
       c.effectiveEvLoss = Math.max(0, bestEv - c.effectiveEv);
-      c.effectiveGrade = gradeFromEvRatio(Math.max(0, c.effectiveEv), Math.max(0, bestEv));
+      c.effectiveGrade = gradeFromNetEv(c.effectiveEv, bestEv);
     }
   }
 
@@ -257,11 +304,12 @@ function buildEnrichedFromCoach(coach: Coach4pAnalysis): EnrichedHandAnalysis | 
 function buildTableMoveComparison(params: {
   coach: Coach4pAnalysis;
   enriched: EnrichedHandAnalysis | null;
+  openDiscards: OpenDiscardCoachRow[];
   actualTile: Tile | null | undefined;
   actualActionLabel: string | null | undefined;
   contextKey: string;
 }): ReviewMoveComparison | null {
-  const { coach, enriched, actualTile, actualActionLabel, contextKey } = params;
+  const { coach, enriched, openDiscards, actualTile, actualActionLabel, contextKey } = params;
   if (!actualTile) return null;
 
   const isActualKita = Boolean(actualActionLabel?.toLowerCase().startsWith('kita'));
@@ -484,12 +532,12 @@ function buildTableMoveComparison(params: {
   }
 
   // Open-hand comparison
-  if (coach.is_open && coach.open_discards.length > 0) {
-    const best = coach.open_discards[0];
+  if (coach.is_open && openDiscards.length > 0) {
+    const best = openDiscards[0];
     const actual =
-      coach.open_discards.find(
+      openDiscards.find(
         (r) => r.discard.kind === actualTile.kind && r.discard.is_red === actualTile.is_red,
-      ) ?? coach.open_discards.find((r) => r.discard.kind === actualTile.kind);
+      ) ?? openDiscards.find((r) => r.discard.kind === actualTile.kind);
     if (!best || !actual) return null;
     if (
       best.discard.kind === actual.discard.kind &&
@@ -627,16 +675,44 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
     [activeThreats],
   );
 
+  // Risk-adjusted open-hand rows (deducting immediate Bayesian deal-in cost under active threat)
+  const adjustedOpenDiscards = useMemo(() => {
+    if (!activeCoach || !activeCoach.is_open || activeCoach.open_discards.length === 0) return [];
+    const applySafety = activeThreats.length > 0;
+    const rows = activeCoach.open_discards.map((r) => {
+      const loss = applySafety ? (safetyByKind.get(r.discard.kind)?.expected_loss ?? 0) : 0;
+      return {
+        ...r,
+        expected_score: r.ev_computed ? r.expected_score - loss : r.expected_score,
+      };
+    });
+    rows.sort((a, b) => {
+      if (a.ev_computed !== b.ev_computed) return a.ev_computed ? -1 : 1;
+      if (a.ev_computed && Math.abs(b.expected_score - a.expected_score) > 1e-4) {
+        return b.expected_score - a.expected_score;
+      }
+      if (a.shanten !== b.shanten) return a.shanten - b.shanten;
+      return b.ukeire_count - a.ukeire_count;
+    });
+    const bestEv = rows.find((r) => r.ev_computed)?.expected_score ?? 0;
+    return rows.map((r) => ({
+      ...r,
+      ev_loss: r.ev_computed ? Math.max(0, bestEv - r.expected_score) : r.ev_loss,
+      grade: r.ev_computed ? gradeFromNetEv(r.expected_score, bestEv) : r.grade,
+    }));
+  }, [activeCoach, activeThreats.length, safetyByKind]);
+
   const moveComparison = useMemo(() => {
     if (!activeCoach || !actualPlayedTile) return null;
     return buildTableMoveComparison({
       coach: activeCoach,
       enriched,
+      openDiscards: adjustedOpenDiscards,
       actualTile: actualPlayedTile,
       actualActionLabel,
       contextKey: activeKey,
     });
-  }, [activeCoach, enriched, actualPlayedTile, actualActionLabel, activeKey]);
+  }, [activeCoach, adjustedOpenDiscards, enriched, actualPlayedTile, actualActionLabel, activeKey]);
 
   const loadExplainAdapter = useCallback(
     async (action: ExplainActionKind, tile: Tile, forceDama: boolean | null) => {
@@ -748,8 +824,11 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
         }),
       );
     }
+    if (activeThreats.length > 0) {
+      notes.push(t('mahjong:coach_net_safety_ev_note'));
+    }
     return notes.length > 0 ? notes.join(' · ') : null;
-  }, [activeCoach, t]);
+  }, [activeCoach, activeThreats.length, t]);
 
   const shantenLabel = (sh: number) => {
     if (sh < 0) return t('mahjong:shanten_complete');
@@ -761,9 +840,11 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
     const s = safetyByKind.get(kind);
     if (!s) return <span className="opacity-40">—</span>;
     const pct = (s.deal_in_prob * 100).toFixed(1);
+    const isAbsSafe = s.category === 'absolute_safe' || s.deal_in_prob <= 0.0005;
+    const tagKey = activeThreats.length > 0 || isAbsSafe ? shortSafetyTagKey(s) : null;
     const reasonTip =
       s.reasons.length > 0
-        ? `${s.reasons.join(', ')} (${t('mahjong:coach_expected_loss_short', {
+        ? `${s.reasons.join(' · ')} (${t('mahjong:coach_expected_loss_short', {
             pts: Math.round(s.expected_loss),
           })})`
         : t('mahjong:coach_expected_loss_short', { pts: Math.round(s.expected_loss) });
@@ -775,12 +856,11 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
             isLight,
           )}`}
         >
-          {s.category === 'genbutsu' ? t('mahjong:safety_genbutsu_short') : `${pct}%`}
+          {isAbsSafe ? t('mahjong:safety_genbutsu_short') : `${pct}%`}
         </span>
+        {tagKey && <span className="mt-0.5 text-[9px] font-semibold opacity-80">{t(tagKey)}</span>}
         {s.expected_loss >= 20 && (
-          <span className="mt-0.5 text-[9px] tabular-nums opacity-65">
-            -{Math.round(s.expected_loss)}
-          </span>
+          <span className="text-[9px] tabular-nums opacity-60">-{Math.round(s.expected_loss)}</span>
         )}
       </div>
     );
@@ -967,29 +1047,49 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                     {Math.round(activeCoach.push_fold.ev_diff)} EV)
                   </span>
                 </div>
-                <div className="flex items-center gap-3 text-[11px]">
-                  <span className="inline-flex items-center gap-1">
-                    <span className="opacity-75">{t('mahjong:coach_push_tile')}:</span>
-                    <TileView
-                      tile={{ kind: activeCoach.push_fold.best_push_discard, is_red: false }}
-                      size="xs"
-                      theme={settings.theme}
-                      tileSet={settings.tileSet}
-                      indicesMode={settings.tileIndices}
-                      colorblindMarkers={settings.colorblindMarkers}
-                    />
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="opacity-75">{t('mahjong:coach_fold_tile')}:</span>
-                    <TileView
-                      tile={{ kind: activeCoach.push_fold.best_fold_discard, is_red: false }}
-                      size="xs"
-                      theme={settings.theme}
-                      tileSet={settings.tileSet}
-                      indicesMode={settings.tileIndices}
-                      colorblindMarkers={settings.colorblindMarkers}
-                    />
-                  </span>
+                <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                  {(() => {
+                    const pushSafety = safetyByKind.get(activeCoach.push_fold.best_push_discard);
+                    const foldSafety = safetyByKind.get(activeCoach.push_fold.best_fold_discard);
+                    const pushTag = pushSafety ? shortSafetyTagKey(pushSafety) : null;
+                    const foldTag = foldSafety ? shortSafetyTagKey(foldSafety) : null;
+                    return (
+                      <>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="opacity-75">{t('mahjong:coach_push_tile')}:</span>
+                          <TileView
+                            tile={{ kind: activeCoach.push_fold.best_push_discard, is_red: false }}
+                            size="xs"
+                            theme={settings.theme}
+                            tileSet={settings.tileSet}
+                            indicesMode={settings.tileIndices}
+                            colorblindMarkers={settings.colorblindMarkers}
+                          />
+                          {pushTag && (
+                            <span className="text-[10px] font-semibold opacity-80">
+                              {t(pushTag)}
+                            </span>
+                          )}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="opacity-75">{t('mahjong:coach_fold_tile')}:</span>
+                          <TileView
+                            tile={{ kind: activeCoach.push_fold.best_fold_discard, is_red: false }}
+                            size="xs"
+                            theme={settings.theme}
+                            tileSet={settings.tileSet}
+                            indicesMode={settings.tileIndices}
+                            colorblindMarkers={settings.colorblindMarkers}
+                          />
+                          {foldTag && (
+                            <span className="text-[10px] font-semibold opacity-80">
+                              {t(foldTag)}
+                            </span>
+                          )}
+                        </span>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -1506,6 +1606,19 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                                     : t('mahjong:ev_dama_badge')}
                                 </span>
                               )}
+                              {hasSeriousThreat &&
+                                activeCoach.push_fold?.verdict === 'fold' &&
+                                activeCoach.push_fold.best_fold_discard === c.discard.kind && (
+                                  <span
+                                    className={`rounded border px-1 py-0.5 text-[9px] font-bold leading-none ${
+                                      isLight
+                                        ? 'border-sky-500/60 bg-sky-100 text-sky-950'
+                                        : 'border-sky-400/60 bg-sky-500/25 text-sky-200'
+                                    }`}
+                                  >
+                                    {t('mahjong:coach_fold_tile')}
+                                  </span>
+                                )}
                               {isPlayed && (
                                 <span
                                   className={`rounded px-1 py-0.5 text-[9px] font-bold leading-none ${
@@ -1689,7 +1802,7 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
           )}
 
           {/* Open-Hand Full EV + Safety + Ukeire Table */}
-          {activeCoach.is_open && activeCoach.open_discards.length > 0 && (
+          {activeCoach.is_open && adjustedOpenDiscards.length > 0 && (
             <div className="overflow-x-auto rounded-xl border border-white/10">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
@@ -1711,7 +1824,7 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {activeCoach.open_discards.map((row, idx) => {
+                  {adjustedOpenDiscards.map((row, idx) => {
                     const isPlayed = Boolean(
                       actualPlayedTile &&
                       actualPlayedTile.kind === row.discard.kind &&

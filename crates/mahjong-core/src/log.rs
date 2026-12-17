@@ -2871,4 +2871,38 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_partial_in_progress_kyoku_replays_cleanly() {
+        let rules = Rules::mahjong_soul();
+        let wall = Wall136::from_seed_for(1_002, &rules);
+        let mut round = RoundState::new(
+            Wind::East,
+            0,
+            0,
+            0,
+            0,
+            [rules.starting_score(); 4],
+            rules,
+            wall,
+        );
+        let mut b0 = crate::bot::FastBot::new();
+        let mut b1 = crate::bot::FastBot::new();
+        let mut b2 = crate::bot::FastBot::new();
+        let mut b3 = crate::bot::FastBot::new();
+        let mut refs: [&mut dyn BotPolicy; 4] = [&mut b0, &mut b1, &mut b2, &mut b3];
+        let (_outcome, mut partial) =
+            play_round_recording_mjai(&mut round, &mut refs, 0).expect("Record full round");
+        // Truncate mid-round after ~6 events (no hora/ryukyoku/end_kyoku)
+        let cut = partial.events.len().min(8);
+        partial.events.truncate(cut);
+        let snaps = replay_kyoku_snapshots(&partial, rules).expect("Replay partial kyoku");
+        assert!(
+            !snaps.is_empty(),
+            "Partially-played kyoku must produce decision snapshots"
+        );
+        for snap in &snaps {
+            assert_eq!(snap.round_state.total_accounted_tiles(), WALL_SIZE_4P);
+        }
+    }
 }
