@@ -288,7 +288,9 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
                 </div>
                 <div className="rounded-xl bg-[var(--input-bg)] p-3">
                   <div className="text-[11px] opacity-70">{t('mahjong:sim4p_deal_in_rate')}</div>
-                  <div className="text-xl font-black text-rose-400">
+                  <div
+                    className={`text-xl font-black ${isLight ? 'text-rose-700' : 'text-rose-400'}`}
+                  >
                     {((sim4pReport.deal_in_count / (4 * sim4pReport.rounds_played)) * 100).toFixed(
                       1,
                     )}
@@ -317,7 +319,11 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
                 </div>
                 <div className="rounded-xl bg-[var(--input-bg)] p-3">
                   <div className="text-[11px] opacity-70">{t('mahjong:metric_avg_score')}</div>
-                  <div className="text-xl font-black text-amber-300">
+                  <div
+                    className={`text-xl font-black ${
+                      isLight ? 'text-amber-700' : 'text-amber-300'
+                    }`}
+                  >
                     {sim4pReport.wins > 0
                       ? Math.round(sim4pReport.total_win_points / sim4pReport.wins).toLocaleString()
                       : '—'}{' '}
@@ -350,7 +356,11 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
               </div>
 
               {sim4pSamples.length > 0 && onInspectLog && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/20 p-3 text-xs">
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs ${
+                    isLight ? 'border-slate-300 bg-slate-100/80' : 'border-white/10 bg-black/20'
+                  }`}
+                >
                   <span>{t('mahjong:sim4p_samples_ready', { count: sim4pSamples.length })}</span>
                   <button
                     type="button"

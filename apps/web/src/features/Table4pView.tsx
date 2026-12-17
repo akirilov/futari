@@ -423,7 +423,9 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
             <span
               className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
                 seatIdx === round.dealer
-                  ? 'bg-rose-500/25 text-rose-300'
+                  ? isLight
+                    ? 'border border-rose-500/40 bg-rose-100 text-rose-800'
+                    : 'bg-rose-500/25 text-rose-200'
                   : isLight
                     ? 'bg-slate-200 text-slate-800'
                     : 'bg-white/10 text-slate-200'
@@ -432,7 +434,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
               {t(WIND_KEYS[wind])}
             </span>
             <span className="opacity-80">{positionLabel}</span>
-            {st.riichi_turn !== null && (
+            {st.riichi_turn != null && (
               <span className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-black text-white">
                 {t('mahjong:ev_riichi_badge')}
               </span>
@@ -544,7 +546,11 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           </div>
 
           {/* East Only / Hanchan */}
-          <div className="inline-flex rounded-lg border border-white/15 bg-black/20 p-0.5 text-xs">
+          <div
+            className={`inline-flex rounded-lg border p-0.5 text-xs ${
+              isLight ? 'border-slate-300 bg-slate-100' : 'border-white/15 bg-black/20'
+            }`}
+          >
             {(['east_only', 'hanchan'] as MatchLength[]).map((len) => (
               <button
                 key={len}
@@ -567,7 +573,11 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           </div>
 
           {/* Bot Selector */}
-          <div className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-black/20 px-2 py-1 text-xs">
+          <div
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs ${
+              isLight ? 'border-slate-300 bg-slate-100' : 'border-white/15 bg-black/20'
+            }`}
+          >
             <Bot className="h-3.5 w-3.5 opacity-75" />
             <select
               aria-label={t('mahjong:table4p_bot_label')}
@@ -585,7 +595,13 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           </div>
 
           {branchLabel && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/50 bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-bold text-sky-200">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                isLight
+                  ? 'border-sky-600/40 bg-sky-100 text-sky-900'
+                  : 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+              }`}
+            >
               <GitBranch className="h-3 w-3" />
               {branchLabel}
             </span>
@@ -776,7 +792,9 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
                           humanSeat === round.dealer
-                            ? 'bg-rose-500/25 text-rose-300'
+                            ? isLight
+                              ? 'border border-rose-500/40 bg-rose-100 text-rose-800'
+                              : 'bg-rose-500/25 text-rose-200'
                             : isLight
                               ? 'bg-slate-200 text-slate-800'
                               : 'bg-white/10 text-slate-200'
@@ -785,7 +803,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                         {t(WIND_KEYS[seatWindFor(humanSeat, round.dealer)])}
                       </span>
                       <span>{t('mahjong:table4p_you')}</span>
-                      {humanSeatState.riichi_turn !== null && (
+                      {humanSeatState.riichi_turn != null && (
                         <span className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-black text-white">
                           {t('mahjong:ev_riichi_badge')}
                         </span>
@@ -892,8 +910,10 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                           onClick={() => setRiichiArmed((v) => !v)}
                           className={`rounded-lg border px-3 py-1.5 text-xs font-black transition cursor-pointer ${
                             riichiArmed
-                              ? 'border-rose-400 bg-rose-500 text-white'
-                              : 'border-rose-400/50 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                              ? 'border-rose-500 bg-rose-600 text-white'
+                              : isLight
+                                ? 'border-rose-600/50 bg-rose-100 text-rose-900 hover:bg-rose-200'
+                                : 'border-rose-400/50 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
                           }`}
                         >
                           {riichiArmed ? t('mahjong:btn_riichi_armed') : t('mahjong:btn_riichi')}
@@ -905,7 +925,11 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleTurnAction(ak)}
-                          className="rounded-lg border border-violet-400/50 bg-violet-500/20 px-2.5 py-1.5 text-xs font-bold text-violet-200 hover:bg-violet-500/30 cursor-pointer"
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
+                            isLight
+                              ? 'border-violet-600/45 bg-violet-100 text-violet-900 hover:bg-violet-200'
+                              : 'border-violet-400/50 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30'
+                          }`}
                         >
                           {t('mahjong:ankan_badge')} {kindToMpsz(ak.kind, false)}
                         </button>
@@ -916,7 +940,11 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleTurnAction(kk)}
-                          className="rounded-lg border border-violet-400/50 bg-violet-500/20 px-2.5 py-1.5 text-xs font-bold text-violet-200 hover:bg-violet-500/30 cursor-pointer"
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
+                            isLight
+                              ? 'border-violet-600/45 bg-violet-100 text-violet-900 hover:bg-violet-200'
+                              : 'border-violet-400/50 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30'
+                          }`}
                         >
                           {t('mahjong:action_kakan')} {kindToMpsz(kk.kind, false)}
                         </button>

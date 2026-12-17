@@ -418,7 +418,11 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                   aria-label={t('mahjong:log_perspective_label')}
                   value={perspectiveSeat}
                   onChange={(e) => setPerspectiveSeat(Number(e.target.value))}
-                  className="rounded-lg border border-white/15 bg-black/25 px-2 py-1 text-xs font-semibold outline-none"
+                  className={`rounded-lg border px-2 py-1 text-xs font-semibold outline-none ${
+                    isLight
+                      ? 'border-slate-300 bg-white text-slate-900'
+                      : 'border-white/15 bg-black/25'
+                  }`}
                 >
                   {[0, 1, 2, 3].map((s) => (
                     <option key={s} value={s} className="text-slate-900">
@@ -549,11 +553,15 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                   >
                     <div className="mb-1.5 flex items-center justify-between text-xs font-bold">
                       <div className="flex items-center gap-1.5">
-                        <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px]">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] ${
+                            isLight ? 'bg-slate-200 text-slate-800' : 'bg-white/10'
+                          }`}
+                        >
                           {t(WIND_KEYS[seatWindFor(seatIdx, round.dealer)])}
                         </span>
                         <span>{parsedLog.player_names[seatIdx]}</span>
-                        {st.riichi_turn !== null && (
+                        {st.riichi_turn != null && (
                           <span className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] text-white">
                             {t('mahjong:ev_riichi_badge')}
                           </span>
@@ -653,9 +661,17 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                     </span>
                   </div>
                   {rolloutAlt && (
-                    <div className="flex justify-between border-t border-white/10 pt-1.5">
+                    <div
+                      className={`flex justify-between border-t pt-1.5 ${
+                        isLight ? 'border-slate-300' : 'border-white/10'
+                      }`}
+                    >
                       <span>{rolloutAlt.label}</span>
-                      <span className="font-mono font-bold text-emerald-300">
+                      <span
+                        className={`font-mono font-bold ${
+                          isLight ? 'text-emerald-700' : 'text-emerald-300'
+                        }`}
+                      >
                         {rolloutAlt.report.avg_point_delta >= 0 ? '+' : ''}
                         {Math.round(rolloutAlt.report.avg_point_delta)} pts ·{' '}
                         {(rolloutAlt.report.win_rate * 100).toFixed(0)}% W /{' '}
