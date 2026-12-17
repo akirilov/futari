@@ -91,6 +91,26 @@ const fn default_true() -> bool {
     true
 }
 
+const fn default_starting_score_4p() -> i32 {
+    25_000
+}
+
+const fn default_return_score_4p() -> i32 {
+    30_000
+}
+
+const fn default_starting_score_3p() -> i32 {
+    35_000
+}
+
+const fn default_return_score_3p() -> i32 {
+    40_000
+}
+
+const fn default_sanma_noten_bappu() -> i32 {
+    2_000
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rules {
     pub preset: RulePreset,
@@ -143,6 +163,24 @@ pub struct Rules {
     /// Enable Nagashi Mangan (ON in Mahjong Soul, OFF in Tenhou)
     #[serde(default)]
     pub nagashi_mangan: bool,
+    /// Starting score per player in 4P table matches (standard = 25,000)
+    #[serde(default = "default_starting_score_4p")]
+    pub starting_score_4p: i32,
+    /// Target return score in 4P table matches before sudden-death Shaa-nyuu (standard = 30,000)
+    #[serde(default = "default_return_score_4p")]
+    pub return_score_4p: i32,
+    /// Starting score per player in 3P Sanma table matches (standard = 35,000)
+    #[serde(default = "default_starting_score_3p")]
+    pub starting_score_3p: i32,
+    /// Target return score in 3P Sanma table matches before sudden-death Shaa-nyuu (standard = 40,000)
+    #[serde(default = "default_return_score_3p")]
+    pub return_score_3p: i32,
+    /// Total Noten Bappu pot in 3P Sanma exhaustive draws (standard Mahjong Soul & Tenhou = 2,000)
+    #[serde(default = "default_sanma_noten_bappu")]
+    pub sanma_noten_bappu: i32,
+    /// Allow any winning hand to Ron a 3P Kita extraction as Chankan (true = Mahjong Soul & Tenhou; false = Kokushi-only)
+    #[serde(default = "default_true")]
+    pub sanma_kita_chankan: bool,
 }
 
 impl Default for Rules {
@@ -178,6 +216,12 @@ impl Rules {
             kuikae_allowed: false,
             abortive_draws: true,
             nagashi_mangan: true,
+            starting_score_4p: 25_000,
+            return_score_4p: 30_000,
+            starting_score_3p: 35_000,
+            return_score_3p: 40_000,
+            sanma_noten_bappu: 2_000,
+            sanma_kita_chankan: true,
         }
     }
 
@@ -207,6 +251,12 @@ impl Rules {
             kuikae_allowed: false,
             abortive_draws: true,
             nagashi_mangan: false,
+            starting_score_4p: 25_000,
+            return_score_4p: 30_000,
+            starting_score_3p: 35_000,
+            return_score_3p: 40_000,
+            sanma_noten_bappu: 2_000,
+            sanma_kita_chankan: true,
         }
     }
 
@@ -236,6 +286,12 @@ impl Rules {
             kuikae_allowed: false,
             abortive_draws: true,
             nagashi_mangan: false,
+            starting_score_4p: 25_000,
+            return_score_4p: 30_000,
+            starting_score_3p: 35_000,
+            return_score_3p: 40_000,
+            sanma_noten_bappu: 2_000,
+            sanma_kita_chankan: true,
         }
     }
 
@@ -245,6 +301,36 @@ impl Rules {
             RulePreset::Tenhou => Self::tenhou(),
             RulePreset::ClassicHmr => Self::classic_hmr(),
             RulePreset::Custom => Self::mahjong_soul(),
+        }
+    }
+
+    /// Active player count for table matches (`3` for Sanma, `4` for standard 4P).
+    #[inline]
+    pub const fn player_count(&self) -> u8 {
+        if self.sanma {
+            3
+        } else {
+            4
+        }
+    }
+
+    /// Starting score per seat for table matches under these rules.
+    #[inline]
+    pub const fn starting_score(&self) -> i32 {
+        if self.sanma {
+            self.starting_score_3p
+        } else {
+            self.starting_score_4p
+        }
+    }
+
+    /// Target return score for concluding a table match without sudden-death overtime.
+    #[inline]
+    pub const fn return_score(&self) -> i32 {
+        if self.sanma {
+            self.return_score_3p
+        } else {
+            self.return_score_4p
         }
     }
 

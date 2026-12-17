@@ -18,6 +18,7 @@ import initWasm, {
   estimate_yaku_odds_js,
   evaluate_riichi_ankan_js,
   evaluate_riichi_js,
+  explain_4p_coach_yaku_js,
   explain_discard_yaku_js,
   find_isolated_honor_js,
   format_mpsz_js,
@@ -369,6 +370,19 @@ const workerApi = {
   }): Promise<Coach4pAnalysis> {
     await ensureReady();
     return get_4p_coach_analysis_js(params) as Coach4pAnalysis;
+  },
+
+  async explain4pCoachYaku(params: {
+    round: RoundState4p;
+    seat: number;
+    action: ExplainActionKind;
+    tile: Tile;
+    force_dama?: boolean | null;
+    pure_dama?: boolean;
+    max_cache_states?: number;
+  }): Promise<DiscardYakuBreakdown> {
+    await ensureReady();
+    return explain_4p_coach_yaku_js(params) as DiscardYakuBreakdown;
   },
 
   async simulate4pChunk(params: {

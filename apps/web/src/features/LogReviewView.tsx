@@ -1,9 +1,10 @@
 /**
- * Full 4-Player Game Log Review & What-If Branching View (`LogReviewView`).
+ * Full 4-Player & 3-Player (Sanma) Game Log Review & What-If Branching View (`LogReviewView`).
  *
  * Imports MJAI JSONL, Tenhou JSON (`tenhou.net/6` / Mahjong Soul converter exports), and
  * Tenhou `.mjlog` XML files strictly client-side, replays any kyoku turn-by-turn into exact
- * `RoundState4p` snapshots, overlays Futari's 4P Coach (EV + Open EV + Call + Safety + Push/Fold),
+ * `RoundState4p` snapshots, overlays Futari's shared `TableCoachPanel` (100% Solo EV Trainer
+ * parity + MoveComparisonPopover + table-aware EV + Call + Bayesian Safety & Push/Fold),
  * supports Fog-of-War study, branches directly into `Table4pView` (Original Wall vs Reshuffled),
  * and runs empirical Monte Carlo rollout comparisons via `rolloutLogBranch`.
  */
@@ -20,7 +21,6 @@ import {
   GitBranch,
   Loader2,
   Play,
-  Shield,
   Upload,
 } from 'lucide-react';
 import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
@@ -32,20 +32,23 @@ import {
   wall136DoraIndicators,
   wall136LiveRemaining,
   type BranchRolloutReport,
-  type CalledMeld,
   type Coach4pAnalysis,
+  type DiscardYakuBreakdown,
+  type ExplainActionKind,
   type ParsedGameLog,
   type ParsedKyoku,
   type RoundState4p,
-  type TileSafety,
+  type Tile,
   type TurnSnapshot,
   type Wind,
 } from '../engine/types';
 import type { AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
+import { TableCoachPanel } from '../components/TableCoachPanel';
 
 interface LogReviewViewProps {
   settings: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   isActive: boolean;
   externalLog?: { log: ParsedGameLog; nonce: number } | null;
   onBranchToTable: (round: RoundState4p, humanSeat: number, label: string) => void;
@@ -60,25 +63,22 @@ const WIND_KEYS: Record<Wind, string> = {
 };
 
 /**
- * Curated deterministic seed for a realistic 4-player HououAnalyticalBot demo round
- * (~12 turns, 52 steps, 1 Riichi, 2 open calls, genuine Dealer Tsumo win).
+ * Curated deterministic seeds for genuine HououAnalyticalBot demo rounds:
+ * - 4P (`1002`): ~12 turns, 52 steps, 1 Riichi, 2 open calls, genuine Dealer Tsumo win.
+ * - 3P (`3005`): 3-player Sanma round with Kita extractions and realistic win.
  */
-const DEMO_ROUND_SEED = 1002;
+const DEMO_ROUND_SEED_4P = 1002;
+const DEMO_ROUND_SEED_3P = 3005;
 
-function formatMeldLabel(meld: CalledMeld): string {
-  if (meld.kind === 'chi') {
-    return `${kindToMpsz(meld.start, false)}${kindToMpsz(meld.start + 1, false)}${kindToMpsz(meld.start + 2, false)}`;
-  }
-  return kindToMpsz(meld.tile, meld.red_count > 0);
-}
-
-function seatWindFor(seat: number, dealer: number): Wind {
+function seatWindFor(seat: number, dealer: number, playerCount = 4): Wind {
+  const n = playerCount === 3 ? 3 : 4;
   const winds: Wind[] = ['east', 'south', 'west', 'north'];
-  return winds[(seat + 4 - dealer) % 4];
+  return winds[(seat + n - (dealer % n)) % n];
 }
 
 export const LogReviewView: React.FC<LogReviewViewProps> = ({
   settings,
+  onUpdateSettings,
   isActive,
   externalLog,
   onBranchToTable,
@@ -159,16 +159,21 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
     }
   };
 
-  const handleLoadDemoRound = async () => {
+  const handleLoadDemoRound = async (sanma = false) => {
     setLoading(true);
     try {
-      const demoRules = { ...RULES_PRESETS.mahjong_soul, sanma: false, mode: 'normal' as const };
+      const demoRules = {
+        ...RULES_PRESETS.mahjong_soul,
+        sanma,
+        sanma_kita: true,
+        mode: 'normal' as const,
+      };
       const res = await engine.simulate4pChunk({
         rules: demoRules,
         mode: 'rounds',
         count: 1,
         bot_kind: 'houou_analytical',
-        base_seed: DEMO_ROUND_SEED,
+        base_seed: sanma ? DEMO_ROUND_SEED_3P : DEMO_ROUND_SEED_4P,
         record_samples: 1,
       });
       const kyoku = res.sample_kyokus[0];
@@ -184,6 +189,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
       const mjaiLines = kyoku.events.map((ev) => JSON.stringify(ev)).join('\n');
       setRawInput(mjaiLines);
       setParsedLog(demoLog);
+      setPerspectiveSeat(0);
       await loadKyoku(demoLog, 0);
       onNotify(
         t('mahjong:log_import_success', {
@@ -343,6 +349,34 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
   };
 
   const round = activeSnap?.round_state ?? null;
+  const isSanmaLog = Boolean(round?.rules.sanma ?? parsedLog?.rules.sanma);
+  const playerCount = isSanmaLog ? 3 : 4;
+
+  const handleExplainCoachYaku = useCallback(
+    async (
+      action: ExplainActionKind,
+      tile: Tile,
+      forceDama?: boolean | null,
+      pureDama?: boolean,
+    ): Promise<DiscardYakuBreakdown> => {
+      if (!activeSnap) throw new Error('No active snapshot');
+      return engine.explain4pCoachYaku({
+        round: activeSnap.round_state,
+        seat: activeSnap.actor,
+        action,
+        tile,
+        force_dama: forceDama ?? null,
+        pure_dama: Boolean(pureDama),
+        max_cache_states: 12_000,
+      });
+    },
+    [activeSnap, engine],
+  );
+
+  const coachContextKey = useMemo(() => {
+    if (!activeSnap) return 'log-empty';
+    return `log:${selectedKyokuIdx}:${activeSnap.turn_index}:${activeSnap.actor}:${activeSnap.kind.kind}`;
+  }, [activeSnap, selectedKyokuIdx]);
 
   return (
     <div className="space-y-4">
@@ -375,7 +409,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
             <button
               type="button"
               disabled={loading}
-              onClick={() => void handleLoadDemoRound()}
+              onClick={() => void handleLoadDemoRound(false)}
               className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
             >
               {loading ? (
@@ -383,7 +417,20 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
               ) : (
                 <Play className="h-3.5 w-3.5" />
               )}
-              {t('mahjong:log_load_demo')}
+              {t('mahjong:log_load_demo_4p')}
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void handleLoadDemoRound(true)}
+              className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
+            >
+              {loading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              {t('mahjong:log_load_demo_3p')}
             </button>
           </div>
         </div>
@@ -446,7 +493,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                 </button>
                 <select
                   aria-label={t('mahjong:log_perspective_label')}
-                  value={perspectiveSeat}
+                  value={perspectiveSeat % playerCount}
                   onChange={(e) => setPerspectiveSeat(Number(e.target.value))}
                   className={`rounded-lg border px-2 py-1 text-xs font-semibold outline-none ${
                     isLight
@@ -454,9 +501,10 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                       : 'border-white/15 bg-black/25'
                   }`}
                 >
-                  {[0, 1, 2, 3].map((s) => (
+                  {Array.from({ length: playerCount }, (_, s) => (
                     <option key={s} value={s} className="text-slate-900">
-                      {parsedLog.player_names[s]} ({t(WIND_KEYS[seatWindFor(s, round.dealer)])})
+                      {parsedLog.player_names[s]} (
+                      {t(WIND_KEYS[seatWindFor(s, round.dealer, playerCount)])})
                     </option>
                   ))}
                 </select>
@@ -560,13 +608,13 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
 
           {/* 4-Seat Snapshot + Coach Analysis */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            {/* 4-Seat State Inspector */}
+            {/* 4-Seat / 3-Seat State Inspector */}
             <div className="futari-panel space-y-2.5 p-4 xl:col-span-7">
-              {[0, 1, 2, 3].map((s) => {
-                const seatIdx = (perspectiveSeat + s) % 4;
+              {Array.from({ length: playerCount }, (_, s) => {
+                const seatIdx = ((perspectiveSeat % playerCount) + s) % playerCount;
                 const st = round.seats[seatIdx];
                 const isActor = seatIdx === activeSnap.actor;
-                const hideHand = fogOfWar && seatIdx !== perspectiveSeat;
+                const hideHand = fogOfWar && seatIdx !== perspectiveSeat % playerCount;
                 const handTiles = handCountsToTiles(st.hand, st.last_draw);
                 return (
                   <div
@@ -588,7 +636,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                             isLight ? 'bg-slate-200 text-slate-800' : 'bg-white/10'
                           }`}
                         >
-                          {t(WIND_KEYS[seatWindFor(seatIdx, round.dealer)])}
+                          {t(WIND_KEYS[seatWindFor(seatIdx, round.dealer, playerCount)])}
                         </span>
                         <span>{parsedLog.player_names[seatIdx]}</span>
                         {st.riichi_turn != null && (
@@ -600,7 +648,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                       <span className="font-mono">{st.score.toLocaleString()}</span>
                     </div>
 
-                    {/* Hand + Melds */}
+                    {/* Hand + Melds + 3P Kita */}
                     <div className="mb-1.5 flex flex-wrap items-center gap-2">
                       {hideHand ? (
                         <span className="text-[11px] italic opacity-55">
@@ -639,6 +687,30 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                           ))}
                         </div>
                       ))}
+                      {(st.kita_tiles?.length ?? 0) > 0 && (
+                        <div
+                          className={`flex items-center gap-0.5 rounded border px-1 py-0.5 ${
+                            isLight
+                              ? 'border-cyan-500/45 bg-cyan-50 text-cyan-950'
+                              : 'border-cyan-400/45 bg-cyan-500/15 text-cyan-100'
+                          }`}
+                        >
+                          <span className="me-0.5 text-[9px] font-bold">
+                            {t('mahjong:action_kita')}
+                          </span>
+                          {(st.kita_tiles ?? []).map((kt, ki) => (
+                            <TileView
+                              key={ki}
+                              tile={kt}
+                              size="xs"
+                              theme={settings.theme}
+                              tileSet={settings.tileSet}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                            />
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* River */}
@@ -666,16 +738,8 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
               })}
             </div>
 
-            {/* Coach & Rollout Comparison Side Panel */}
-            <div className="futari-panel space-y-3 p-4 xl:col-span-5">
-              <div className="flex items-center justify-between">
-                <h3 className="flex items-center gap-1.5 text-sm font-bold">
-                  <Shield className="h-4 w-4 text-teal-400" />
-                  <span>{t('mahjong:table4p_coach_title')}</span>
-                  {coachLoading && <Loader2 className="h-3.5 w-3.5 animate-spin opacity-65" />}
-                </h3>
-              </div>
-
+            {/* Shared Full-Parity Coach + Rollout Side Panel */}
+            <div className="futari-panel space-y-3 p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:overflow-y-auto">
               {rolloutActual && (
                 <div className="space-y-2 rounded-xl border border-sky-400/40 bg-sky-500/10 p-3 text-xs">
                   <div className="font-bold">
@@ -712,196 +776,25 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                 </div>
               )}
 
-              {coach?.push_fold &&
-                coach.threats.some((th) => th.is_riichi || th.tenpai_prob >= 0.45) && (
-                  <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-xs">
-                    <div className="flex justify-between font-black uppercase">
-                      <span>
-                        {coach.push_fold.verdict === 'push'
-                          ? t('mahjong:verdict_push')
-                          : coach.push_fold.verdict === 'fold'
-                            ? t('mahjong:verdict_fold')
-                            : t('mahjong:verdict_borderline')}
-                      </span>
-                      <span className="font-mono">
-                        {coach.push_fold.ev_diff >= 0 ? '+' : ''}
-                        {Math.round(coach.push_fold.ev_diff)} EV
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-              {coach?.call_decision && (
-                <div className="space-y-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-xs">
-                  <div className="flex items-center justify-between font-bold">
-                    <span>{t('mahjong:coach_call_judgment')}</span>
-                    <span
-                      className={
-                        coach.call_decision.recommend_call
-                          ? isLight
-                            ? 'text-emerald-700'
-                            : 'text-emerald-400'
-                          : isLight
-                            ? 'text-amber-800'
-                            : 'text-amber-300'
-                      }
-                    >
-                      {coach.call_decision.recommend_call
-                        ? t('mahjong:coach_recommend_call')
-                        : t('mahjong:coach_recommend_pass')}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-[11px] opacity-85">
-                    <span>{t('mahjong:action_pass')}</span>
-                    <span className="font-mono font-bold">
-                      {Math.round(coach.call_decision.pass_ev).toLocaleString()} pts (
-                      {(coach.call_decision.pass_win_prob * 100).toFixed(1)}%)
-                    </span>
-                  </div>
-                  {coach.call_decision.options.slice(0, 5).map((opt, oi) => (
-                    <div
-                      key={oi}
-                      className={`flex items-center justify-between border-t pt-1 text-[11px] ${
-                        isLight ? 'border-slate-300' : 'border-white/10'
-                      }`}
-                    >
-                      <span>
-                        {opt.meld.kind.toUpperCase()} {formatMeldLabel(opt.meld)}
-                        {opt.discard
-                          ? ` → ${kindToMpsz(opt.discard.kind, opt.discard.is_red)}`
-                          : ''}
-                      </span>
-                      <span
-                        className={`font-mono font-bold ${
-                          opt.ev_diff_vs_pass > 0
-                            ? isLight
-                              ? 'text-emerald-700'
-                              : 'text-emerald-400'
-                            : isLight
-                              ? 'text-rose-700'
-                              : 'text-rose-300'
-                        }`}
-                      >
-                        {Math.round(opt.net_ev).toLocaleString()} (
-                        {opt.ev_diff_vs_pass >= 0 ? '+' : ''}
-                        {Math.round(opt.ev_diff_vs_pass)})
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {(coach?.discard_analysis || (coach && coach.open_discards.length > 0)) &&
-                (() => {
-                  const safetyMap = new Map<number, TileSafety>();
-                  for (const s of coach.tile_safeties) {
-                    safetyMap.set(s.tile_kind, s);
-                  }
-                  return (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs tabular-nums">
-                        <thead>
-                          <tr className="border-b border-[var(--border-subtle)] text-[11px] opacity-70">
-                            <th className="py-1 pe-2">{t('mahjong:col_discard')}</th>
-                            <th className="py-1 pe-2 text-right">{t('mahjong:col_ev_open')}</th>
-                            <th className="py-1 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
-                            <th className="py-1 pe-2 text-right">{t('mahjong:col_deal_in')}</th>
-                            <th className="py-1">{t('mahjong:col_safety_reason')}</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[var(--border-subtle)]">
-                          {coach.discard_analysis
-                            ? coach.discard_analysis.candidates.slice(0, 8).map((c, ci) => {
-                                const s = safetyMap.get(c.discard.kind);
-                                return (
-                                  <tr
-                                    key={ci}
-                                    className={
-                                      activeSnap.actual_tile &&
-                                      c.discard.kind === activeSnap.actual_tile.kind
-                                        ? 'bg-sky-500/15'
-                                        : ''
-                                    }
-                                  >
-                                    <td className="py-1 pe-2">
-                                      <TileView
-                                        tile={c.discard}
-                                        size="xs"
-                                        theme={settings.theme}
-                                        tileSet={settings.tileSet}
-                                        indicesMode={settings.tileIndices}
-                                        colorblindMarkers={settings.colorblindMarkers}
-                                      />
-                                    </td>
-                                    <td className="py-1 pe-2 text-right font-semibold">
-                                      {c.ev_computed
-                                        ? Math.round(c.expected_score).toLocaleString()
-                                        : `S${c.shanten}`}
-                                      {c.open_ev_computed && (
-                                        <span className="ms-1 text-[10px] opacity-65">
-                                          ({Math.round(c.open_expected_score ?? 0).toLocaleString()}
-                                          )
-                                        </span>
-                                      )}
-                                    </td>
-                                    <td className="py-1 pe-2 text-right">
-                                      {c.ev_computed ? `${(c.win_prob * 100).toFixed(1)}%` : '—'}
-                                    </td>
-                                    <td className="py-1 pe-2 text-right font-semibold">
-                                      {s ? `${(s.deal_in_prob * 100).toFixed(1)}%` : '—'}
-                                    </td>
-                                    <td className="py-1 text-[10px] opacity-75">
-                                      {s?.reasons[0] ?? '—'}
-                                    </td>
-                                  </tr>
-                                );
-                              })
-                            : coach.open_discards.slice(0, 8).map((row, ri) => {
-                                const s = safetyMap.get(row.discard.kind);
-                                return (
-                                  <tr
-                                    key={ri}
-                                    className={
-                                      activeSnap.actual_tile &&
-                                      row.discard.kind === activeSnap.actual_tile.kind
-                                        ? 'bg-sky-500/15'
-                                        : ''
-                                    }
-                                  >
-                                    <td className="py-1 pe-2">
-                                      <TileView
-                                        tile={row.discard}
-                                        size="xs"
-                                        theme={settings.theme}
-                                        tileSet={settings.tileSet}
-                                        indicesMode={settings.tileIndices}
-                                        colorblindMarkers={settings.colorblindMarkers}
-                                      />
-                                    </td>
-                                    <td className="py-1 pe-2 text-right font-semibold">
-                                      {row.ev_computed
-                                        ? Math.round(row.expected_score).toLocaleString()
-                                        : `S${row.shanten}`}
-                                    </td>
-                                    <td className="py-1 pe-2 text-right">
-                                      {row.ev_computed
-                                        ? `${(row.win_prob * 100).toFixed(1)}%`
-                                        : '—'}
-                                    </td>
-                                    <td className="py-1 pe-2 text-right font-semibold">
-                                      {s ? `${(s.deal_in_prob * 100).toFixed(1)}%` : '—'}
-                                    </td>
-                                    <td className="py-1 text-[10px] opacity-75">
-                                      {s?.reasons[0] ?? '—'}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                        </tbody>
-                      </table>
-                    </div>
-                  );
-                })()}
+              <TableCoachPanel
+                settings={settings}
+                coach={coach}
+                loading={coachLoading}
+                contextKey={coachContextKey}
+                onExplainYaku={handleExplainCoachYaku}
+                onToggleOpenEvStats={
+                  onUpdateSettings
+                    ? () =>
+                        onUpdateSettings({ showOpenEvStats: settings.showOpenEvStats === false })
+                    : undefined
+                }
+                actualPlayedTile={
+                  activeSnap.kind.kind === 'turn_decision' ? activeSnap.actual_tile : null
+                }
+                actualActionLabel={activeSnap.actual_action_label}
+                seatLabels={parsedLog.player_names}
+                isSanma={isSanmaLog}
+              />
             </div>
           </div>
         </div>

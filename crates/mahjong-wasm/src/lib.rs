@@ -9,21 +9,23 @@
 
 use mahjong_core::{
     analyze_discards_full, branch_from_snapshot, build_safety_context, compute_detailed_analysis,
-    count_dora_for_with_ankans, deal_continuation_wall, deal_hand, estimate_yaku_odds,
-    evaluate_call_decision, evaluate_open_hand, evaluate_push_fold, evaluate_riichi_ankan_decision,
-    evaluate_riichi_decision_full, explain_discard_yaku_with_pure_dama,
-    find_isolated_non_dora_honor_for, init_tables, is_valid_riichi_ankan, make_bot, pack_ankans,
-    parse_game_log, parse_mpsz_tiles, parse_scenario_text, play_round_recording_mjai,
-    replay_kyoku_snapshots, rollout_log_branch, run_batch_simulation, score_hand,
+    count_dora_for_with_ankans, count_dora_for_with_melds, deal_continuation_wall, deal_hand,
+    estimate_yaku_odds, evaluate_call_decision, evaluate_open_hand, evaluate_push_fold,
+    evaluate_riichi_ankan_decision, evaluate_riichi_decision_full,
+    explain_discard_yaku_with_pure_dama, find_isolated_non_dora_honor_for, init_tables,
+    is_tenpai_furiten_with_melds, is_valid_riichi_ankan, make_bot, pack_ankans, parse_game_log,
+    parse_mpsz_tiles, parse_scenario_text, play_round_recording_mjai, replay_kyoku_snapshots,
+    rollout_log_branch, run_batch_simulation, score_hand, score_hand_counts_with_melds,
     shanten_with_melds, simulate_4p_matches, simulate_4p_rounds, simulate_single_hand,
-    ukeire_from_hand_with_melds, AnalysisFilter, BotConfig, BotKind, BotPolicy, CallAction,
-    CallDecisionResult, CallEvalOptions, CallFrom, EvModel, EvOptions, ExplainActionKind,
-    HandAnalysisResult, HandCounts, HandRecord, HououBayesianSafetyModel, MatchLength, MatchState,
-    OpponentThreat, ParsedKyoku, PushCandidateInput, PushFoldResult, RiichiDecisionResult,
-    RoundPhase, RoundState, Rules, SafetyModel, Sim4pReport, SimulationConfig, Tile, TileSafety,
-    TurnAction, TurnSnapshot, Wall136, WinContext, Wind, YakuOddsRequest, AKA_MAN, AKA_PIN,
-    AKA_SOU, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA,
-    DEFAULT_REALISTIC_K_RIICHI, NUM_TILES, STARTING_SCORE_4P,
+    ukeire_from_hand_with_melds, ukeire_with_melds, wait_ron_weight, AnalysisFilter, AssistGrade,
+    BotConfig, BotKind, BotPolicy, CallAction, CallDecisionResult, CallEvalOptions, CallFrom,
+    DiscardYakuBreakdown, EvModel, EvOptions, ExplainActionKind, HandAnalysisResult, HandCounts,
+    HandRecord, HououBayesianSafetyModel, MatchLength, MatchState, OpponentThreat, ParsedKyoku,
+    PushCandidateInput, PushFoldResult, RiichiDecisionResult, RoundPhase, RoundState, Rules,
+    SafetyModel, Sim4pReport, SimulationConfig, Tile, TileSafety, TurnAction, TurnSnapshot,
+    UkeireTile, WaitBreakdownItem, Wall136, WinContext, Wind, Yaku, YakuBreakdownItem,
+    YakuOddsRequest, AKA_MAN, AKA_PIN, AKA_SOU, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP,
+    DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI, NUM_TILES,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -756,7 +758,8 @@ fn build_match_step_output(
     acted_seat: Option<u8>,
     acted_summary: Option<String>,
 ) -> Match4pStepOutput {
-    let hs = human_seat % 4;
+    let n = match_state.round.player_count();
+    let hs = human_seat % n;
     let legal_turn_actions = match_state.round.legal_turn_actions(hs);
     let legal_call_actions = match_state.round.legal_call_actions(hs);
     Match4pStepOutput {
@@ -768,12 +771,11 @@ fn build_match_step_output(
     }
 }
 
-/// Starts a new deterministic 4-player match (`EastOnly` or `Hanchan`) and returns the initial
-/// `MatchState` plus legal actions for `human_seat`.
+/// Starts a new deterministic 4-player or 3-player (Sanma) match (`EastOnly` or `Hanchan`)
+/// and returns the initial `MatchState` plus legal actions for `human_seat`.
 #[wasm_bindgen]
 pub fn start_4p_match_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let mut req: Start4pMatchRequest = from_js(req_js)?;
-    req.rules.sanma = false;
     req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
     let ms = MatchState::new(req.length, req.rules, sanitize_seed(req.seed));
     to_js(&build_match_step_output(ms, req.human_seat, None, None))
@@ -788,18 +790,20 @@ pub struct Apply4pTurnActionRequest {
     pub human_seat: u8,
 }
 
-/// Applies `action` for `seat` on `match_state.round` (validated against exact 4P legality).
+/// Applies `action` for `seat` on `match_state.round` (validated against exact 4P/3P legality).
 #[wasm_bindgen]
 pub fn apply_4p_turn_action_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let mut req: Apply4pTurnActionRequest = from_js(req_js)?;
+    let n = req.match_state.round.player_count();
+    let seat = req.seat % n;
     req.match_state
         .round
-        .apply_turn_action(req.seat % 4, req.action)
+        .apply_turn_action(seat, req.action)
         .map_err(|e| JsValue::from_str(&e))?;
     to_js(&build_match_step_output(
         req.match_state,
         req.human_seat,
-        Some(req.seat % 4),
+        Some(seat),
         None,
     ))
 }
@@ -813,18 +817,19 @@ pub struct Resolve4pCallsRequest {
 }
 
 /// Resolves an `AwaitingCalls` window using `human_action` for `human_seat` and `bot_kind` for
-/// the other 3 seats (enforcing exact `Ron > Pon/Daiminkan > Chi > Next Draw` priority).
+/// the active opponent seats (enforcing exact `Ron > Pon/Daiminkan > Chi > Next Draw` priority).
 #[wasm_bindgen]
 pub fn resolve_4p_calls_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let mut req: Resolve4pCallsRequest = from_js(req_js)?;
-    let hs = req.human_seat % 4;
+    let n = req.match_state.round.player_count();
+    let hs = req.human_seat % n;
     let discarder = match req.match_state.round.phase {
         RoundPhase::AwaitingCalls { discarder, .. } => discarder,
         _ => return Err(JsValue::from_str("Round is not awaiting calls")),
     };
     let mut actions = [CallAction::Pass; 4];
     let mut bot = make_bot(req.bot_kind, BotConfig::default());
-    for s in 0..4u8 {
+    for s in 0..n {
         if s == discarder {
             continue;
         }
@@ -853,7 +858,8 @@ pub struct Step4pBotRequest {
 #[wasm_bindgen]
 pub fn step_4p_bot_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let mut req: Step4pBotRequest = from_js(req_js)?;
-    let hs = req.human_seat % 4;
+    let n = req.match_state.round.player_count();
+    let hs = req.human_seat % n;
     let mut bot = make_bot(req.bot_kind, BotConfig::default());
 
     match req.match_state.round.phase {
@@ -882,7 +888,7 @@ pub fn step_4p_bot_js(req_js: JsValue) -> Result<JsValue, JsValue> {
                 return to_js(&build_match_step_output(req.match_state, hs, None, None));
             }
             let mut actions = [CallAction::Pass; 4];
-            for s in 0..4u8 {
+            for s in 0..n {
                 if s != discarder && req.match_state.round.legal_call_actions(s).len() > 1 {
                     actions[s as usize] = bot.choose_call_action(&req.match_state.round, s);
                 }
@@ -912,7 +918,8 @@ pub fn advance_4p_match_round_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         .match_state
         .advance_after_round()
         .map_err(|e| JsValue::from_str(&e))?;
-    let hs = req.human_seat % 4;
+    let n = req.match_state.round.player_count();
+    let hs = req.human_seat % n;
     #[derive(Serialize)]
     struct AdvanceOut {
         continued: bool,
@@ -942,11 +949,22 @@ pub struct Coach4pRequest {
 struct OpenDiscardCoachRow {
     discard: Tile,
     shanten: i8,
+    ukeire_count: u8,
+    ukeire_tiles: Vec<UkeireTile>,
+    is_furiten: bool,
     ev_computed: bool,
     expected_score: f64,
+    ev_loss: f64,
     win_prob: f64,
     tenpai_prob: f64,
     avg_win_score: f64,
+    grade: AssistGrade,
+}
+
+#[derive(Serialize)]
+struct RiichiDecisionEntry {
+    tile: Tile,
+    decision: RiichiDecisionResult,
 }
 
 #[derive(Serialize)]
@@ -954,6 +972,15 @@ struct Coach4pAnalysis {
     seat: u8,
     shanten: i8,
     is_open: bool,
+    turn: u8,
+    kita_dora: u8,
+    is_double_riichi_eligible: bool,
+    seat_wind: Wind,
+    round_wind: Wind,
+    dora_indicators: Vec<u8>,
+    remaining_by_kind: Vec<u8>,
+    table_ron_weights: Option<Vec<f64>>,
+    table_cutoff_bonus: f64,
     threats: Vec<OpponentThreat>,
     tile_safeties: Vec<TileSafety>,
     push_fold: Option<PushFoldResult>,
@@ -961,19 +988,27 @@ struct Coach4pAnalysis {
     open_discards: Vec<OpenDiscardCoachRow>,
     call_decision: Option<CallDecisionResult>,
     riichi_decision: Option<RiichiDecisionResult>,
+    riichi_decisions: Vec<RiichiDecisionEntry>,
 }
 
-/// Runs the combined 4P Coach (offensive EV + Open EV + Bayesian discard safety + Push/Fold +
-/// Call Judgment + Riichi Judgment) for `seat` at the exact `round` state.
+/// Runs the combined 4P/3P Coach (table-aware offensive EV + Open EV + full Solo-parity Grades,
+/// Ukeire, Furiten, Riichi vs. Dama / Pure Dama decisions + Bayesian discard safety + Push/Fold +
+/// Call Judgment) for `seat` at the exact `round` state.
 #[wasm_bindgen]
 pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let req: Coach4pRequest = from_js(req_js)?;
     let round = &req.round;
-    let seat = req.seat % 4;
+    let n = round.player_count();
+    let seat = req.seat % n;
     let st = &round.seats[seat as usize];
     let locked = st.melds.len() as u8;
     let shanten = shanten_with_melds(&st.hand.counts, locked);
     let rules = round.rules_for_seat(seat);
+    let kita_dora = if rules.kita_enabled() {
+        st.kita_dora()
+    } else {
+        0
+    };
     let dora_inds = round.wall.dora_indicators();
     let opps = round.opponent_public_states(seat);
     let safety_model = HououBayesianSafetyModel;
@@ -991,15 +1026,29 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         }
     }
 
+    let (vis_with_hand, _, _) = round.visibility_for_seat(seat);
+    let mut rem_wall = [0u8; NUM_TILES];
+    for k in 0..NUM_TILES {
+        if rules.sanma && (1..=7).contains(&k) {
+            rem_wall[k] = 0;
+        } else {
+            rem_wall[k] = 4u8.saturating_sub(vis_with_hand[k]);
+        }
+    }
+
     let cache_cap = req
         .max_cache_states
         .unwrap_or(15_000)
         .min(MAX_CACHE_STATES_CAP);
-    let mut ev_opts = EvOptions::default();
-    ev_opts.ev_model = EvModel::Realistic4p;
-    ev_opts.max_ev_shanten = 2;
-    ev_opts.max_cache_states = cache_cap;
-    ev_opts.compute_open_ev = !st.is_open();
+    let mut base_ev_opts = EvOptions::default();
+    base_ev_opts.ev_model = EvModel::Realistic4p;
+    base_ev_opts.max_ev_shanten = 2;
+    base_ev_opts.max_cache_states = cache_cap;
+    base_ev_opts.compute_open_ev = !st.is_open();
+    let ev_opts = round.build_table_ev_options(seat, base_ev_opts);
+    let table_ron_weights = ev_opts.table_ron_weights.map(|w| w.to_vec());
+    let table_cutoff_bonus = ev_opts.table_cutoff_bonus;
+
     let call_opts = CallEvalOptions {
         max_open_shanten: 2,
         max_open_states: cache_cap.min(12_000),
@@ -1008,12 +1057,18 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let (vis_outside, vis_aka) = round.visible_outside_own_hand_and_melds(seat);
     let discarded_mask = st.discarded_mask();
     let turn = round.current_turn();
+    let is_double_riichi_eligible = !round.any_call_made
+        && st.river.is_empty()
+        && st.melds.is_empty()
+        && st.kita_tiles.is_empty()
+        && rules.double_riichi;
 
     let mut discard_analysis: Option<HandAnalysisResult> = None;
     let mut open_discards: Vec<OpenDiscardCoachRow> = Vec::new();
     let mut push_fold: Option<PushFoldResult> = None;
     let mut call_decision: Option<CallDecisionResult> = None;
     let mut riichi_decision: Option<RiichiDecisionResult> = None;
+    let mut riichi_decisions: Vec<RiichiDecisionEntry> = Vec::new();
 
     match round.phase {
         RoundPhase::AwaitingTurnAction {
@@ -1035,7 +1090,7 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
                     vis_aka,
                     discarded_mask,
                     turn,
-                    0,
+                    kita_dora,
                     &ankans,
                     &rules,
                     &ev_opts,
@@ -1054,22 +1109,34 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
                 if !push_inputs.is_empty() {
                     push_fold = Some(evaluate_push_fold(&safety_model, &push_inputs, &safety_ctx));
                 }
-                if let Some(best) = res.candidates.first() {
-                    if best.shanten == 0 && !st.is_riichi() {
+                // Evaluate Riichi vs. Dama / Pure Dama for ALL closed tenpai discard candidates
+                if !st.is_riichi() {
+                    for cand in &res.candidates {
+                        if cand.shanten != 0 {
+                            continue;
+                        }
                         let mut h13 = st.hand;
-                        let _ = h13.remove_tile(best.discard);
-                        riichi_decision = Some(evaluate_riichi_decision_full(
-                            &h13,
-                            &dora_inds,
-                            &vis_outside,
-                            vis_aka,
-                            discarded_mask | (1u64 << best.discard.kind),
-                            turn,
-                            0,
-                            &ankans,
-                            &rules,
-                            &ev_opts,
-                        ));
+                        if h13.remove_tile(cand.discard).is_ok() {
+                            let dec = evaluate_riichi_decision_full(
+                                &h13,
+                                &dora_inds,
+                                &vis_outside,
+                                vis_aka,
+                                discarded_mask | (1u64 << cand.discard.kind),
+                                turn,
+                                kita_dora,
+                                &ankans,
+                                &rules,
+                                &ev_opts,
+                            );
+                            if riichi_decision.is_none() {
+                                riichi_decision = Some(dec.clone());
+                            }
+                            riichi_decisions.push(RiichiDecisionEntry {
+                                tile: cand.discard,
+                                decision: dec,
+                            });
+                        }
                     }
                 }
                 discard_analysis = Some(res);
@@ -1086,20 +1153,26 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
                     };
                     let mut h_after = st.hand;
                     let _ = h_after.remove_tile(tile);
+                    let next_mask = discarded_mask | (1u64 << tile.kind);
                     let sum = evaluate_open_hand(
                         &h_after,
                         &st.melds,
                         &dora_inds,
                         &vis_outside,
                         vis_aka,
-                        discarded_mask | (1u64 << tile.kind),
+                        next_mask,
                         turn,
-                        0,
+                        kita_dora,
                         &rules,
                         &ev_opts,
                         &call_opts,
                         None,
                     );
+                    let uk = ukeire_with_melds(&h_after.counts, &rem_wall, locked);
+                    let is_furiten = sum.shanten == 0
+                        && (st.temporary_furiten
+                            || st.riichi_furiten
+                            || is_tenpai_furiten_with_melds(&h_after.counts, next_mask, locked));
                     push_inputs.push(PushCandidateInput {
                         discard_kind: tile.kind,
                         shanten_after: sum.shanten,
@@ -1113,11 +1186,16 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
                     open_discards.push(OpenDiscardCoachRow {
                         discard: tile,
                         shanten: sum.shanten,
+                        ukeire_count: uk.total_count,
+                        ukeire_tiles: uk.tiles,
+                        is_furiten,
                         ev_computed: sum.ev_computed,
                         expected_score: sum.expected_score,
+                        ev_loss: 0.0,
                         win_prob: sum.win_prob,
                         tenpai_prob: sum.tenpai_prob,
                         avg_win_score: sum.avg_win_score,
+                        grade: AssistGrade::Fair,
                     });
                 }
                 open_discards.sort_by(|a, b| {
@@ -1129,7 +1207,20 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
                                 .unwrap_or(std::cmp::Ordering::Equal)
                         })
                         .then_with(|| a.shanten.cmp(&b.shanten))
+                        .then_with(|| b.ukeire_count.cmp(&a.ukeire_count))
                 });
+                let best_open_ev = open_discards
+                    .iter()
+                    .filter(|r| r.ev_computed)
+                    .map(|r| r.expected_score)
+                    .fold(0.0f64, f64::max);
+                for row in &mut open_discards {
+                    if row.ev_computed {
+                        row.ev_loss = (best_open_ev - row.expected_score).max(0.0);
+                        row.grade =
+                            AssistGrade::from_ratio(row.expected_score.max(0.0), best_open_ev);
+                    }
+                }
                 if !push_inputs.is_empty() {
                     push_fold = Some(evaluate_push_fold(&safety_model, &push_inputs, &safety_ctx));
                 }
@@ -1149,7 +1240,16 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
             if tile.is_red {
                 va &= !tile.akadora_bit();
             }
-            let from_seat = CallFrom::from_relative_4p((discarder + 4 - seat) % 4);
+            let delta = (discarder + n - seat) % n;
+            let from_seat = if n == 3 {
+                if delta == 1 {
+                    CallFrom::Shimocha
+                } else {
+                    CallFrom::Kamicha
+                }
+            } else {
+                CallFrom::from_relative_4p(delta)
+            };
             call_decision = Some(evaluate_call_decision(
                 &st.hand,
                 &st.melds,
@@ -1160,7 +1260,7 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
                 va,
                 discarded_mask,
                 turn,
-                0,
+                kita_dora,
                 &rules,
                 &ev_opts,
                 &call_opts,
@@ -1174,6 +1274,15 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         seat,
         shanten,
         is_open: st.is_open(),
+        turn,
+        kita_dora,
+        is_double_riichi_eligible,
+        seat_wind: rules.seat_wind,
+        round_wind: rules.round_wind,
+        dora_indicators: dora_inds,
+        remaining_by_kind: rem_wall.to_vec(),
+        table_ron_weights,
+        table_cutoff_bonus,
         threats,
         tile_safeties,
         push_fold,
@@ -1181,7 +1290,250 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         open_discards,
         call_decision,
         riichi_decision,
+        riichi_decisions,
     })
+}
+
+#[derive(Deserialize)]
+pub struct Explain4pCoachYakuRequest {
+    pub round: RoundState,
+    pub seat: u8,
+    pub action: ExplainActionKind,
+    pub tile: Tile,
+    #[serde(default)]
+    pub force_dama: Option<bool>,
+    #[serde(default)]
+    pub pure_dama: bool,
+    #[serde(default)]
+    pub max_cache_states: Option<usize>,
+}
+
+/// Computes exact yaku & wait breakdown (`DiscardYakuBreakdown`) for a candidate discard/Kita/Ankan
+/// inside a live 4P/3P table or Log Review snapshot, using the same table-aware `EvOptions` as
+/// `get_4p_coach_analysis_js` (enables interactive `AvgWinPopover`, `TenpaiWaitPopover`, and
+/// `MoveComparisonPopover` inside `vs. COM` and `Log Review`).
+#[wasm_bindgen]
+pub fn explain_4p_coach_yaku_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let req: Explain4pCoachYakuRequest = from_js(req_js)?;
+    if (req.tile.kind as usize) >= NUM_TILES {
+        return Err(JsValue::from_str("action tile kind out of range 0..33"));
+    }
+    let round = &req.round;
+    let n = round.player_count();
+    let seat = req.seat % n;
+    let st = &round.seats[seat as usize];
+    let rules = round.rules_for_seat(seat);
+    let kita_dora = if rules.kita_enabled() {
+        st.kita_dora()
+    } else {
+        0
+    };
+    let dora_inds = round.wall.dora_indicators();
+    let (vis_outside, vis_aka) = round.visible_outside_own_hand_and_melds(seat);
+    let discarded_mask = st.discarded_mask();
+    let turn = round.current_turn();
+
+    let cache_cap = req
+        .max_cache_states
+        .unwrap_or(15_000)
+        .min(MAX_CACHE_STATES_CAP);
+    let mut base_ev_opts = EvOptions::default();
+    base_ev_opts.ev_model = EvModel::Realistic4p;
+    base_ev_opts.max_ev_shanten = 2;
+    base_ev_opts.max_cache_states = cache_cap;
+    let ev_opts = round.build_table_ev_options(seat, base_ev_opts);
+
+    if !st.is_open() {
+        let ankans: Vec<u8> = st
+            .melds
+            .iter()
+            .filter_map(|m| match *m {
+                mahjong_core::CalledMeld::Ankan { tile, .. } => Some(tile),
+                _ => None,
+            })
+            .collect();
+        let breakdown = explain_discard_yaku_with_pure_dama(
+            &st.hand,
+            req.action,
+            req.tile,
+            &dora_inds,
+            &vis_outside,
+            vis_aka,
+            discarded_mask,
+            turn,
+            kita_dora,
+            &ankans,
+            req.force_dama,
+            req.pure_dama,
+            &rules,
+            &ev_opts,
+        );
+        return to_js(&breakdown);
+    }
+
+    // Open-hand explanation: exact wait & yaku breakdown for open tenpai discards
+    let mut h_after = st.hand;
+    let _ = h_after.remove_tile(req.tile);
+    let locked = st.melds.len() as u8;
+    let (vis_with_hand, _, _) = round.visibility_for_seat(seat);
+    let mut rem_wall = [0u8; NUM_TILES];
+    for k in 0..NUM_TILES {
+        rem_wall[k] = if rules.sanma && (1..=7).contains(&k) {
+            0
+        } else {
+            4u8.saturating_sub(vis_with_hand[k])
+        };
+    }
+
+    let sh = shanten_with_melds(&h_after.counts, locked);
+    let uk = ukeire_with_melds(&h_after.counts, &rem_wall, locked);
+    let mut waits_vec: Vec<u8> = uk.tiles.iter().map(|u| u.kind).collect();
+    waits_vec.sort_unstable();
+    let next_mask = discarded_mask | (1u64 << req.tile.kind);
+    let is_furiten = sh == 0
+        && (st.temporary_furiten
+            || st.riichi_furiten
+            || is_tenpai_furiten_with_melds(&h_after.counts, next_mask, locked));
+
+    let mut total_w = 0.0f64;
+    let mut score_sum = 0.0f64;
+    let mut han_sum = 0.0f64;
+    let mut dora_sum = 0.0f64;
+    let mut aka_sum = 0.0f64;
+    let mut kita_sum = 0.0f64;
+    let mut yaku_weights: Vec<(Yaku, f64)> = Vec::new();
+
+    if sh == 0 {
+        for ut in &uk.tiles {
+            let k = ut.kind as usize;
+            let rem = ut.remaining as f64;
+            if rem <= 0.0 {
+                continue;
+            }
+            let mut h14 = h_after;
+            if h14.add_tile(Tile::normal(ut.kind)).is_err() {
+                continue;
+            }
+            let dora = count_dora_for_with_melds(
+                &h14.counts,
+                &st.melds,
+                &dora_inds,
+                rules.sanma,
+                kita_dora,
+            );
+            let table_mult = ev_opts
+                .table_ron_weights
+                .and_then(|w| w.get(k).copied())
+                .unwrap_or(1.0);
+            let ron_w = if is_furiten {
+                0.0
+            } else {
+                wait_ron_weight(k, &rules) * table_mult * 1.6
+            };
+
+            for (is_tsumo, weight) in [(true, rem), (false, rem * ron_w)] {
+                if weight <= 0.0 {
+                    continue;
+                }
+                let ctx = WinContext {
+                    win_tile: ut.kind,
+                    is_tsumo,
+                    is_riichi: false,
+                    is_double_riichi: false,
+                    is_ippatsu: false,
+                    is_haitei: false,
+                    is_rinshan: false,
+                    is_chankan: false,
+                    is_tenhou: false,
+                    is_chiihou: false,
+                    dora,
+                    akadora: 0,
+                    uradora: 0,
+                    kita_dora,
+                    ankans: [0; 4],
+                    ankan_count: 0,
+                };
+                if let Some(sc) = score_hand_counts_with_melds(&h14, &st.melds, &ctx, &rules) {
+                    total_w += weight;
+                    score_sum += weight * (sc.points as f64);
+                    han_sum += weight * (sc.han as f64);
+                    dora_sum += weight * (sc.dora as f64);
+                    aka_sum += weight * (sc.akadora as f64);
+                    kita_sum += weight * (sc.kita_dora as f64);
+                    for y in &sc.yaku {
+                        if let Some(entry) = yaku_weights.iter_mut().find(|(yk, _)| *yk == y.yaku) {
+                            entry.1 += weight;
+                        } else {
+                            yaku_weights.push((y.yaku, weight));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut yaku: Vec<YakuBreakdownItem> = if total_w > 0.0 {
+        yaku_weights
+            .into_iter()
+            .map(|(yaku, w)| YakuBreakdownItem {
+                yaku,
+                prob: (w / total_w).clamp(0.0, 1.0),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    yaku.sort_by(|a, b| {
+        b.prob
+            .partial_cmp(&a.prob)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let waits = if sh == 0 && !waits_vec.is_empty() {
+        vec![WaitBreakdownItem {
+            waits: waits_vec,
+            prob: 1.0,
+            avg_remaining: uk.total_count as f64,
+            furiten_prob: if is_furiten { 1.0 } else { 0.0 },
+        }]
+    } else {
+        Vec::new()
+    };
+
+    let breakdown = DiscardYakuBreakdown {
+        win_prob: if total_w > 0.0 { 1.0 } else { 0.0 },
+        avg_win_score: if total_w > 0.0 {
+            score_sum / total_w
+        } else {
+            0.0
+        },
+        avg_han: if total_w > 0.0 {
+            han_sum / total_w
+        } else {
+            0.0
+        },
+        avg_dora: if total_w > 0.0 {
+            dora_sum / total_w
+        } else {
+            0.0
+        },
+        avg_akadora: if total_w > 0.0 {
+            aka_sum / total_w
+        } else {
+            0.0
+        },
+        avg_uradora: 0.0,
+        avg_kita_dora: if total_w > 0.0 {
+            kita_sum / total_w
+        } else {
+            0.0
+        },
+        yaku,
+        tenpai_prob: if sh == 0 { 1.0 } else { 0.0 },
+        avg_wait_outs: uk.total_count as f64,
+        waits,
+    };
+    to_js(&breakdown)
 }
 
 #[derive(Deserialize)]
@@ -1195,12 +1547,11 @@ pub struct Simulate4pChunkRequest {
     pub record_samples: u32,
 }
 
-/// Runs a deterministic chunk of 4-player self-play rounds or full matches, returning aggregate
-/// Houou-comparable metrics (`Sim4pReport`) plus optional recorded `ParsedKyoku` sample logs.
+/// Runs a deterministic chunk of 4-player or 3-player (Sanma) self-play rounds or full matches,
+/// returning aggregate metrics (`Sim4pReport`) plus optional recorded `ParsedKyoku` sample logs.
 #[wasm_bindgen]
 pub fn simulate_4p_chunk_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let mut req: Simulate4pChunkRequest = from_js(req_js)?;
-    req.rules.sanma = false;
     req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
     let seed = sanitize_seed(req.base_seed);
     let cfg = BotConfig::default();
@@ -1233,17 +1584,19 @@ pub fn simulate_4p_chunk_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         let mut b1 = make_bot(req.bot_kind, cfg);
         let mut b2 = make_bot(req.bot_kind, cfg);
         let mut b3 = make_bot(req.bot_kind, cfg);
+        let n = req.rules.player_count();
+        let start_pts = req.rules.starting_score();
         for i in 0..sample_n {
             let s = seed.wrapping_add((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            let wall = Wall136::from_seed(s, req.rules.akadora);
-            let dealer = (i % 4) as u8;
+            let wall = Wall136::from_seed_for(s, &req.rules);
+            let dealer = (i % (n as u32)) as u8;
             let mut round = RoundState::new(
                 Wind::East,
                 dealer,
                 dealer,
                 0,
                 0,
-                [STARTING_SCORE_4P; 4],
+                [start_pts; 4],
                 req.rules,
                 wall,
             );
@@ -1274,12 +1627,11 @@ pub fn parse_game_log_js(raw_text: String) -> Result<JsValue, JsValue> {
     to_js(&parsed)
 }
 
-/// Deterministically replays a [`ParsedKyoku`] into turn-by-turn [`TurnSnapshot`]s.
+/// Deterministically replays a [`ParsedKyoku`] into turn-by-turn [`TurnSnapshot`]s (supports 4P and 3P).
 #[wasm_bindgen]
 pub fn replay_kyoku_snapshots_js(kyoku_js: JsValue, rules_js: JsValue) -> Result<JsValue, JsValue> {
     let kyoku: ParsedKyoku = from_js(kyoku_js)?;
     let mut rules: Rules = from_js(rules_js)?;
-    rules.sanma = false;
     rules.max_turns = rules.max_turns.clamp(1, 24);
     let snaps = replay_kyoku_snapshots(&kyoku, rules).map_err(|e| JsValue::from_str(&e))?;
     to_js(&snaps)

@@ -163,9 +163,33 @@ impl<'a> EvSolver<'a> {
         match self.model {
             EvModelConfig::Realistic {
                 seat_adjustments, ..
-            } => effective_cutoff_hazard(table_turn, self.rules, seat_adjustments),
+            } => {
+                let base = effective_cutoff_hazard(table_turn, self.rules, seat_adjustments);
+                let bonus = if self.options.table_cutoff_bonus.is_finite() {
+                    self.options.table_cutoff_bonus.clamp(0.0, 0.30)
+                } else {
+                    0.0
+                };
+                (base + bonus).clamp(0.0, 0.45)
+            }
             EvModelConfig::ClassicSolo { .. } => 0.0,
         }
+    }
+
+    #[inline]
+    pub(super) fn effective_wait_ron_weight(&self, kind: usize) -> f64 {
+        let base = wait_ron_weight(kind, self.rules);
+        if !self.is_realistic() {
+            return 1.0;
+        }
+        let mult = self
+            .options
+            .table_ron_weights
+            .and_then(|w| w.get(kind).copied())
+            .filter(|x| x.is_finite())
+            .map(|x| x.clamp(0.1, 4.0))
+            .unwrap_or(1.0);
+        base * mult
     }
 
     #[inline]
@@ -359,7 +383,7 @@ impl<'a> EvSolver<'a> {
             let c = ut.kind as usize;
             let rem_c = ut.remaining;
             let ron_w = if use_wait_weights {
-                wait_ron_weight(c, self.rules)
+                self.effective_wait_ron_weight(c)
             } else {
                 1.0
             };
@@ -881,7 +905,7 @@ impl<'a> EvSolver<'a> {
             let c = ut.kind as usize;
             let rem_c = ut.remaining;
             let ron_w = if use_wait_weights {
-                wait_ron_weight(c, self.rules)
+                self.effective_wait_ron_weight(c)
             } else {
                 1.0
             };

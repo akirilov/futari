@@ -215,6 +215,10 @@ export function getEngine(): EngineAdapter {
       return runTrackedAnalysis((proxy) => proxy.get4pCoachAnalysis(params));
     },
 
+    explain4pCoachYaku(params) {
+      return heavy.proxy.explain4pCoachYaku(params);
+    },
+
     simulate4pChunk(params) {
       return heavy.proxy.simulate4pChunk(params);
     },

@@ -160,6 +160,42 @@ const fn default_realistic_ippatsu_keep() -> f64 {
     DEFAULT_REALISTIC_IPPATSU_KEEP
 }
 
+mod serde_opt_f64_34 {
+    use crate::tile::NUM_TILES;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S>(val: &Option<[f64; NUM_TILES]>, s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match val {
+            Some(arr) => arr.as_slice().serialize(s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(d: D) -> Result<Option<[f64; NUM_TILES]>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let opt = Option::<Vec<f64>>::deserialize(d)?;
+        match opt {
+            None => Ok(None),
+            Some(v) => {
+                let mut arr = [1.0f64; NUM_TILES];
+                for (i, &x) in v.iter().take(NUM_TILES).enumerate() {
+                    arr[i] = if x.is_finite() {
+                        x.clamp(0.1, 4.0)
+                    } else {
+                        1.0
+                    };
+                }
+                Ok(Some(arr))
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvOptions {
     /// Allow evaluating shanten-increasing discards at root (always true for What-to-Discard;
@@ -213,6 +249,15 @@ pub struct EvOptions {
     /// closed-hand EV on every discard candidate (never enabled in Classic Solo mode).
     #[serde(default)]
     pub compute_open_ev: bool,
+    /// Optional per-tile live table Ron-likelihood multiplier (`0..34`, `1.0` = neutral) used by
+    /// 4P/3P table Coach & bots to factor live jikaze vs. bakaze/dragons, genbutsu-to-Riichi wait
+    /// boosts, and live dora/honor folding directly into EV (ignored in Classic Solo mode).
+    #[serde(default, with = "serde_opt_f64_34")]
+    pub table_ron_weights: Option<[f64; crate::tile::NUM_TILES]>,
+    /// Optional live-table per-turn opponent cutoff hazard bonus (`0.0` in Solo mode) reflecting
+    /// active opponent Riichi or multi-call threats already on the table (ignored in Classic Solo).
+    #[serde(default)]
+    pub table_cutoff_bonus: f64,
     /// Crate-internal override allowing the Solo COM batch simulator (`sim.rs`) to evaluate
     /// Ankan under Mahjong Soul / Tenhou presets without incurring Realistic Riichi-stick penalties.
     /// Never exposed to serde/WASM callers so player Classic Solo remains strictly HMR-faithful.
@@ -240,6 +285,8 @@ impl Default for EvOptions {
             realistic_wait_weights: true,
             realistic_seat_adjustments: true,
             compute_open_ev: false,
+            table_ron_weights: None,
+            table_cutoff_bonus: 0.0,
             com_solo_ankan: false,
         }
     }

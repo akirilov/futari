@@ -12,11 +12,11 @@
 use crate::bot::{make_bot, play_round_to_completion, BotConfig, BotKind, BotPolicy};
 use crate::game4p::{
     CallAction, RoundOutcome, RoundPhase, RoundState, TurnAction, Wall136, DEAD_WALL_SIZE,
-    STARTING_SCORE_4P, WALL_SIZE_4P,
+    STARTING_SCORE_4P, WALL_SIZE_3P, WALL_SIZE_4P,
 };
 use crate::meld::{CallFrom, CalledMeld};
 use crate::rules::{Rules, Wind};
-use crate::tile::{Tile, NUM_TILES, TILE_5M, TILE_5P, TILE_5S};
+use crate::tile::{Tile, NUM_TILES, TILE_5M, TILE_5P, TILE_5S, TILE_NORTH};
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
@@ -36,6 +36,36 @@ pub enum LogFormat {
     FutariRecorded,
 }
 
+fn deserialize_scores_3_or_4<'de, D>(deserializer: D) -> Result<[i32; 4], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Vec::<i32>::deserialize(deserializer)?;
+    if v.len() != 3 && v.len() != 4 {
+        return Err(serde::de::Error::invalid_length(v.len(), &"3 or 4 scores"));
+    }
+    let mut out = [0i32; 4];
+    for (i, sc) in v.into_iter().enumerate() {
+        out[i] = sc;
+    }
+    Ok(out)
+}
+
+fn deserialize_tehais_3_or_4<'de, D>(deserializer: D) -> Result<[Vec<String>; 4], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Vec::<Vec<String>>::deserialize(deserializer)?;
+    if v.len() != 3 && v.len() != 4 {
+        return Err(serde::de::Error::invalid_length(v.len(), &"3 or 4 hands"));
+    }
+    let mut out: [Vec<String>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for (i, h) in v.into_iter().enumerate() {
+        out[i] = h;
+    }
+    Ok(out)
+}
+
 /// Canonical MJAI event vocabulary (1:1 compatible with Mortal / Akochan / Mahjong Soul MJAI).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -51,7 +81,9 @@ pub enum MjaiEvent {
         honba: u8,
         kyotaku: u8,
         oya: u8,
+        #[serde(deserialize_with = "deserialize_scores_3_or_4")]
         scores: [i32; 4],
+        #[serde(deserialize_with = "deserialize_tehais_3_or_4")]
         tehais: [Vec<String>; 4],
     },
     Tsumo {
@@ -90,6 +122,12 @@ pub enum MjaiEvent {
         actor: u8,
         pai: String,
         consumed: [String; 3],
+    },
+    /// 3-player Sanma North (Kita / Nukidora) extraction.
+    Nukidora {
+        actor: u8,
+        #[serde(default)]
+        pai: Option<String>,
     },
     Dora {
         dora_marker: String,
@@ -374,7 +412,7 @@ pub fn serialize_mjai_jsonl(events: &[MjaiEvent]) -> Result<String, String> {
 
 fn build_game_log_from_mjai_events(
     format: LogFormat,
-    rules: Rules,
+    mut rules: Rules,
     events: Vec<MjaiEvent>,
 ) -> Result<ParsedGameLog, String> {
     let mut player_names = [
@@ -383,6 +421,22 @@ fn build_game_log_from_mjai_events(
         "West".to_string(),
         "North".to_string(),
     ];
+    let mut detected_sanma = rules.sanma;
+    for ev in &events {
+        match ev {
+            MjaiEvent::StartKyoku { tehais, .. } if tehais[3].is_empty() => {
+                detected_sanma = true;
+            }
+            MjaiEvent::Nukidora { .. } => {
+                detected_sanma = true;
+            }
+            _ => {}
+        }
+    }
+    if detected_sanma {
+        rules.sanma = true;
+        rules.sanma_kita = true;
+    }
     let mut kyokus: Vec<ParsedKyoku> = Vec::new();
     let mut cur_events: Vec<MjaiEvent> = Vec::new();
     struct KyokuMeta {
@@ -1542,9 +1596,9 @@ const fn hex_val(b: u8) -> Option<u8> {
 // Deterministic Replay into `TurnSnapshot`s, Branching & Monte Carlo Rollouts
 // ============================================================================
 
-/// Reconstructs a valid 136-tile [`Wall136`] matching the dealt hands, exact draw sequence,
-/// Rinshan draws, and Dora/Uradora indicators recorded in `kyoku`.
-fn build_replay_wall(kyoku: &ParsedKyoku, akadora: bool) -> Result<Wall136, String> {
+/// Reconstructs a valid 136-tile (4P) or 108-tile (3P Sanma) [`Wall136`] matching the dealt hands,
+/// exact draw sequence, Rinshan/Kita replacement draws, and Dora/Uradora indicators recorded in `kyoku`.
+fn build_replay_wall(kyoku: &ParsedKyoku, akadora: bool, sanma: bool) -> Result<Wall136, String> {
     let Some(MjaiEvent::StartKyoku {
         dora_marker,
         tehais,
@@ -1557,11 +1611,23 @@ fn build_replay_wall(kyoku: &ParsedKyoku, akadora: bool) -> Result<Wall136, Stri
         return Err("Kyoku missing StartKyoku event".to_string());
     };
 
-    // Track remaining physical tile pool: 4 copies per kind (1 red five when `akadora == true`)
+    let wall_size = if sanma { WALL_SIZE_3P } else { WALL_SIZE_4P };
+    let player_count = if sanma { 3usize } else { 4usize };
+    let base_dead = wall_size - DEAD_WALL_SIZE;
+
+    // Track remaining physical tile pool: 4 copies per kind (0 copies of 2m..8m in 3P)
     let mut pool_norm = [4u8; NUM_TILES];
     let mut pool_red = [0u8; NUM_TILES];
+    if sanma {
+        pool_norm[1..=7].fill(0);
+    }
     if akadora {
-        for &rk in &[TILE_5M, TILE_5P, TILE_5S] {
+        let red_kinds: &[usize] = if sanma {
+            &[TILE_5P, TILE_5S]
+        } else {
+            &[TILE_5M, TILE_5P, TILE_5S]
+        };
+        for &rk in red_kinds {
             pool_norm[rk] = 3;
             pool_red[rk] = 1;
         }
@@ -1584,16 +1650,16 @@ fn build_replay_wall(kyoku: &ParsedKyoku, akadora: bool) -> Result<Wall136, Stri
                 Ok(Tile::new(t.kind, true))
             } else {
                 Err(format!(
-                    "Log exceeded 4 physical copies of tile kind {}",
+                    "Log exceeded available physical copies of tile kind {}",
                     t.kind
                 ))
             }
         };
 
-    let mut slots: [Option<Tile>; WALL_SIZE_4P] = [None; WALL_SIZE_4P];
+    let mut slots: Vec<Option<Tile>> = vec![None; wall_size];
 
-    // 1. Dealt 52 tiles (`slots[0..52]`)
-    for (s, hand) in tehais.iter().enumerate() {
+    // 1. Dealt tiles (`slots[0..player_count * 13]`)
+    for (s, hand) in tehais.iter().take(player_count).enumerate() {
         if hand.len() != 13 {
             return Err(format!(
                 "Seat {s} starting hand expected 13 tiles, got {}",
@@ -1606,7 +1672,7 @@ fn build_replay_wall(kyoku: &ParsedKyoku, akadora: bool) -> Result<Wall136, Stri
         }
     }
 
-    // 2. Dora indicators (`slots[126..131]`) and Uradora indicators (`slots[131..136]`)
+    // 2. Dora indicators (`slots[wall_size - 10..wall_size - 5]`) & Uradora (`slots[wall_size - 5..]`)
     let mut dora_list = vec![mjai_to_tile(dora_marker)?];
     let mut ura_list: Vec<Tile> = Vec::new();
     for ev in &kyoku.events {
@@ -1625,28 +1691,37 @@ fn build_replay_wall(kyoku: &ParsedKyoku, akadora: bool) -> Result<Wall136, Stri
         }
     }
     for (idx, dt) in dora_list.into_iter().enumerate() {
-        slots[WALL_SIZE_4P - 10 + idx] = Some(take_tile(dt, &mut pool_norm, &mut pool_red)?);
+        slots[wall_size - 10 + idx] = Some(take_tile(dt, &mut pool_norm, &mut pool_red)?);
     }
     for (idx, ut) in ura_list.into_iter().enumerate() {
-        slots[WALL_SIZE_4P - 5 + idx] = Some(take_tile(ut, &mut pool_norm, &mut pool_red)?);
+        slots[wall_size - 5 + idx] = Some(take_tile(ut, &mut pool_norm, &mut pool_red)?);
     }
 
-    // 3. Live draws (`slots[52..122]`) and Rinshan draws (`slots[122..126]`)
-    let mut live_pos = 52usize;
+    // 3. Live draws & Rinshan/Kita replacement draws (matching `Wall136::draw_rinshan` exact indexing!)
+    let mut live_pos = player_count * 13;
     let mut rin_pos = 0usize;
+    let max_rin = if sanma { 8usize } else { 4usize };
     let mut expect_rinshan = false;
     for ev in &kyoku.events {
         match ev {
-            MjaiEvent::Ankan { .. } | MjaiEvent::Kakan { .. } | MjaiEvent::Daiminkan { .. } => {
+            MjaiEvent::Ankan { .. }
+            | MjaiEvent::Kakan { .. }
+            | MjaiEvent::Daiminkan { .. }
+            | MjaiEvent::Nukidora { .. } => {
                 expect_rinshan = true;
             }
             MjaiEvent::Tsumo { pai, .. } => {
                 let t = take_tile(mjai_to_tile(pai)?, &mut pool_norm, &mut pool_red)?;
-                if expect_rinshan && rin_pos < 4 {
-                    slots[WALL_SIZE_4P - DEAD_WALL_SIZE + rin_pos] = Some(t);
+                if expect_rinshan && rin_pos < max_rin {
+                    let slot_idx = if rin_pos < 4 {
+                        base_dead + rin_pos
+                    } else {
+                        base_dead - (rin_pos - 3)
+                    };
+                    slots[slot_idx] = Some(t);
                     rin_pos += 1;
                     expect_rinshan = false;
-                } else if live_pos < WALL_SIZE_4P - DEAD_WALL_SIZE {
+                } else if live_pos < base_dead {
                     slots[live_pos] = Some(t);
                     live_pos += 1;
                 }
@@ -1666,7 +1741,7 @@ fn build_replay_wall(kyoku: &ParsedKyoku, akadora: bool) -> Result<Wall136, Stri
         }
     }
     let mut l_iter = leftovers.into_iter();
-    let mut wall_tiles = Vec::with_capacity(WALL_SIZE_4P);
+    let mut wall_tiles = Vec::with_capacity(wall_size);
     for slot in slots {
         if let Some(t) = slot {
             wall_tiles.push(t);
@@ -1677,16 +1752,27 @@ fn build_replay_wall(kyoku: &ParsedKyoku, akadora: bool) -> Result<Wall136, Stri
         }
     }
 
-    Wall136::from_tiles(wall_tiles, kyoku.index as u64)
+    Wall136::from_tiles_for(wall_tiles, kyoku.index as u64, sanma)
 }
 
 /// Deterministically replays `kyoku` through [`RoundState`], capturing an exact [`TurnSnapshot`]
-/// before every turn decision (`Dahai` / `Ankan` / `Kakan` / `Tsumo`) and every call window.
+/// before every turn decision (`Dahai` / `Ankan` / `Kakan` / `Nukidora` / `Tsumo`) and every call window.
 pub fn replay_kyoku_snapshots(
     kyoku: &ParsedKyoku,
-    rules: Rules,
+    mut rules: Rules,
 ) -> Result<Vec<TurnSnapshot>, String> {
-    let wall = build_replay_wall(kyoku, rules.akadora)?;
+    // Auto-detect 3P Sanma if StartKyoku has 3 dealt hands or Nukidora events appear
+    let inferred_sanma = kyoku.events.iter().any(|e| match e {
+        MjaiEvent::StartKyoku { tehais, .. } => tehais[3].is_empty(),
+        MjaiEvent::Nukidora { .. } => true,
+        _ => false,
+    });
+    if inferred_sanma {
+        rules.sanma = true;
+        rules.sanma_kita = true;
+    }
+    let n = rules.player_count();
+    let wall = build_replay_wall(kyoku, rules.akadora, rules.sanma)?;
     let mut round = RoundState::new(
         kyoku.round_wind,
         kyoku.kyoku_number.saturating_sub(1),
@@ -1805,8 +1891,8 @@ pub fn replay_kyoku_snapshots(
                             pai: cp,
                             consumed,
                         } => {
-                            let cs = *c % 4;
-                            let cm = build_called_pon(cs, *target % 4, cp, consumed)?;
+                            let cs = *c % n;
+                            let cm = build_called_pon(cs, *target % n, n, cp, consumed)?;
                             call_actions[cs as usize] = CallAction::Pon { meld: cm };
                             call_label_actor = Some((cs, format!("Pon {}", cp)));
                             consumed_events = look - idx;
@@ -1817,8 +1903,8 @@ pub fn replay_kyoku_snapshots(
                             pai: cp,
                             consumed,
                         } => {
-                            let cs = *c % 4;
-                            let cm = build_called_daiminkan(cs, *target % 4, cp, consumed)?;
+                            let cs = *c % n;
+                            let cm = build_called_daiminkan(cs, *target % n, n, cp, consumed)?;
                             call_actions[cs as usize] = CallAction::Daiminkan { meld: cm };
                             call_label_actor = Some((cs, format!("Daiminkan {}", cp)));
                             consumed_events = look - idx;
@@ -1902,6 +1988,36 @@ pub fn replay_kyoku_snapshots(
                 }
                 idx += 1;
             }
+            MjaiEvent::Nukidora { actor, .. } => {
+                let seat = *actor % n;
+                let north = Tile::normal(TILE_NORTH as u8);
+                snapshots.push(TurnSnapshot {
+                    turn_index: snapshots.len(),
+                    actor: seat,
+                    kind: SnapshotKind::TurnDecision,
+                    actual_action_label: "Kita N".to_string(),
+                    actual_tile: Some(north),
+                    round_state: round.clone(),
+                });
+                round.apply_turn_action(seat, TurnAction::Kita)?;
+                if matches!(round.phase, RoundPhase::AwaitingCalls { .. }) {
+                    let mut calls = [CallAction::Pass; 4];
+                    let mut look = idx + 1;
+                    while let Some(MjaiEvent::Hora {
+                        actor: w, target, ..
+                    }) = events.get(look)
+                    {
+                        if *target % n == seat && *w % n != seat {
+                            calls[(*w % n) as usize] = CallAction::Ron;
+                            look += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    round.resolve_calls(calls)?;
+                }
+                idx += 1;
+            }
             MjaiEvent::Hora { actor, target, .. } => {
                 let seat = *actor % 4;
                 if *target % 4 == seat {
@@ -1972,6 +2088,7 @@ fn build_called_chi(pai: &str, consumed: &[String; 2]) -> Result<Option<CalledMe
 fn build_called_pon(
     actor: u8,
     target: u8,
+    player_count: u8,
     pai: &str,
     consumed: &[String; 2],
 ) -> Result<CalledMeld, String> {
@@ -1979,7 +2096,16 @@ fn build_called_pon(
     let c0 = mjai_to_tile(&consumed[0])?;
     let c1 = mjai_to_tile(&consumed[1])?;
     let red_count = u8::from(called.is_red) + u8::from(c0.is_red) + u8::from(c1.is_red);
-    let from = CallFrom::from_relative_4p((target + 4 - actor) % 4);
+    let delta = (target + player_count - actor) % player_count;
+    let from = if player_count == 3 {
+        if delta == 1 {
+            CallFrom::Shimocha
+        } else {
+            CallFrom::Kamicha
+        }
+    } else {
+        CallFrom::from_relative_4p(delta)
+    };
     Ok(CalledMeld::Pon {
         tile: called.kind,
         from,
@@ -1990,6 +2116,7 @@ fn build_called_pon(
 fn build_called_daiminkan(
     actor: u8,
     target: u8,
+    player_count: u8,
     pai: &str,
     consumed: &[String; 3],
 ) -> Result<CalledMeld, String> {
@@ -1999,7 +2126,16 @@ fn build_called_daiminkan(
     let c2 = mjai_to_tile(&consumed[2])?;
     let red_count =
         u8::from(called.is_red) + u8::from(c0.is_red) + u8::from(c1.is_red) + u8::from(c2.is_red);
-    let from = CallFrom::from_relative_4p((target + 4 - actor) % 4);
+    let delta = (target + player_count - actor) % player_count;
+    let from = if player_count == 3 {
+        if delta == 1 {
+            CallFrom::Shimocha
+        } else {
+            CallFrom::Kamicha
+        }
+    } else {
+        CallFrom::from_relative_4p(delta)
+    };
     Ok(CalledMeld::Daiminkan {
         tile: called.kind,
         from,
@@ -2011,7 +2147,7 @@ fn build_called_daiminkan(
 ///
 /// - When `reshuffle_unseen` is `true`, deterministically shuffles ONLY the unseen wall tiles
 ///   (remaining live wall + un-drawn Rinshan + unflipped Dora/Uradora) using `seed`, keeping all
-///   4 seats' hands, rivers, melds, and revealed Dora indicators untouched.
+///   seats' hands, rivers, melds, Kita tiles, and revealed Dora indicators untouched.
 /// - Applies `override_turn` or `override_call` if supplied.
 pub fn branch_from_snapshot(
     snapshot: &TurnSnapshot,
@@ -2023,29 +2159,32 @@ pub fn branch_from_snapshot(
     let mut round = snapshot.round_state.clone();
 
     if reshuffle_unseen {
+        let wall_size = round.wall.tiles.len();
+        let base_dead = wall_size.saturating_sub(DEAD_WALL_SIZE);
         let live_start = round.wall.live_cursor;
         let live_end = round.wall.live_end();
-        let rin_start = (WALL_SIZE_4P - DEAD_WALL_SIZE) + (round.wall.dead_wall_draws as usize);
-        let dora_revealed_end = (WALL_SIZE_4P - 10) + (round.wall.dora_count as usize).min(5);
+        let rin_used = (round.wall.dead_wall_draws as usize).min(4);
+        let rin_start = base_dead + rin_used;
+        let dora_revealed_end =
+            wall_size.saturating_sub(10) + (round.wall.dora_count as usize).min(5);
 
         let mut indices: Vec<usize> = Vec::with_capacity(80);
-        // Live wall remaining + tail dead-wall buffer
-        for idx in live_start..(WALL_SIZE_4P - DEAD_WALL_SIZE) {
+        // Live wall remaining (up to live_end so already-drawn 3P overflow tail tiles aren't touched!)
+        for idx in live_start..live_end {
             indices.push(idx);
         }
         // Un-drawn Rinshan slots
-        for idx in rin_start..(WALL_SIZE_4P - 10) {
+        for idx in rin_start..wall_size.saturating_sub(10) {
             indices.push(idx);
         }
         // Unflipped Kandora slots
-        for idx in dora_revealed_end..(WALL_SIZE_4P - 5) {
+        for idx in dora_revealed_end..wall_size.saturating_sub(5) {
             indices.push(idx);
         }
         // Unrevealed Uradora slots
-        for idx in (WALL_SIZE_4P - 5)..WALL_SIZE_4P {
+        for idx in wall_size.saturating_sub(5)..wall_size {
             indices.push(idx);
         }
-        let _ = live_end;
 
         let mut unseen: Vec<Tile> = indices.iter().map(|&idx| round.wall.tiles[idx]).collect();
         let mut rng = SmallRng::seed_from_u64(seed);
@@ -2176,9 +2315,10 @@ pub fn play_round_recording_mjai(
         round.seats[2].score,
         round.seats[3].score,
     ];
+    let n_players = round.player_count() as usize;
     let mut tehais: [Vec<String>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-    // Reconstruct initial 13-tile hands from wall[0..52]
-    for (s, hand_vec) in tehais.iter_mut().enumerate() {
+    // Reconstruct initial 13-tile hands from wall[0..n_players * 13]
+    for (s, hand_vec) in tehais.iter_mut().take(n_players).enumerate() {
         for i in 0..13usize {
             if let Some(&t) = round.wall.tiles.get(s * 13 + i) {
                 hand_vec.push(tile_to_mjai(t));
@@ -2368,6 +2508,20 @@ pub fn play_round_recording_mjai(
                             }
                         }
                     }
+                    TurnAction::Kita => {
+                        events.push(MjaiEvent::Nukidora {
+                            actor: seat,
+                            pai: Some("N".to_string()),
+                        });
+                        if matches!(round.phase, RoundPhase::AwaitingTurnAction { .. }) {
+                            if let Some(rin) = round.seats[seat as usize].last_draw {
+                                events.push(MjaiEvent::Tsumo {
+                                    actor: seat,
+                                    pai: tile_to_mjai(rin),
+                                });
+                            }
+                        }
+                    }
                     TurnAction::Tsumo | TurnAction::KyuushuKyuuhai => {}
                 }
             }
@@ -2379,7 +2533,7 @@ pub fn play_round_recording_mjai(
                 ..
             } => {
                 let mut actions = [CallAction::Pass; 4];
-                for s in 0..4u8 {
+                for s in 0..round.player_count() {
                     if s != discarder && round.legal_call_actions(s).len() > 1 {
                         actions[s as usize] = bots[s as usize].choose_call_action(round, s);
                     }
@@ -2677,6 +2831,44 @@ mod tests {
         assert!(snaps.len() >= 3);
         for snap in &snaps {
             assert_eq!(snap.round_state.total_accounted_tiles(), 136);
+        }
+    }
+
+    #[test]
+    fn test_3p_sanma_record_mjai_serialize_parse_and_replay_roundtrip() {
+        let mut rules = Rules::mahjong_soul();
+        rules.sanma = true;
+        rules.sanma_kita = true;
+        let wall = Wall136::from_seed_for(30_005, &rules);
+        let mut round = RoundState::new(
+            Wind::East,
+            0,
+            0,
+            0,
+            0,
+            [rules.starting_score(); 4],
+            rules,
+            wall,
+        );
+        let mut b0 = crate::bot::FastBot::new();
+        let mut b1 = crate::bot::FastBot::new();
+        let mut b2 = crate::bot::FastBot::new();
+        let mut b3 = crate::bot::FastBot::new();
+        let mut refs: [&mut dyn BotPolicy; 4] = [&mut b0, &mut b1, &mut b2, &mut b3];
+        let (_outcome, kyoku) =
+            play_round_recording_mjai(&mut round, &mut refs, 0).expect("Record 3P Sanma round");
+        let jsonl = serialize_mjai_jsonl(&kyoku.events).expect("Serialize 3P MJAI JSONL");
+        let parsed = parse_game_log(&jsonl).expect("Parse 3P MJAI JSONL");
+        assert!(parsed.rules.sanma, "Parser must auto-detect 3P Sanma log");
+        let snaps =
+            replay_kyoku_snapshots(&parsed.kyokus[0], parsed.rules).expect("Replay 3P Sanma round");
+        assert!(!snaps.is_empty());
+        for snap in &snaps {
+            assert_eq!(snap.round_state.total_accounted_tiles(), WALL_SIZE_3P);
+            assert_eq!(
+                snap.round_state.total_table_points(),
+                3 * rules.starting_score()
+            );
         }
     }
 }

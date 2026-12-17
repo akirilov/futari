@@ -108,6 +108,12 @@ export interface Rules {
   kuikae_allowed?: boolean;
   abortive_draws?: boolean;
   nagashi_mangan?: boolean;
+  starting_score_4p?: number;
+  return_score_4p?: number;
+  starting_score_3p?: number;
+  return_score_3p?: number;
+  sanma_noten_bappu?: number;
+  sanma_kita_chankan?: boolean;
 }
 
 export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
@@ -130,6 +136,17 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
     uradora: true,
     double_wind_pair_4fu: true,
     tenpai_exact_without_replacement: true,
+    kuitan: true,
+    double_ron: true,
+    kuikae_allowed: false,
+    abortive_draws: true,
+    nagashi_mangan: true,
+    starting_score_4p: 25000,
+    return_score_4p: 30000,
+    starting_score_3p: 35000,
+    return_score_3p: 40000,
+    sanma_noten_bappu: 2000,
+    sanma_kita_chankan: true,
   },
   tenhou: {
     preset: 'tenhou',
@@ -150,6 +167,17 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
     uradora: true,
     double_wind_pair_4fu: true,
     tenpai_exact_without_replacement: true,
+    kuitan: true,
+    double_ron: true,
+    kuikae_allowed: false,
+    abortive_draws: true,
+    nagashi_mangan: true,
+    starting_score_4p: 25000,
+    return_score_4p: 30000,
+    starting_score_3p: 35000,
+    return_score_3p: 40000,
+    sanma_noten_bappu: 2000,
+    sanma_kita_chankan: true,
   },
   classic_hmr: {
     preset: 'classic_hmr',
@@ -170,6 +198,17 @@ export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
     uradora: true,
     double_wind_pair_4fu: false,
     tenpai_exact_without_replacement: true,
+    kuitan: true,
+    double_ron: true,
+    kuikae_allowed: false,
+    abortive_draws: true,
+    nagashi_mangan: true,
+    starting_score_4p: 25000,
+    return_score_4p: 30000,
+    starting_score_3p: 35000,
+    return_score_3p: 40000,
+    sanma_noten_bappu: 2000,
+    sanma_kita_chankan: true,
   },
 };
 
@@ -861,6 +900,7 @@ export interface SeatState4p {
   hand: HandCounts4p;
   last_draw?: Tile | null;
   melds: CalledMeld[];
+  kita_tiles?: Tile[];
   river: RiverTile4p[];
   riichi_turn?: number | null;
   is_double_riichi: boolean;
@@ -931,6 +971,7 @@ export type RoundPhase4p =
       pending_riichi: boolean;
       is_chankan: boolean;
       chankan_is_ankan: boolean;
+      chankan_is_kita?: boolean;
     }
   | {
       phase: 'round_over';
@@ -942,6 +983,7 @@ export type TurnAction4p =
   | { action: 'tsumo' }
   | { action: 'ankan'; kind: number }
   | { action: 'kakan'; kind: number }
+  | { action: 'kita' }
   | { action: 'kyuushu_kyuuhai' };
 
 export type CallAction4p =
@@ -992,17 +1034,36 @@ export interface Match4pStepOutput {
 export interface OpenDiscardCoachRow {
   discard: Tile;
   shanten: number;
+  ukeire_count: number;
+  ukeire_tiles: { kind: number; remaining: number }[];
+  is_furiten: boolean;
   ev_computed: boolean;
   expected_score: number;
+  ev_loss: number;
   win_prob: number;
   tenpai_prob: number;
   avg_win_score: number;
+  grade: AssistGrade;
+}
+
+export interface RiichiDecisionEntry {
+  tile: Tile;
+  decision: RiichiDecisionResult;
 }
 
 export interface Coach4pAnalysis {
   seat: number;
   shanten: number;
   is_open: boolean;
+  turn: number;
+  kita_dora: number;
+  is_double_riichi_eligible: boolean;
+  seat_wind: Wind;
+  round_wind: Wind;
+  dora_indicators: number[];
+  remaining_by_kind: number[];
+  table_ron_weights?: number[] | null;
+  table_cutoff_bonus: number;
   threats: OpponentThreat[];
   tile_safeties: TileSafety[];
   push_fold: PushFoldResult | null;
@@ -1010,9 +1071,11 @@ export interface Coach4pAnalysis {
   open_discards: OpenDiscardCoachRow[];
   call_decision: CallDecisionResult | null;
   riichi_decision: RiichiDecisionResult | null;
+  riichi_decisions: RiichiDecisionEntry[];
 }
 
 export interface Sim4pReport {
+  player_count?: number;
   rounds_played: number;
   matches_played: number;
   wins: number;
@@ -1127,14 +1190,17 @@ export function calledMeldToTiles(meld: CalledMeld): Tile[] {
   }));
 }
 
-/** Computes remaining live wall tiles from a `Wall136` snapshot. */
+/** Computes remaining live wall tiles from a `Wall136` snapshot (supports 4P 136-tile and 3P 108-tile walls). */
 export function wall136LiveRemaining(wall: Wall136): number {
-  const liveEnd = Math.max(0, 122 - wall.dead_wall_draws);
+  const wallLen = wall.tiles.length || 136;
+  const liveEnd = Math.max(0, wallLen - 14 - wall.dead_wall_draws);
   return Math.max(0, liveEnd - wall.live_cursor);
 }
 
-/** Returns revealed Dora indicator tiles (`1..=5`) from a `Wall136` snapshot. */
+/** Returns revealed Dora indicator tiles (`1..=5`) from a `Wall136` snapshot (supports 4P & 3P). */
 export function wall136DoraIndicators(wall: Wall136): Tile[] {
+  const wallLen = wall.tiles.length || 136;
+  const start = Math.max(0, wallLen - 10);
   const n = Math.min(5, Math.max(1, wall.dora_count));
-  return wall.tiles.slice(126, 126 + n);
+  return wall.tiles.slice(start, start + n);
 }

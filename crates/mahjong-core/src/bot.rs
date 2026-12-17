@@ -21,7 +21,7 @@ use crate::ev::{
 };
 use crate::game4p::{
     build_safety_context, CallAction, MatchLength, MatchState, RoundOutcome, RoundPhase,
-    RoundState, TurnAction, Wall136, STARTING_SCORE_4P,
+    RoundState, TurnAction, Wall136,
 };
 use crate::meld::{CallFrom, CalledMeld};
 use crate::rules::{Rules, Wind};
@@ -131,8 +131,14 @@ impl BotPolicy for FastBot {
             return TurnAction::KyuushuKyuuhai;
         }
 
-        // 3. Under Riichi: tsumogiri (skip okuri-kan in FastBot to avoid slowing down / risk)
+        // 3. Under Riichi: extract drawn Kita in 3P when safe, otherwise tsumogiri
         if st.is_riichi() {
+            if legal.contains(&TurnAction::Kita) {
+                let opps = state.opponent_public_states(seat);
+                if !state.rules.sanma_kita_chankan || !opps.iter().any(|o| o.is_riichi) {
+                    return TurnAction::Kita;
+                }
+            }
             for &act in &legal {
                 if matches!(act, TurnAction::Discard { .. }) {
                     return act;
@@ -149,6 +155,11 @@ impl BotPolicy for FastBot {
         let high_open_threat = opps.iter().any(|o| {
             o.melds.iter().filter(|m| m.is_open()).count() >= 2 && state.current_turn() >= 9
         });
+
+        // 3.5. 3P Kita extraction when no opponent Riichi threatens Chankan
+        if legal.contains(&TurnAction::Kita) && (!any_opp_riichi || !rules.sanma_kita_chankan) {
+            return TurnAction::Kita;
+        }
 
         // 4. Fold cleanly against active Riichi/high-open threat when far from tenpai
         let should_fold = (any_opp_riichi
@@ -181,7 +192,7 @@ impl BotPolicy for FastBot {
             if legal.contains(&riichi_variant) {
                 let mut h13 = st.hand;
                 let _ = h13.remove_tile(tile);
-                let wall = remaining_wall_from_visible(&vis_with_hand);
+                let wall = remaining_wall_from_visible(&vis_with_hand, rules.sanma);
                 let uk = ukeire_with_melds(&h13.counts, &wall, locked);
                 if uk.total_count >= 2 {
                     return riichi_variant;
@@ -208,7 +219,7 @@ impl BotPolicy for FastBot {
         let rules = state.rules_for_seat(seat);
         let dora_inds = state.wall.dora_indicators();
         let (vis_with_hand, _, _) = state.visibility_for_seat(seat);
-        let wall = remaining_wall_from_visible(&vis_with_hand);
+        let wall = remaining_wall_from_visible(&vis_with_hand, rules.sanma);
 
         let cur_locked = st.melds.len() as u8;
         let cur_sh = shanten_with_melds(&st.hand.counts, cur_locked);
@@ -315,7 +326,7 @@ impl HououAnalyticalBot {
         }
     }
 
-    fn ev_options(&self) -> EvOptions {
+    fn ev_options_for(&self, _rules: &Rules) -> EvOptions {
         EvOptions {
             ev_model: EvModel::Realistic4p,
             max_ev_shanten: self.config.max_ev_shanten,
@@ -366,14 +377,25 @@ impl BotPolicy for HououAnalyticalBot {
         }
 
         let rules = state.rules_for_seat(seat);
+        let kita_dora = if rules.kita_enabled() {
+            st.kita_dora()
+        } else {
+            0
+        };
         let dora_inds = state.wall.dora_indicators();
         let (vis_outside, vis_aka) = state.visible_outside_own_hand_and_melds(seat);
         let discarded_mask = st.discarded_mask();
         let turn = state.current_turn();
-        let ev_opts = self.ev_options();
+        let ev_opts = state.build_table_ev_options(seat, self.ev_options_for(&rules));
 
-        // 3. Under Riichi: consult `evaluate_riichi_ankan_decision` if Okuri-kan is legal, else Tsumogiri
+        // 3. Under Riichi: extract drawn Kita in 3P when safe, consult `evaluate_riichi_ankan_decision`, else Tsumogiri
         if st.is_riichi() {
+            if legal.contains(&TurnAction::Kita) {
+                let opps = state.opponent_public_states(seat);
+                if !rules.sanma_kita_chankan || !opps.iter().any(|o| o.is_riichi) {
+                    return TurnAction::Kita;
+                }
+            }
             if let Some(drawn) = st.last_draw {
                 let kan_act = TurnAction::Ankan { kind: drawn.kind };
                 if legal.contains(&kan_act) {
@@ -396,7 +418,7 @@ impl BotPolicy for HououAnalyticalBot {
                             vis_aka,
                             discarded_mask,
                             turn,
-                            0,
+                            kita_dora,
                             &ankans,
                             st.is_double_riichi,
                             &rules,
@@ -445,20 +467,32 @@ impl BotPolicy for HououAnalyticalBot {
                     vis_aka,
                     discarded_mask,
                     turn,
-                    0,
+                    kita_dora,
                     &ankans,
                     &rules,
                     &ev_opts,
                     None,
                 );
 
+                // Check 3P Kita extraction when EV matches/beats best discard (and safe against Chankan)
+                let best_disc_ev = analysis
+                    .candidates
+                    .first()
+                    .map(|c| c.expected_score)
+                    .unwrap_or(0.0);
+                if legal.contains(&TurnAction::Kita)
+                    && (!has_active_threat || !rules.sanma_kita_chankan)
+                {
+                    if let Some(ref kita_cand) = analysis.kita_candidate {
+                        if kita_cand.ev_computed && kita_cand.expected_score >= best_disc_ev - 25.0
+                        {
+                            return TurnAction::Kita;
+                        }
+                    }
+                }
+
                 // Check closed Ankan if no opponent is threatening and EV strictly beats best discard
                 if !has_active_threat {
-                    let best_disc_ev = analysis
-                        .candidates
-                        .first()
-                        .map(|c| c.expected_score)
-                        .unwrap_or(0.0);
                     if let Some(best_kan) = analysis.ankan_candidates.first() {
                         let act = TurnAction::Ankan {
                             kind: best_kan.tile.kind,
@@ -534,7 +568,7 @@ impl BotPolicy for HououAnalyticalBot {
                             vis_aka,
                             discarded_mask | (1u64 << tile.kind),
                             turn,
-                            0,
+                            kita_dora,
                             &ankans,
                             &rules,
                             &ev_opts,
@@ -549,7 +583,12 @@ impl BotPolicy for HououAnalyticalBot {
                     };
                 }
             } else {
-                // High shanten (>= 3): fold cleanly against active threats, else fast offensive discard
+                // High shanten (>= 3): extract safe Kita in 3P, fold cleanly against threats, else fast discard
+                if legal.contains(&TurnAction::Kita)
+                    && (!has_active_threat || !rules.sanma_kita_chankan)
+                {
+                    return TurnAction::Kita;
+                }
                 if has_active_threat {
                     let any_riichi = threats.iter().any(|t| t.is_riichi);
                     if any_riichi || cur_sh >= 4 {
@@ -570,13 +609,16 @@ impl BotPolicy for HououAnalyticalBot {
         }
 
         // 5. Open hand (`st.is_open()`) -> Phase 1 `evaluate_open_hand` + Phase 2 `evaluate_push_fold`
+        if legal.contains(&TurnAction::Kita) && (!has_active_threat || !rules.sanma_kita_chankan) {
+            return TurnAction::Kita;
+        }
         let call_opts = self.call_options();
         let mut push_inputs: Vec<PushCandidateInput> = Vec::new();
         let mut best_open_tile: Option<Tile> = None;
         let mut best_open_ev = f64::NEG_INFINITY;
         let mut best_open_sh = 8i8;
         let mut best_open_uk = 0u8;
-        let wall = remaining_wall_from_visible(&vis_with_hand);
+        let wall = remaining_wall_from_visible(&vis_with_hand, rules.sanma);
 
         // Deduplicate discards by (kind, is_red) from `legal`
         for &act in &legal {
@@ -600,7 +642,7 @@ impl BotPolicy for HououAnalyticalBot {
                     vis_aka,
                     discarded_mask | (1u64 << tile.kind),
                     turn,
-                    0,
+                    kita_dora,
                     &rules,
                     &ev_opts,
                     &call_opts,
@@ -711,6 +753,11 @@ impl BotPolicy for HououAnalyticalBot {
         }
 
         let rules = state.rules_for_seat(seat);
+        let kita_dora = if rules.kita_enabled() {
+            st.kita_dora()
+        } else {
+            0
+        };
         let dora_inds = state.wall.dora_indicators();
         // `evaluate_call_decision` expects `visible_outside` EXCLUDING `offered_tile`
         let (mut vis_outside, mut vis_aka) = state.visible_outside_own_hand_and_melds(seat);
@@ -722,9 +769,17 @@ impl BotPolicy for HououAnalyticalBot {
             vis_aka &= !offered_tile.akadora_bit();
         }
 
-        let delta = (discarder + 4 - seat) % 4;
-        let from_seat = CallFrom::from_relative_4p(delta);
-        let ev_opts = self.ev_options();
+        let n = state.player_count();
+        let delta = (discarder + n - seat) % n;
+        let from_seat = if n == 3 {
+            match delta {
+                1 => CallFrom::Shimocha,
+                _ => CallFrom::Kamicha,
+            }
+        } else {
+            CallFrom::from_relative_4p(delta)
+        };
+        let ev_opts = state.build_table_ev_options(seat, self.ev_options_for(&rules));
         let call_opts = self.call_options();
 
         let decision = evaluate_call_decision(
@@ -737,7 +792,7 @@ impl BotPolicy for HououAnalyticalBot {
             vis_aka,
             st.discarded_mask(),
             state.current_turn(),
-            0,
+            kita_dora,
             &rules,
             &ev_opts,
             &call_opts,
@@ -804,7 +859,7 @@ pub fn step_round_with_bots(
         }
         RoundPhase::AwaitingCalls { discarder, .. } => {
             let mut actions = [CallAction::Pass; 4];
-            for s in 0..4u8 {
+            for s in 0..round.player_count() {
                 if s != discarder && round.legal_call_actions(s).len() > 1 {
                     actions[s as usize] = bots[s as usize].choose_call_action(round, s);
                 }
@@ -831,9 +886,12 @@ pub fn play_round_to_completion(
     Err("Round exceeded maximum step bound (1000)".to_string())
 }
 
-/// Aggregate Houou-comparable benchmark report from 4-player self-play rounds or matches.
+/// Aggregate Houou-comparable benchmark report from 4-player or 3-player self-play rounds/matches.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Sim4pReport {
+    /// Active player count (`4` for 4P, `3` for 3P Sanma; defaults to `4` when 0).
+    #[serde(default)]
+    pub player_count: u8,
     pub rounds_played: u32,
     pub matches_played: u32,
     pub wins: u32,
@@ -854,39 +912,50 @@ pub struct Sim4pReport {
 }
 
 impl Sim4pReport {
-    /// Per-seat win rate (`wins / (4 * rounds_played)`), comparable to Houou `~22.5%`.
+    #[inline]
+    fn effective_players(&self) -> f64 {
+        if self.player_count == 3 {
+            3.0
+        } else {
+            4.0
+        }
+    }
+
+    /// Per-seat win rate (`wins / (N * rounds_played)`), comparable to Houou `~22.5%` (4P).
     pub fn win_rate_per_seat(&self) -> f64 {
         if self.rounds_played == 0 {
             0.0
         } else {
-            (self.wins as f64) / (4.0 * self.rounds_played as f64)
+            (self.wins as f64) / (self.effective_players() * self.rounds_played as f64)
         }
     }
 
-    /// Per-seat deal-in rate (`deal_in_count / (4 * rounds_played)`), comparable to Houou `~12.0%`.
+    /// Per-seat deal-in rate (`deal_in_count / (N * rounds_played)`), comparable to Houou `~12.0%` (4P).
     pub fn deal_in_rate_per_seat(&self) -> f64 {
         if self.rounds_played == 0 {
             0.0
         } else {
-            (self.deal_in_count as f64) / (4.0 * self.rounds_played as f64)
+            (self.deal_in_count as f64) / (self.effective_players() * self.rounds_played as f64)
         }
     }
 
-    /// Per-seat Riichi rate (`riichi_declarations / (4 * rounds_played)`), comparable to Houou `~18.5%`.
+    /// Per-seat Riichi rate (`riichi_declarations / (N * rounds_played)`), comparable to Houou `~18.5%` (4P).
     pub fn riichi_rate_per_seat(&self) -> f64 {
         if self.rounds_played == 0 {
             0.0
         } else {
-            (self.riichi_declarations as f64) / (4.0 * self.rounds_played as f64)
+            (self.riichi_declarations as f64)
+                / (self.effective_players() * self.rounds_played as f64)
         }
     }
 
-    /// Per-seat open-call rate (`open_call_seat_rounds / (4 * rounds_played)`), comparable to Houou `~33%`.
+    /// Per-seat open-call rate (`open_call_seat_rounds / (N * rounds_played)`), comparable to Houou `~33%` (4P).
     pub fn call_rate_per_seat(&self) -> f64 {
         if self.rounds_played == 0 {
             0.0
         } else {
-            (self.open_call_seat_rounds as f64) / (4.0 * self.rounds_played as f64)
+            (self.open_call_seat_rounds as f64)
+                / (self.effective_players() * self.rounds_played as f64)
         }
     }
 
@@ -918,8 +987,10 @@ impl Sim4pReport {
     }
 
     fn record_round(&mut self, round: &RoundState, outcome: &RoundOutcome) {
+        let n = round.player_count();
+        self.player_count = n;
         self.rounds_played += 1;
-        for st in &round.seats {
+        for st in &round.seats[..(n as usize)] {
             if st.is_riichi() {
                 self.riichi_declarations += 1;
             }
@@ -961,7 +1032,7 @@ impl Sim4pReport {
     }
 }
 
-/// Simulates `num_rounds` independent 4-player rounds with 4 identical bots of `bot_kind`.
+/// Simulates `num_rounds` independent 4P or 3P (Sanma) rounds with identical bots of `bot_kind`.
 pub fn simulate_4p_rounds(
     num_rounds: u32,
     rules: Rules,
@@ -973,13 +1044,18 @@ pub fn simulate_4p_rounds(
     let mut b1 = make_bot(bot_kind, config);
     let mut b2 = make_bot(bot_kind, config);
     let mut b3 = make_bot(bot_kind, config);
-    let mut report = Sim4pReport::default();
+    let n = rules.player_count();
+    let start_pts = rules.starting_score();
+    let mut report = Sim4pReport {
+        player_count: n,
+        ..Sim4pReport::default()
+    };
 
     for i in 0..num_rounds {
         let seed = mix_seed(base_seed, i as u64);
-        let wall = Wall136::from_seed(seed, rules.akadora);
-        let dealer = (i % 4) as u8;
-        let round_wind = if (i / 4) % 2 == 0 {
+        let wall = Wall136::from_seed_for(seed, &rules);
+        let dealer = (i % (n as u32)) as u8;
+        let round_wind = if (i / (n as u32)).is_multiple_of(2) {
             Wind::East
         } else {
             Wind::South
@@ -990,7 +1066,7 @@ pub fn simulate_4p_rounds(
             dealer,
             0,
             0,
-            [STARTING_SCORE_4P; 4],
+            [start_pts; 4],
             rules,
             wall,
         );
@@ -1003,7 +1079,7 @@ pub fn simulate_4p_rounds(
     Ok(report)
 }
 
-/// Simulates `num_matches` full 4-player matches (`EastOnly` or `Hanchan`) with `bot_kind`.
+/// Simulates `num_matches` full 4P or 3P (Sanma) matches (`EastOnly` or `Hanchan`) with `bot_kind`.
 pub fn simulate_4p_matches(
     num_matches: u32,
     length: MatchLength,
@@ -1016,7 +1092,11 @@ pub fn simulate_4p_matches(
     let mut b1 = make_bot(bot_kind, config);
     let mut b2 = make_bot(bot_kind, config);
     let mut b3 = make_bot(bot_kind, config);
-    let mut report = Sim4pReport::default();
+    let n = rules.player_count() as usize;
+    let mut report = Sim4pReport {
+        player_count: rules.player_count(),
+        ..Sim4pReport::default()
+    };
 
     for m in 0..num_matches {
         let seed = mix_seed(base_seed, (m as u64).wrapping_mul(10_007));
@@ -1030,7 +1110,7 @@ pub fn simulate_4p_matches(
         }
         report.matches_played += 1;
         let ranks = ms.ranks();
-        for s in 0..4usize {
+        for s in 0..n {
             let r_idx = (ranks[s].saturating_sub(1) as usize).min(3);
             if s == 0 {
                 report.placement_counts[r_idx] += 1;
@@ -1055,10 +1135,14 @@ const fn mix_seed(base: u64, idx: u64) -> u64 {
 }
 
 #[inline]
-fn remaining_wall_from_visible(vis_with_hand: &[u8; NUM_TILES]) -> [u8; NUM_TILES] {
+fn remaining_wall_from_visible(vis_with_hand: &[u8; NUM_TILES], sanma: bool) -> [u8; NUM_TILES] {
     let mut wall = [0u8; NUM_TILES];
     for (k, &v) in vis_with_hand.iter().enumerate() {
-        wall[k] = 4u8.saturating_sub(v);
+        if sanma && (1..=7).contains(&k) {
+            wall[k] = 0;
+        } else {
+            wall[k] = 4u8.saturating_sub(v);
+        }
     }
     wall
 }
@@ -1126,7 +1210,7 @@ fn pick_fast_offensive_discard(
         &crate::safety::TableSafetyContext<'_>,
     )>,
 ) -> TurnAction {
-    let wall = remaining_wall_from_visible(vis_with_hand);
+    let wall = remaining_wall_from_visible(vis_with_hand, rules.sanma);
     let locked = st.melds.len() as u8;
     let mut best_act = legal[0];
     let mut best_sh = 99i8;
@@ -1153,7 +1237,7 @@ fn pick_fast_offensive_discard(
             .iter()
             .filter(|&&ind| {
                 (ind as usize) < NUM_TILES
-                    && indicator_to_dora_for(ind as usize, false) == tile.kind as usize
+                    && indicator_to_dora_for(ind as usize, rules.sanma) == tile.kind as usize
             })
             .count() as u8;
         penalty += (dora_hits as f64) * 10.0;
@@ -1287,7 +1371,8 @@ fn has_plausible_open_yaku(hand: &HandCounts, melds: &[CalledMeld], rules: &Rule
 }
 
 fn count_hand_dora(hand: &HandCounts, melds: &[CalledMeld], dora_inds: &[u8], rules: &Rules) -> u8 {
-    let mut d = crate::scoring::count_dora_for_with_melds(&hand.counts, melds, dora_inds, false, 0);
+    let mut d =
+        crate::scoring::count_dora_for_with_melds(&hand.counts, melds, dora_inds, rules.sanma, 0);
     if rules.akadora {
         d = d.saturating_add(hand.akadora_count());
         for m in melds {
@@ -1300,6 +1385,7 @@ fn count_hand_dora(hand: &HandCounts, melds: &[CalledMeld], dora_inds: &[u8], ru
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game4p::{STARTING_SCORE_3P, STARTING_SCORE_4P, WALL_SIZE_3P};
 
     #[test]
     fn test_500_rounds_fuzz_invariants_tile_and_point_conservation() {
@@ -1474,5 +1560,107 @@ mod tests {
             }
             other => panic!("Expected Discard action for Kokushi push, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_500_rounds_3p_sanma_fuzz_invariants_tile_and_point_conservation() {
+        let mut rules = Rules::mahjong_soul();
+        rules.sanma = true;
+        rules.sanma_kita = true;
+        rules.sanma_kita_chankan = true;
+        let mut b0 = FastBot::new();
+        let mut b1 = FastBot::new();
+        let mut b2 = FastBot::new();
+        let mut b3 = FastBot::new();
+        let mut report = Sim4pReport::default();
+        let mut total_kitas = 0usize;
+
+        for i in 0..500u32 {
+            let seed = mix_seed(30_260_401, i as u64);
+            let wall = Wall136::from_seed_for(seed, &rules);
+            let dealer = (i % 3) as u8;
+            let mut round = RoundState::new(
+                Wind::East,
+                dealer,
+                dealer,
+                0,
+                0,
+                [STARTING_SCORE_3P; 4],
+                rules,
+                wall,
+            );
+            assert_eq!(round.total_accounted_tiles(), WALL_SIZE_3P);
+            assert_eq!(round.total_table_points(), 3 * STARTING_SCORE_3P);
+
+            let mut steps = 0u32;
+            while !matches!(round.phase, RoundPhase::RoundOver { .. }) {
+                let mut refs: [&mut dyn BotPolicy; 4] = [&mut b0, &mut b1, &mut b2, &mut b3];
+                step_round_with_bots(&mut round, &mut refs)
+                    .expect("FastBot 3P must only take valid legal actions");
+                steps += 1;
+                assert!(steps < 800, "3P Round {i} exceeded step bound");
+                assert_eq!(
+                    round.total_accounted_tiles(),
+                    WALL_SIZE_3P,
+                    "108-tile conservation violated on 3P round {i} step {steps}"
+                );
+                assert_eq!(
+                    round.total_table_points(),
+                    3 * STARTING_SCORE_3P,
+                    "105,000-pt conservation violated on 3P round {i} step {steps}"
+                );
+            }
+
+            total_kitas += round.seats[..3]
+                .iter()
+                .map(|s| s.kita_tiles.len())
+                .sum::<usize>();
+            if let RoundPhase::RoundOver { ref outcome } = round.phase {
+                report.record_round(&round, outcome);
+            }
+        }
+
+        assert_eq!(report.rounds_played, 500);
+        assert!(
+            report.wins > 300,
+            "Expected >300 wins in 500 3P rounds, got {}",
+            report.wins
+        );
+        assert!(
+            total_kitas > 400,
+            "Expected >400 Kita extractions in 500 3P rounds, got {total_kitas}"
+        );
+    }
+
+    #[test]
+    fn test_full_3p_sanma_hanchan_matches_and_analytical_bot() {
+        let mut rules = Rules::mahjong_soul();
+        rules.sanma = true;
+        rules.sanma_kita = true;
+        let report = simulate_4p_matches(
+            12,
+            MatchLength::Hanchan,
+            rules,
+            888_888,
+            BotKind::Fast,
+            BotConfig::default(),
+        )
+        .expect("12 3P Hanchan matches must complete cleanly");
+
+        assert_eq!(report.matches_played, 12);
+        assert_eq!(report.player_count, 3);
+        let total_pts: i64 = report.seat_score_totals[..3].iter().sum();
+        assert_eq!(total_pts, 12 * 3 * (STARTING_SCORE_3P as i64));
+
+        // Also smoke-test HououAnalyticalBot in 3P Sanma
+        let cfg = BotConfig {
+            max_dp_states: 2_000,
+            max_open_states: 1_500,
+            max_ev_shanten: 2,
+        };
+        let a_rep = simulate_4p_rounds(10, rules, 555_123, BotKind::HououAnalytical, cfg)
+            .expect("HououAnalyticalBot 3P 10-round self-play must complete cleanly");
+        assert_eq!(a_rep.rounds_played, 10);
+        assert!(a_rep.wins >= 4);
     }
 }

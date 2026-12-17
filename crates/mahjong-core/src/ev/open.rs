@@ -382,6 +382,7 @@ pub fn enumerate_legal_calls(
 /// Core open-hand DP solver supporting `0..=4` called melds and future Pon/Chi transitions.
 pub(super) struct OpenEvSolver<'a> {
     rules: &'a Rules,
+    options: &'a EvOptions,
     model: EvModelConfig,
     dora_indicators: &'a [u8],
     base_pool: [u8; NUM_TILES],
@@ -412,6 +413,7 @@ impl<'a> OpenEvSolver<'a> {
         let max_turns = (rules.effective_max_turns() as usize).min(MAX_TURNS_CAP);
         Self {
             rules,
+            options,
             model: EvModelConfig::from_options(options),
             dora_indicators,
             base_pool: build_base_pool(visible_outside, rules),
@@ -473,9 +475,30 @@ impl<'a> OpenEvSolver<'a> {
         match self.model {
             EvModelConfig::Realistic {
                 seat_adjustments, ..
-            } => effective_cutoff_hazard(table_turn, self.rules, seat_adjustments),
+            } => {
+                let base = effective_cutoff_hazard(table_turn, self.rules, seat_adjustments);
+                let bonus = if self.options.table_cutoff_bonus.is_finite() {
+                    self.options.table_cutoff_bonus.clamp(0.0, 0.30)
+                } else {
+                    0.0
+                };
+                (base + bonus).clamp(0.0, 0.45)
+            }
             EvModelConfig::ClassicSolo { .. } => 0.0,
         }
+    }
+
+    #[inline]
+    fn effective_wait_ron_weight(&self, kind: usize) -> f64 {
+        let base = wait_ron_weight(kind, self.rules);
+        let mult = self
+            .options
+            .table_ron_weights
+            .and_then(|w| w.get(kind).copied())
+            .filter(|x| x.is_finite())
+            .map(|x| x.clamp(0.1, 4.0))
+            .unwrap_or(1.0);
+        base * mult
     }
 
     #[inline]
@@ -608,7 +631,7 @@ impl<'a> OpenEvSolver<'a> {
                 continue;
             }
             let ron_wt = if use_wait_weights {
-                wait_ron_weight(c, self.rules)
+                self.effective_wait_ron_weight(c)
             } else {
                 1.0
             };
@@ -888,7 +911,7 @@ impl<'a> OpenEvSolver<'a> {
             let mut total_weighted_wall = 0.0f64;
             for (k, &rem_k) in wall.iter().enumerate() {
                 if rem_k > 0 {
-                    total_weighted_wall += (rem_k as f64) * wait_ron_weight(k, self.rules);
+                    total_weighted_wall += (rem_k as f64) * self.effective_wait_ron_weight(k);
                 }
             }
             let inv_weighted_wall = if total_weighted_wall > 1e-9 {
@@ -918,7 +941,7 @@ impl<'a> OpenEvSolver<'a> {
                 }
 
                 let splits = self.red_five_splits(&closed_hand, called_melds, k, rem_k);
-                let wt = wait_ron_weight(k, self.rules);
+                let wt = self.effective_wait_ron_weight(k);
 
                 for &(w_u8, is_red) in &splits {
                     if w_u8 == 0 {

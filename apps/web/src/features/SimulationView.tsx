@@ -43,7 +43,8 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
   const [records, setRecords] = useState<HandRecord[]>([]);
   const [report, setReport] = useState<DetailedAnalysisReport | null>(null);
 
-  // 4P Self-Play state
+  // 4P / 3P Self-Play state
+  const [sim4pSanma, setSim4pSanma] = useState<boolean>(Boolean(settings.rules.sanma));
   const [sim4pMode, setSim4pMode] = useState<'rounds' | 'east_only' | 'hanchan'>('rounds');
   const [sim4pCount, setSim4pCount] = useState<number>(40);
   const [sim4pBot, setSim4pBot] = useState<BotKind>('fast');
@@ -157,7 +158,7 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
     try {
       const baseSeed = Math.floor(Math.random() * 1_000_000_000) + 1;
       const res = await engine.simulate4pChunk({
-        rules: { ...settings.rules, sanma: false, mode: 'normal' },
+        rules: { ...settings.rules, sanma: sim4pSanma, mode: 'normal' },
         mode: sim4pMode,
         count: sim4pCount,
         bot_kind: sim4pBot,
@@ -209,11 +210,34 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
 
       {simTab === '4p' ? (
         <div className="futari-panel space-y-4 p-5">
-          <div className="flex items-center gap-2.5">
-            <Swords className={`h-5 w-5 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`} />
-            <div>
-              <h2 className="text-lg font-bold">{t('mahjong:sim4p_title')}</h2>
-              <p className="text-xs opacity-75">{t('mahjong:sim4p_description')}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Swords className={`h-5 w-5 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`} />
+              <div>
+                <h2 className="text-lg font-bold">{t('mahjong:sim4p_title')}</h2>
+                <p className="text-xs opacity-75">{t('mahjong:sim4p_description')}</p>
+              </div>
+            </div>
+            <div
+              className={`inline-flex rounded-lg border p-0.5 text-xs ${
+                isLight ? 'border-slate-300 bg-slate-100' : 'border-white/15 bg-black/20'
+              }`}
+            >
+              {([false, true] as const).map((sanmaOpt) => (
+                <button
+                  key={sanmaOpt ? '3p' : '4p'}
+                  type="button"
+                  disabled={sim4pRunning}
+                  onClick={() => setSim4pSanma(sanmaOpt)}
+                  className={`cursor-pointer rounded-md px-2.5 py-1 font-bold transition ${
+                    sim4pSanma === sanmaOpt
+                      ? 'bg-emerald-400 text-slate-950'
+                      : 'opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {sanmaOpt ? t('mahjong:mode_3p_short') : t('mahjong:mode_4p_short')}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -277,110 +301,130 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
             </div>
           </div>
 
-          {sim4pReport && sim4pReport.rounds_played > 0 && (
-            <div className="space-y-4 border-t border-[var(--border-subtle)] pt-4 tabular-nums">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-xl bg-[var(--input-bg)] p-3">
-                  <div className="text-[11px] opacity-70">{t('mahjong:sim4p_win_rate')}</div>
-                  <div className="text-xl font-black">
-                    {((sim4pReport.wins / (4 * sim4pReport.rounds_played)) * 100).toFixed(1)}%
+          {sim4pReport &&
+            sim4pReport.rounds_played > 0 &&
+            (() => {
+              const seatN = sim4pReport.player_count === 3 ? 3 : 4;
+              return (
+                <div className="space-y-4 border-t border-[var(--border-subtle)] pt-4 tabular-nums">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-xl bg-[var(--input-bg)] p-3">
+                      <div className="text-[11px] opacity-70">{t('mahjong:sim4p_win_rate')}</div>
+                      <div className="text-xl font-black">
+                        {((sim4pReport.wins / (seatN * sim4pReport.rounds_played)) * 100).toFixed(
+                          1,
+                        )}
+                        %
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[var(--input-bg)] p-3">
+                      <div className="text-[11px] opacity-70">
+                        {t('mahjong:sim4p_deal_in_rate')}
+                      </div>
+                      <div
+                        className={`text-xl font-black ${isLight ? 'text-rose-700' : 'text-rose-400'}`}
+                      >
+                        {(
+                          (sim4pReport.deal_in_count / (seatN * sim4pReport.rounds_played)) *
+                          100
+                        ).toFixed(1)}
+                        %
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[var(--input-bg)] p-3">
+                      <div className="text-[11px] opacity-70">{t('mahjong:sim4p_riichi_rate')}</div>
+                      <div className="text-xl font-black">
+                        {(
+                          (sim4pReport.riichi_declarations / (seatN * sim4pReport.rounds_played)) *
+                          100
+                        ).toFixed(1)}
+                        %
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[var(--input-bg)] p-3">
+                      <div className="text-[11px] opacity-70">{t('mahjong:sim4p_call_rate')}</div>
+                      <div className="text-xl font-black">
+                        {(
+                          (sim4pReport.open_call_seat_rounds /
+                            (seatN * sim4pReport.rounds_played)) *
+                          100
+                        ).toFixed(1)}
+                        %
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[var(--input-bg)] p-3">
+                      <div className="text-[11px] opacity-70">{t('mahjong:metric_avg_score')}</div>
+                      <div
+                        className={`text-xl font-black ${
+                          isLight ? 'text-amber-700' : 'text-amber-300'
+                        }`}
+                      >
+                        {sim4pReport.wins > 0
+                          ? Math.round(
+                              sim4pReport.total_win_points / sim4pReport.wins,
+                            ).toLocaleString()
+                          : '—'}{' '}
+                        {t('mahjong:unit_pts')}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[var(--input-bg)] p-3">
+                      <div className="text-[11px] opacity-70">{t('mahjong:sim4p_draw_rate')}</div>
+                      <div className="text-xl font-black">
+                        {(
+                          ((sim4pReport.exhaustive_draws + sim4pReport.abortive_draws) /
+                            sim4pReport.rounds_played) *
+                          100
+                        ).toFixed(1)}
+                        %
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[var(--input-bg)] p-3">
+                      <div className="text-[11px] opacity-70">
+                        {t('mahjong:sim4p_avg_win_turn')}
+                      </div>
+                      <div className="text-xl font-black">
+                        {sim4pReport.wins > 0
+                          ? (sim4pReport.total_win_turns / sim4pReport.wins).toFixed(1)
+                          : '—'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[var(--input-bg)] p-3">
+                      <div className="text-[11px] opacity-70">
+                        {t('mahjong:sim4p_rounds_played')}
+                      </div>
+                      <div className="text-xl font-black">{sim4pReport.rounds_played}</div>
+                    </div>
                   </div>
-                </div>
-                <div className="rounded-xl bg-[var(--input-bg)] p-3">
-                  <div className="text-[11px] opacity-70">{t('mahjong:sim4p_deal_in_rate')}</div>
-                  <div
-                    className={`text-xl font-black ${isLight ? 'text-rose-700' : 'text-rose-400'}`}
-                  >
-                    {((sim4pReport.deal_in_count / (4 * sim4pReport.rounds_played)) * 100).toFixed(
-                      1,
-                    )}
-                    %
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[var(--input-bg)] p-3">
-                  <div className="text-[11px] opacity-70">{t('mahjong:sim4p_riichi_rate')}</div>
-                  <div className="text-xl font-black">
-                    {(
-                      (sim4pReport.riichi_declarations / (4 * sim4pReport.rounds_played)) *
-                      100
-                    ).toFixed(1)}
-                    %
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[var(--input-bg)] p-3">
-                  <div className="text-[11px] opacity-70">{t('mahjong:sim4p_call_rate')}</div>
-                  <div className="text-xl font-black">
-                    {(
-                      (sim4pReport.open_call_seat_rounds / (4 * sim4pReport.rounds_played)) *
-                      100
-                    ).toFixed(1)}
-                    %
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[var(--input-bg)] p-3">
-                  <div className="text-[11px] opacity-70">{t('mahjong:metric_avg_score')}</div>
-                  <div
-                    className={`text-xl font-black ${
-                      isLight ? 'text-amber-700' : 'text-amber-300'
-                    }`}
-                  >
-                    {sim4pReport.wins > 0
-                      ? Math.round(sim4pReport.total_win_points / sim4pReport.wins).toLocaleString()
-                      : '—'}{' '}
-                    {t('mahjong:unit_pts')}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[var(--input-bg)] p-3">
-                  <div className="text-[11px] opacity-70">{t('mahjong:sim4p_draw_rate')}</div>
-                  <div className="text-xl font-black">
-                    {(
-                      ((sim4pReport.exhaustive_draws + sim4pReport.abortive_draws) /
-                        sim4pReport.rounds_played) *
-                      100
-                    ).toFixed(1)}
-                    %
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[var(--input-bg)] p-3">
-                  <div className="text-[11px] opacity-70">{t('mahjong:sim4p_avg_win_turn')}</div>
-                  <div className="text-xl font-black">
-                    {sim4pReport.wins > 0
-                      ? (sim4pReport.total_win_turns / sim4pReport.wins).toFixed(1)
-                      : '—'}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[var(--input-bg)] p-3">
-                  <div className="text-[11px] opacity-70">{t('mahjong:sim4p_rounds_played')}</div>
-                  <div className="text-xl font-black">{sim4pReport.rounds_played}</div>
-                </div>
-              </div>
 
-              {sim4pSamples.length > 0 && onInspectLog && (
-                <div
-                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs ${
-                    isLight ? 'border-slate-300 bg-slate-100/80' : 'border-white/10 bg-black/20'
-                  }`}
-                >
-                  <span>{t('mahjong:sim4p_samples_ready', { count: sim4pSamples.length })}</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onInspectLog({
-                        format: 'futari_recorded',
-                        player_names: ['East Bot', 'South Bot', 'West Bot', 'North Bot'],
-                        rules: { ...settings.rules, sanma: false, mode: 'normal' },
-                        kyokus: sim4pSamples,
-                      })
-                    }
-                    className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
-                  >
-                    <FileText className="h-3.5 w-3.5" />
-                    {t('mahjong:sim4p_inspect_in_log_review')}
-                  </button>
+                  {sim4pSamples.length > 0 && onInspectLog && (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs ${
+                        isLight ? 'border-slate-300 bg-slate-100/80' : 'border-white/10 bg-black/20'
+                      }`}
+                    >
+                      <span>
+                        {t('mahjong:sim4p_samples_ready', { count: sim4pSamples.length })}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onInspectLog({
+                            format: 'futari_recorded',
+                            player_names: ['East Bot', 'South Bot', 'West Bot', 'North Bot'],
+                            rules: { ...settings.rules, sanma: seatN === 3, mode: 'normal' },
+                            kyokus: sim4pSamples,
+                          })
+                        }
+                        className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        {t('mahjong:sim4p_inspect_in_log_review')}
+                      </button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          )}
+              );
+            })()}
         </div>
       ) : (
         <div className="futari-panel p-5 space-y-4">

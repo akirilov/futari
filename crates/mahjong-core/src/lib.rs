@@ -56,7 +56,8 @@ pub use ev::{
 pub use game4p::{
     build_safety_context, AbortiveDrawKind, CallAction, MatchLength, MatchState, RiverTile,
     RonWinner, RoundOutcome, RoundPhase, RoundState, SeatState, TurnAction, Wall136,
-    DEAD_WALL_SIZE, STARTING_SCORE_4P, TARGET_RETURN_SCORE_4P, WALL_SIZE_4P,
+    DEAD_WALL_SIZE, STARTING_SCORE_3P, STARTING_SCORE_4P, TARGET_RETURN_SCORE_3P,
+    TARGET_RETURN_SCORE_4P, WALL_SIZE_3P, WALL_SIZE_4P,
 };
 pub use log::{
     branch_from_snapshot, mjai_to_tile, parse_game_log, parse_mjai_jsonl, parse_tenhou_json,

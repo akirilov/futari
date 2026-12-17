@@ -1,8 +1,8 @@
 {
   "app_name": "Futari",
   "app_tagline": "Your Solo Riichi Mahjong Training Partner",
-  "nav_play": "Play",
-  "nav_table4p": "4P vs. COM",
+  "nav_play": "Solo Trainer",
+  "nav_table4p": "vs. COM",
   "nav_log_review": "Log Review",
   "nav_editor": "Hand Editor",
   "nav_analysis": "Detailed Analysis",

@@ -1,7 +1,7 @@
 //! Exact DP-propagated winning-yaku and tenpai-wait breakdown explanations
 //! (`explain_discard_yaku` and `explain_discard_yaku_with_pure_dama`).
 
-use super::calibration::{competing_risks_split, furiten_penalty_ratio, wait_ron_weight};
+use super::calibration::{competing_risks_split, furiten_penalty_ratio};
 use super::dama_dp::{eval_dama_dp, MAX_DAMA_TEGAWARI_DEPTH};
 use super::furiten::{
     advance_tegawari_budget, connected_tiles_mask, is_tenpai_furiten_with_melds,
@@ -414,7 +414,7 @@ fn accumulate_tenpai_yaku(
             let c = ut.kind as usize;
             let rem_c = ut.remaining;
             let ron_w = if use_wait_weights {
-                wait_ron_weight(c, solver.rules)
+                solver.effective_wait_ron_weight(c)
             } else {
                 1.0
             };
@@ -585,7 +585,7 @@ fn accumulate_tenpai_yaku(
         let c = ut.kind as usize;
         let rem_c = ut.remaining;
         let ron_w_tile = if use_wait_weights {
-            wait_ron_weight(c, solver.rules)
+            solver.effective_wait_ron_weight(c)
         } else {
             1.0
         };
@@ -1504,7 +1504,7 @@ fn accumulate_dama_tegawari_yaku(
                         let c = ut.kind as usize;
                         let rem_c = ut.remaining;
                         let ron_w = if use_wait_weights {
-                            wait_ron_weight(c, solver.rules)
+                            solver.effective_wait_ron_weight(c)
                         } else {
                             1.0
                         };

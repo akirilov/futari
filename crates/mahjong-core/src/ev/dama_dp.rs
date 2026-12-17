@@ -1,7 +1,7 @@
 //! Dynamic Dama / Pure Dama tenpai tegawari DP (`eval_dama_dp`) and Riichi vs. Dama /
 //! Riichi Okuri-kan judgment entry points.
 
-use super::calibration::{furiten_penalty_ratio, wait_ron_weight};
+use super::calibration::furiten_penalty_ratio;
 use super::furiten::is_tenpai_furiten_with_melds;
 use super::solver::EvSolver;
 use super::{
@@ -115,7 +115,7 @@ pub(super) fn eval_dama_dp(
                 let c = ut.kind as usize;
                 let rem_c = ut.remaining;
                 let ron_w = if use_wait_weights {
-                    wait_ron_weight(c, solver.rules)
+                    solver.effective_wait_ron_weight(c)
                 } else {
                     1.0
                 };

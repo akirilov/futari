@@ -719,6 +719,7 @@ export const App: React.FC = () => {
         {!reviewState && route === 'table4p' && (
           <Table4pView
             settings={settings}
+            onUpdateSettings={updateSettings}
             isActive={noGlobalModalOpen}
             branchedLaunch={branchedLaunch}
             onClearBranchedLaunch={() => setBranchedLaunch(null)}
@@ -728,6 +729,7 @@ export const App: React.FC = () => {
         {!reviewState && route === 'log_review' && (
           <LogReviewView
             settings={settings}
+            onUpdateSettings={updateSettings}
             isActive={noGlobalModalOpen}
             externalLog={externalGameLog}
             onBranchToTable={(round, humanSeat, label) => {

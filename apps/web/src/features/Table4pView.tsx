@@ -1,10 +1,10 @@
 /**
- * Interactive 4-Player Riichi Mahjong Table (`Table4pView`) supporting live East-only / Hanchan
- * matches against `HououAnalyticalBot` or `FastBot`, plus branched what-if playouts launched
- * from `LogReviewView`.
+ * Interactive 4-Player & 3-Player (Sanma) Riichi Mahjong Table (`Table4pView`) supporting live
+ * East-only / Hanchan matches against `HououAnalyticalBot` or `FastBot`, plus branched what-if
+ * playouts launched from `LogReviewView`.
  *
- * Includes a toggleable 4P Coach Panel powered by `get4pCoachAnalysis` (Phase 1 EV + Open EV +
- * Call Judgment + Phase 2 Bayesian Safety & Push/Fold).
+ * Includes the shared `TableCoachPanel` with 100% Solo EV Trainer parity + table-aware EV +
+ * Bayesian discard safety & Push/Fold + Call Judgment.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,7 +17,6 @@ import {
   GitBranch,
   Loader2,
   RefreshCw,
-  Shield,
   Swords,
   Trophy,
 } from 'lucide-react';
@@ -31,19 +30,24 @@ import {
   wall136LiveRemaining,
   type BotKind,
   type CallAction4p,
+  type CallOptionAnalysis,
   type CalledMeld,
   type Coach4pAnalysis,
+  type DiscardYakuBreakdown,
+  type ExplainActionKind,
   type Match4pStepOutput,
   type MatchLength,
   type MatchState4p,
   type RoundState4p,
   type SeatState4p,
+  type Tile,
   type TileSafety,
   type TurnAction4p,
   type Wind,
 } from '../engine/types';
 import type { AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
+import { TableCoachPanel } from '../components/TableCoachPanel';
 
 export interface BranchedRoundLaunch {
   round: RoundState4p;
@@ -54,6 +58,7 @@ export interface BranchedRoundLaunch {
 
 interface Table4pViewProps {
   settings: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   isActive: boolean;
   branchedLaunch: BranchedRoundLaunch | null;
   onClearBranchedLaunch: () => void;
@@ -67,9 +72,10 @@ const WIND_KEYS: Record<Wind, string> = {
   north: 'mahjong:wind_north',
 };
 
-function seatWindFor(seat: number, dealer: number): Wind {
+function seatWindFor(seat: number, dealer: number, playerCount = 4): Wind {
+  const n = playerCount === 3 ? 3 : 4;
   const winds: Wind[] = ['east', 'south', 'west', 'north'];
-  return winds[(seat + 4 - dealer) % 4];
+  return winds[(seat + n - (dealer % n)) % n];
 }
 
 function safetyBadgeStyle(safety: TileSafety, isLight: boolean): string {
@@ -102,6 +108,7 @@ function formatMeldLabel(meld: CalledMeld): string {
 
 export const Table4pView: React.FC<Table4pViewProps> = ({
   settings,
+  onUpdateSettings,
   isActive,
   branchedLaunch,
   onClearBranchedLaunch,
@@ -111,6 +118,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const engine = useMemo(() => getEngine(), []);
   const isLight = settings.theme === 'light';
 
+  const [isSanmaTable, setIsSanmaTable] = useState<boolean>(Boolean(settings.rules.sanma));
   const [matchLength, setMatchLength] = useState<MatchLength>('east_only');
   const [botKind, setBotKind] = useState<BotKind>('houou_analytical');
   const [humanSeat, setHumanSeat] = useState<number>(0);
@@ -128,16 +136,17 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const coachReqIdRef = useRef<number>(0);
 
   const startFreshMatch = useCallback(
-    async (len = matchLength) => {
+    async (len = matchLength, sanma = isSanmaTable) => {
       setBusy(true);
       setRiichiArmed(false);
       setBranchLabel(null);
+      setCoach(null);
       onClearBranchedLaunch();
       try {
         const seed = Math.floor(Math.random() * 1_000_000_000) + 1;
         const out = await engine.start4pMatch({
           length: len,
-          rules: { ...settings.rules, sanma: false, mode: 'normal' },
+          rules: { ...settings.rules, sanma, mode: 'normal' },
           seed,
           human_seat: 0,
         });
@@ -149,21 +158,24 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         setBusy(false);
       }
     },
-    [engine, matchLength, onClearBranchedLaunch, onNotify, settings.rules],
+    [engine, isSanmaTable, matchLength, onClearBranchedLaunch, onNotify, settings.rules],
   );
 
   // Boot initial match on first visit
   useEffect(() => {
     if (isActive && !stepData && !branchedLaunch) {
-      void startFreshMatch(matchLength);
+      void startFreshMatch(matchLength, isSanmaTable);
     }
-  }, [branchedLaunch, isActive, matchLength, startFreshMatch, stepData]);
+  }, [branchedLaunch, isActive, isSanmaTable, matchLength, startFreshMatch, stepData]);
 
   // Accept branched round launched from LogReviewView
   useEffect(() => {
     if (!branchedLaunch || branchedLaunch.nonce === lastBranchNonceRef.current) return;
     lastBranchNonceRef.current = branchedLaunch.nonce;
-    const hs = branchedLaunch.humanSeat % 4;
+    const branchedSanma = Boolean(branchedLaunch.round.rules.sanma);
+    const n = branchedSanma ? 3 : 4;
+    const hs = branchedLaunch.humanSeat % n;
+    setIsSanmaTable(branchedSanma);
     const ms: MatchState4p = {
       length: 'east_only',
       rules: branchedLaunch.round.rules,
@@ -207,6 +219,8 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const matchState = stepData?.match_state ?? null;
   const round = matchState?.round ?? null;
   const phase = round?.phase ?? null;
+  const activeSanma = Boolean(round?.rules.sanma ?? isSanmaTable);
+  const playerCount = activeSanma ? 3 : 4;
 
   const isHumanTurn = Boolean(
     phase && phase.phase === 'awaiting_turn_action' && phase.seat === humanSeat,
@@ -328,6 +342,9 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const handleAdvanceRound = async () => {
     if (!matchState || busy) return;
     setBusy(true);
+    setCoach(null);
+    setCoachLoading(false);
+    setRiichiArmed(false);
     try {
       const res = await engine.advance4pMatchRound({
         match_state: matchState,
@@ -389,6 +406,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   }, [legalTurnActions]);
 
   const canTsumo = legalTurnActions.some((a) => a.action === 'tsumo');
+  const canKita = legalTurnActions.some((a) => a.action === 'kita');
   const canKyuushu = legalTurnActions.some((a) => a.action === 'kyuushu_kyuuhai');
   const ankanActions = legalTurnActions.filter(
     (a): a is Extract<TurnAction4p, { action: 'ankan' }> => a.action === 'ankan',
@@ -397,10 +415,45 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     (a): a is Extract<TurnAction4p, { action: 'kakan' }> => a.action === 'kakan',
   );
 
+  const handleExplainCoachYaku = useCallback(
+    async (
+      action: ExplainActionKind,
+      tile: Tile,
+      forceDama?: boolean | null,
+      pureDama?: boolean,
+    ): Promise<DiscardYakuBreakdown> => {
+      if (!round) throw new Error('No active round');
+      return engine.explain4pCoachYaku({
+        round,
+        seat: humanSeat,
+        action,
+        tile,
+        force_dama: forceDama ?? null,
+        pure_dama: Boolean(pureDama),
+        max_cache_states: 12_000,
+      });
+    },
+    [engine, humanSeat, round],
+  );
+
+  const coachContextKey = useMemo(() => {
+    if (!round) return 'empty';
+    const riverLens = round.seats
+      .slice(0, playerCount)
+      .map((s) => `${s.river.length}.${s.melds.length}.${s.kita_tiles?.length ?? 0}`)
+      .join('-');
+    return `t4p:${round.wall.seed}:${round.wall.live_cursor}:${round.wall.dead_wall_draws}:${riverLens}:${phase?.phase ?? 'none'}`;
+  }, [phase?.phase, playerCount, round]);
+
+  const seatWindLabels = useMemo(() => {
+    if (!round) return ['East', 'South', 'West', 'North'];
+    return [0, 1, 2, 3].map((s) => t(WIND_KEYS[seatWindFor(s, round.dealer, playerCount)]));
+  }, [playerCount, round, t]);
+
   const renderOpponentSeat = (seatIdx: number, positionLabel: string) => {
     if (!round) return null;
     const st: SeatState4p = round.seats[seatIdx];
-    const wind = seatWindFor(seatIdx, round.dealer);
+    const wind = seatWindFor(seatIdx, round.dealer, playerCount);
     const isActiveSeat =
       (phase?.phase === 'awaiting_turn_action' && phase.seat === seatIdx) ||
       (phase?.phase === 'awaiting_calls' && phase.discarder === seatIdx);
@@ -475,8 +528,8 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           </div>
         )}
 
-        {/* Opponent Called Melds */}
-        {st.melds.length > 0 && (
+        {/* Opponent Called Melds & 3P Kita */}
+        {(st.melds.length > 0 || (st.kita_tiles?.length ?? 0) > 0) && (
           <div className="mb-1.5 flex flex-wrap items-center gap-2">
             {st.melds.map((m, mi) => (
               <div
@@ -496,6 +549,28 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                 ))}
               </div>
             ))}
+            {(st.kita_tiles?.length ?? 0) > 0 && (
+              <div
+                className={`flex items-center gap-0.5 rounded border px-1 py-0.5 ${
+                  isLight
+                    ? 'border-cyan-500/40 bg-cyan-50 text-cyan-900'
+                    : 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200'
+                }`}
+              >
+                <span className="me-0.5 text-[9px] font-bold">{t('mahjong:action_kita')}</span>
+                {(st.kita_tiles ?? []).map((kt, ki) => (
+                  <TileView
+                    key={ki}
+                    tile={kt}
+                    size="xs"
+                    theme={settings.theme}
+                    tileSet={settings.tileSet}
+                    indicesMode={settings.tileIndices}
+                    colorblindMarkers={settings.colorblindMarkers}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -545,6 +620,31 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
             <span>{t('mahjong:table4p_title')}</span>
           </div>
 
+          {/* 4P | 3P Mode Toggle */}
+          <div
+            className={`inline-flex rounded-lg border p-0.5 text-xs ${
+              isLight ? 'border-slate-300 bg-slate-100' : 'border-white/15 bg-black/20'
+            }`}
+          >
+            {([false, true] as const).map((sanmaOpt) => (
+              <button
+                key={sanmaOpt ? '3p' : '4p'}
+                type="button"
+                onClick={() => {
+                  setIsSanmaTable(sanmaOpt);
+                  void startFreshMatch(matchLength, sanmaOpt);
+                }}
+                className={`cursor-pointer rounded-md px-2 py-1 font-bold transition ${
+                  activeSanma === sanmaOpt
+                    ? 'bg-emerald-400 text-slate-950'
+                    : 'opacity-75 hover:opacity-100'
+                }`}
+              >
+                {sanmaOpt ? t('mahjong:mode_3p_short') : t('mahjong:mode_4p_short')}
+              </button>
+            ))}
+          </div>
+
           {/* East Only / Hanchan */}
           <div
             className={`inline-flex rounded-lg border p-0.5 text-xs ${
@@ -557,7 +657,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                 type="button"
                 onClick={() => {
                   setMatchLength(len);
-                  void startFreshMatch(len);
+                  void startFreshMatch(len, activeSanma);
                 }}
                 className={`rounded-md px-2 py-1 font-bold transition cursor-pointer ${
                   matchLength === len
@@ -620,7 +720,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void startFreshMatch(matchLength)}
+            onClick={() => void startFreshMatch(matchLength, activeSanma)}
             className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
@@ -642,14 +742,21 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
             </div>
           ) : (
             <>
-              {/* Top Seat (Toimen) */}
-              <div className="mx-auto max-w-xl">
-                {renderOpponentSeat((humanSeat + 2) % 4, t('mahjong:seat_toimen'))}
-              </div>
+              {/* Top Seat (Toimen — 4P only) */}
+              {!activeSanma && (
+                <div className="mx-auto max-w-xl">
+                  {renderOpponentSeat((humanSeat + 2) % 4, t('mahjong:seat_toimen'))}
+                </div>
+              )}
 
               {/* Middle Row: Kamicha | Center Compass | Shimocha */}
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <div>{renderOpponentSeat((humanSeat + 3) % 4, t('mahjong:seat_kamicha'))}</div>
+                <div>
+                  {renderOpponentSeat(
+                    (humanSeat + playerCount - 1) % playerCount,
+                    t('mahjong:seat_kamicha'),
+                  )}
+                </div>
 
                 {/* Center Compass */}
                 <div
@@ -661,6 +768,11 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                 >
                   <div className="text-base font-black tracking-wide">
                     {t(WIND_KEYS[round.round_wind])} {round.kyoku + 1}
+                    {activeSanma && (
+                      <span className="ms-1.5 rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold">
+                        3P
+                      </span>
+                    )}
                     {round.honba > 0 && (
                       <span className="ms-1.5 text-xs font-semibold opacity-80">
                         · {t('mahjong:table4p_honba', { count: round.honba })}
@@ -692,7 +804,9 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                   </div>
                 </div>
 
-                <div>{renderOpponentSeat((humanSeat + 1) % 4, t('mahjong:seat_shimocha'))}</div>
+                <div>
+                  {renderOpponentSeat((humanSeat + 1) % playerCount, t('mahjong:seat_shimocha'))}
+                </div>
               </div>
 
               {/* Round Over Banner */}
@@ -710,7 +824,11 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                         <Trophy className="h-4 w-4 text-amber-500" />
                         {phase.outcome.type === 'tsumo' &&
                           t('mahjong:table4p_outcome_tsumo', {
-                            seat: t(WIND_KEYS[seatWindFor(phase.outcome.winner, round.dealer)]),
+                            seat: t(
+                              WIND_KEYS[
+                                seatWindFor(phase.outcome.winner, round.dealer, playerCount)
+                              ],
+                            ),
                             pts: phase.outcome.score.points.toLocaleString(),
                             han: phase.outcome.score.han,
                             fu: phase.outcome.score.fu,
@@ -749,7 +867,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                         phase.outcome.winners.map((w, wi) => (
                           <div key={wi} className="flex flex-wrap items-center gap-1 text-[11px]">
                             <span className="font-bold">
-                              {t(WIND_KEYS[seatWindFor(w.seat, round.dealer)])} (
+                              {t(WIND_KEYS[seatWindFor(w.seat, round.dealer, playerCount)])} (
                               {w.score.points.toLocaleString()}):
                             </span>
                             {w.score.yaku.map((y, yi) => (
@@ -768,7 +886,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                         ))}
                       {'point_deltas' in phase.outcome && (
                         <div className="flex flex-wrap gap-3 text-xs font-mono">
-                          {phase.outcome.point_deltas.map((d, sIdx) => (
+                          {phase.outcome.point_deltas.slice(0, playerCount).map((d, sIdx) => (
                             <span
                               key={sIdx}
                               className={
@@ -783,7 +901,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                                     : 'opacity-70'
                               }
                             >
-                              {t(WIND_KEYS[seatWindFor(sIdx, round.dealer)])}:{' '}
+                              {t(WIND_KEYS[seatWindFor(sIdx, round.dealer, playerCount)])}:{' '}
                               {d >= 0 ? `+${d.toLocaleString()}` : d.toLocaleString()}
                             </span>
                           ))}
@@ -794,7 +912,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                     {matchState?.match_over ? (
                       <button
                         type="button"
-                        onClick={() => void startFreshMatch(matchLength)}
+                        onClick={() => void startFreshMatch(matchLength, activeSanma)}
                         className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
@@ -841,7 +959,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                               : 'bg-white/10 text-slate-200'
                         }`}
                       >
-                        {t(WIND_KEYS[seatWindFor(humanSeat, round.dealer)])}
+                        {t(WIND_KEYS[seatWindFor(humanSeat, round.dealer, playerCount)])}
                       </span>
                       <span>{t('mahjong:table4p_you')}</span>
                       {humanSeatState.riichi_turn != null && (
@@ -960,6 +1078,20 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                           {riichiArmed ? t('mahjong:btn_riichi_armed') : t('mahjong:btn_riichi')}
                         </button>
                       )}
+                      {canKita && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleTurnAction({ action: 'kita' })}
+                          className={`cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-black transition ${
+                            isLight
+                              ? 'border-cyan-600/50 bg-cyan-100 text-cyan-950 hover:bg-cyan-200'
+                              : 'border-cyan-400/55 bg-cyan-500/25 text-cyan-100 hover:bg-cyan-500/35'
+                          }`}
+                        >
+                          {t('mahjong:action_kita')} (4z)
+                        </button>
+                      )}
                       {ankanActions.map((ak) => (
                         <button
                           key={`ankan-${ak.kind}`}
@@ -1005,7 +1137,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
 
                   {/* Human Closed Hand + Called Melds */}
                   <div className="flex flex-wrap items-end justify-between gap-3">
-                    <div className="flex flex-wrap items-end gap-1">
+                    <div className="flex flex-nowrap items-end gap-0.5 overflow-x-auto pb-0.5">
                       {humanTiles.map((tile, idx) => {
                         const tk = tileKey(tile);
                         const isLastDrawn =
@@ -1019,7 +1151,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                         return (
                           <div
                             key={`${tk}-${idx}`}
-                            className={`flex flex-col items-center gap-0.5 ${isLastDrawn ? 'ms-2' : ''}`}
+                            className={`flex shrink-0 flex-col items-center gap-0.5 ${isLastDrawn ? 'ms-2' : ''}`}
                           >
                             {showCoach && hasActiveThreat && safety && (
                               <span
@@ -1052,7 +1184,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                             >
                               <TileView
                                 tile={tile}
-                                size="md"
+                                size="hand"
                                 theme={settings.theme}
                                 tileSet={settings.tileSet}
                                 indicesMode={settings.tileIndices}
@@ -1064,8 +1196,9 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                       })}
                     </div>
 
-                    {/* Human Called Melds */}
-                    {humanSeatState.melds.length > 0 && (
+                    {/* Human Called Melds & 3P Kita */}
+                    {(humanSeatState.melds.length > 0 ||
+                      (humanSeatState.kita_tiles?.length ?? 0) > 0) && (
                       <div className="flex flex-wrap items-center gap-2">
                         {humanSeatState.melds.map((m, mi) => (
                           <div
@@ -1085,6 +1218,30 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                             ))}
                           </div>
                         ))}
+                        {(humanSeatState.kita_tiles?.length ?? 0) > 0 && (
+                          <div
+                            className={`flex items-center gap-0.5 rounded border p-1 ${
+                              isLight
+                                ? 'border-cyan-500/45 bg-cyan-50 text-cyan-950'
+                                : 'border-cyan-400/45 bg-cyan-500/15 text-cyan-100'
+                            }`}
+                          >
+                            <span className="me-1 text-[10px] font-bold">
+                              {t('mahjong:action_kita')}
+                            </span>
+                            {(humanSeatState.kita_tiles ?? []).map((kt, ki) => (
+                              <TileView
+                                key={ki}
+                                tile={kt}
+                                size="sm"
+                                theme={settings.theme}
+                                tileSet={settings.tileSet}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1094,212 +1251,67 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           )}
         </div>
 
-        {/* 4P Coach Side Panel */}
+        {/* Shared Full-Parity 4P/3P Coach Side Panel */}
         {showCoach && (
-          <div className="futari-panel flex flex-col gap-3 p-4 xl:col-span-5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="flex items-center gap-1.5 text-sm font-bold">
-                <Shield className="h-4 w-4 text-teal-400" />
-                <span>{t('mahjong:table4p_coach_title')}</span>
-                {coachLoading && <Loader2 className="h-3.5 w-3.5 animate-spin opacity-65" />}
-              </h3>
-              {coach && (
-                <span className="rounded bg-white/10 px-2 py-0.5 text-[11px] font-bold">
-                  {coach.shanten <= 0
-                    ? t('mahjong:shanten_tenpai')
-                    : t('mahjong:shanten_n', { n: coach.shanten })}
-                </span>
-              )}
-            </div>
-
-            {!coach ? (
-              <p className="text-xs opacity-65">{t('mahjong:table4p_coach_waiting')}</p>
-            ) : (
-              <>
-                {/* Push / Fold Verdict Banner */}
-                {coach.push_fold && hasActiveThreat && (
-                  <div
-                    className={`rounded-xl border p-3 text-xs ${
-                      coach.push_fold.verdict === 'push'
-                        ? isLight
-                          ? 'border-emerald-600/50 bg-emerald-50'
-                          : 'border-emerald-400/50 bg-emerald-500/15'
-                        : coach.push_fold.verdict === 'fold'
-                          ? isLight
-                            ? 'border-rose-600/50 bg-rose-50'
-                            : 'border-rose-400/50 bg-rose-500/15'
-                          : isLight
-                            ? 'border-amber-600/50 bg-amber-50'
-                            : 'border-amber-400/50 bg-amber-500/15'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-black uppercase">
-                        {coach.push_fold.verdict === 'push'
-                          ? t('mahjong:verdict_push')
-                          : coach.push_fold.verdict === 'fold'
-                            ? t('mahjong:verdict_fold')
-                            : t('mahjong:verdict_borderline')}
-                      </span>
-                      <span className="font-mono font-bold">
-                        {coach.push_fold.ev_diff >= 0
-                          ? `+${Math.round(coach.push_fold.ev_diff).toLocaleString()}`
-                          : Math.round(coach.push_fold.ev_diff).toLocaleString()}{' '}
-                        EV
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] opacity-85">
-                      <span>
-                        {t('mahjong:coach_best_push', {
-                          tile: kindToMpsz(coach.push_fold.best_push_discard, false),
-                          ev: Math.round(coach.push_fold.best_push_ev).toLocaleString(),
-                        })}
-                      </span>
-                      <span>
-                        {t('mahjong:coach_best_fold', {
-                          tile: kindToMpsz(coach.push_fold.best_fold_discard, false),
-                          ev: Math.round(coach.push_fold.best_fold_ev).toLocaleString(),
-                        })}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Call vs. Pass EV Comparison */}
-                {coach.call_decision && (
-                  <div className="space-y-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-xs">
-                    <div className="flex items-center justify-between font-bold">
-                      <span>{t('mahjong:coach_call_judgment')}</span>
-                      <span
-                        className={
-                          coach.call_decision.recommend_call ? 'text-emerald-400' : 'text-amber-300'
-                        }
-                      >
-                        {coach.call_decision.recommend_call
-                          ? t('mahjong:coach_recommend_call')
-                          : t('mahjong:coach_recommend_pass')}
-                      </span>
-                    </div>
-                    <div className="flex justify-between text-[11px] opacity-85">
-                      <span>{t('mahjong:action_pass')}</span>
-                      <span className="font-mono font-bold">
-                        {Math.round(coach.call_decision.pass_ev).toLocaleString()} pts (
-                        {(coach.call_decision.pass_win_prob * 100).toFixed(1)}%)
-                      </span>
-                    </div>
-                    {coach.call_decision.options.slice(0, 5).map((opt, oi) => (
-                      <div
-                        key={oi}
-                        className="flex items-center justify-between border-t border-white/10 pt-1 text-[11px]"
-                      >
-                        <span>
-                          {opt.meld.kind.toUpperCase()} {formatMeldLabel(opt.meld)}
-                          {opt.discard
-                            ? ` → ${kindToMpsz(opt.discard.kind, opt.discard.is_red)}`
-                            : ''}
-                        </span>
-                        <span
-                          className={`font-mono font-bold ${
-                            opt.ev_diff_vs_pass > 0 ? 'text-emerald-400' : 'text-rose-300'
-                          }`}
-                        >
-                          {Math.round(opt.net_ev).toLocaleString()} (
-                          {opt.ev_diff_vs_pass >= 0 ? '+' : ''}
-                          {Math.round(opt.ev_diff_vs_pass)})
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Ranked Discard + Safety Table */}
-                {(coach.discard_analysis || coach.open_discards.length > 0) && (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs tabular-nums">
-                      <thead>
-                        <tr className="border-b border-[var(--border-subtle)] text-[11px] opacity-70">
-                          <th className="py-1 pe-2">{t('mahjong:col_discard')}</th>
-                          <th className="py-1 pe-2 text-right">{t('mahjong:col_ev')}</th>
-                          <th className="py-1 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
-                          <th className="py-1 pe-2 text-right">{t('mahjong:col_deal_in')}</th>
-                          <th className="py-1">{t('mahjong:col_safety_reason')}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--border-subtle)]">
-                        {coach.discard_analysis
-                          ? coach.discard_analysis.candidates.slice(0, 8).map((c, ci) => {
-                              const s = safetyByKind.get(c.discard.kind);
-                              return (
-                                <tr key={ci}>
-                                  <td className="py-1 pe-2">
-                                    <TileView
-                                      tile={c.discard}
-                                      size="xs"
-                                      theme={settings.theme}
-                                      tileSet={settings.tileSet}
-                                      indicesMode={settings.tileIndices}
-                                      colorblindMarkers={settings.colorblindMarkers}
-                                    />
-                                  </td>
-                                  <td className="py-1 pe-2 text-right font-semibold">
-                                    {c.ev_computed
-                                      ? Math.round(c.expected_score).toLocaleString()
-                                      : `S${c.shanten}`}
-                                    {c.open_ev_computed && (
-                                      <span className="ms-1 text-[10px] opacity-65">
-                                        ({Math.round(c.open_expected_score ?? 0).toLocaleString()})
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="py-1 pe-2 text-right">
-                                    {c.ev_computed ? `${(c.win_prob * 100).toFixed(1)}%` : '—'}
-                                  </td>
-                                  <td className="py-1 pe-2 text-right font-semibold">
-                                    {s ? `${(s.deal_in_prob * 100).toFixed(1)}%` : '—'}
-                                  </td>
-                                  <td className="py-1 text-[10px] opacity-75">
-                                    {s?.reasons[0] ?? '—'}
-                                  </td>
-                                </tr>
-                              );
-                            })
-                          : coach.open_discards.slice(0, 8).map((row, ri) => {
-                              const s = safetyByKind.get(row.discard.kind);
-                              return (
-                                <tr key={ri}>
-                                  <td className="py-1 pe-2">
-                                    <TileView
-                                      tile={row.discard}
-                                      size="xs"
-                                      theme={settings.theme}
-                                      tileSet={settings.tileSet}
-                                      indicesMode={settings.tileIndices}
-                                      colorblindMarkers={settings.colorblindMarkers}
-                                    />
-                                  </td>
-                                  <td className="py-1 pe-2 text-right font-semibold">
-                                    {row.ev_computed
-                                      ? Math.round(row.expected_score).toLocaleString()
-                                      : `S${row.shanten}`}
-                                  </td>
-                                  <td className="py-1 pe-2 text-right">
-                                    {row.ev_computed ? `${(row.win_prob * 100).toFixed(1)}%` : '—'}
-                                  </td>
-                                  <td className="py-1 pe-2 text-right font-semibold">
-                                    {s ? `${(s.deal_in_prob * 100).toFixed(1)}%` : '—'}
-                                  </td>
-                                  <td className="py-1 text-[10px] opacity-75">
-                                    {s?.reasons[0] ?? '—'}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </>
-            )}
+          <div className="futari-panel flex flex-col p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:overflow-y-auto">
+            <TableCoachPanel
+              settings={settings}
+              coach={coach}
+              loading={coachLoading}
+              contextKey={coachContextKey}
+              onExplainYaku={handleExplainCoachYaku}
+              onSelectDiscard={
+                isHumanTurn
+                  ? (tile, declareRiichi) => {
+                      const tk = tileKey(tile);
+                      const useRiichi = Boolean(declareRiichi && riichiLegalTileKeys.has(tk));
+                      if (
+                        useRiichi ||
+                        normalDiscardTileKeys.has(tk) ||
+                        riichiLegalTileKeys.has(tk)
+                      ) {
+                        void handleTurnAction({
+                          action: 'discard',
+                          tile,
+                          declare_riichi: useRiichi,
+                        });
+                      }
+                    }
+                  : undefined
+              }
+              onSelectKita={
+                isHumanTurn && canKita ? () => void handleTurnAction({ action: 'kita' }) : undefined
+              }
+              onSelectAnkan={
+                isHumanTurn && ankanActions.length > 0
+                  ? (kind) => void handleTurnAction({ action: 'ankan', kind })
+                  : undefined
+              }
+              onSelectCall={
+                isHumanCallWindow
+                  ? (opt: CallOptionAnalysis) => {
+                      if (opt.meld.kind === 'chi') {
+                        void handleCallAction({ action: 'chi', meld: opt.meld });
+                      } else if (opt.meld.kind === 'pon') {
+                        void handleCallAction({ action: 'pon', meld: opt.meld });
+                      } else if (opt.meld.kind === 'daiminkan') {
+                        void handleCallAction({ action: 'daiminkan', meld: opt.meld });
+                      }
+                    }
+                  : undefined
+              }
+              onSelectPass={
+                isHumanCallWindow ? () => void handleCallAction({ action: 'pass' }) : undefined
+              }
+              onToggleOpenEvStats={
+                onUpdateSettings
+                  ? () => onUpdateSettings({ showOpenEvStats: settings.showOpenEvStats === false })
+                  : undefined
+              }
+              seatLabels={seatWindLabels}
+              isSanma={activeSanma}
+              emptyMessage={t('mahjong:table4p_coach_waiting')}
+            />
           </div>
         )}
       </div>

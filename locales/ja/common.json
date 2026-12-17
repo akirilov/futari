@@ -1,8 +1,8 @@
 {
   "app_name": "Futari",
   "app_tagline": "一人麻雀トレーニングパートナー",
-  "nav_play": "対局",
-  "nav_table4p": "4人対局",
+  "nav_play": "一人練習",
+  "nav_table4p": "対局 (COM)",
   "nav_log_review": "牌譜検討",
   "nav_editor": "牌姿エディタ",
   "nav_analysis": "詳細解析",

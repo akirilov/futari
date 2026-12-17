@@ -281,6 +281,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ))}
         </div>
 
+        {/* 4P / 3P Table Match Rules (synced with Mahjong Soul / Tenhou presets) */}
+        <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3 text-xs">
+          <div>
+            <h3 className="text-xs font-bold tracking-wide opacity-90">
+              {t('mahjong:settings_table_match_rules_title')}
+            </h3>
+            <p className="text-[11px] opacity-70">{t('mahjong:settings_table_match_rules_desc')}</p>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3">
+            {(
+              [
+                ['kuitan', 'rule_kuitan', true],
+                ['double_ron', 'rule_double_ron', true],
+                ['kuikae_allowed', 'rule_kuikae_allowed', false],
+                ['abortive_draws', 'rule_abortive_draws', true],
+                ['nagashi_mangan', 'rule_nagashi_mangan', true],
+                ['sanma_kita_chankan', 'rule_sanma_kita_chankan', true],
+              ] as const
+            ).map(([key, labelKey, defaultVal]) => (
+              <label
+                key={key}
+                className="flex cursor-pointer items-center gap-2 rounded-lg bg-[var(--input-bg)] px-3 py-2"
+              >
+                <input
+                  type="checkbox"
+                  checked={settings.rules[key] ?? defaultVal}
+                  onChange={(e) => updateRule(key, e.target.checked)}
+                  className="rounded accent-emerald-500"
+                />
+                <span>{t(`mahjong:${labelKey}`)}</span>
+              </label>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
+            {(
+              [
+                ['starting_score_4p', 'rule_starting_score_4p', 25000, 5000, 100000, 1000],
+                ['return_score_4p', 'rule_return_score_4p', 30000, 5000, 120000, 1000],
+                ['starting_score_3p', 'rule_starting_score_3p', 35000, 5000, 100000, 1000],
+                ['return_score_3p', 'rule_return_score_3p', 40000, 5000, 120000, 1000],
+                ['sanma_noten_bappu', 'rule_sanma_noten_bappu', 2000, 0, 6000, 1000],
+              ] as const
+            ).map(([key, labelKey, defaultVal, min, max, step]) => (
+              <label key={key} className="block">
+                <span className="mb-1 block text-[11px] opacity-75">
+                  {t(`mahjong:${labelKey}`)}
+                </span>
+                <input
+                  type="number"
+                  min={min}
+                  max={max}
+                  step={step}
+                  value={settings.rules[key] ?? defaultVal}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) {
+                      updateRule(key, Math.max(min, Math.min(max, Math.round(v / 100) * 100)));
+                    }
+                  }}
+                  className="futari-input w-full tabular-nums"
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+
         <div className="space-y-3 text-xs">
           <div className="space-y-1.5">
             <span className="block opacity-75">{t('common:settings_wind_progression')}</span>

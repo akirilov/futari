@@ -30,18 +30,21 @@ export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
     version: '1.0.0',
     date: '2026-12-17',
-    title: '4-Player Riichi Engine, Open-Call EV, Discard Safety & Log Review Branching',
+    title: '4P & 3P (Sanma) Riichi Engine, Table-Aware Coach, Open-Call EV & Log Review Branching',
     major: [
-      'Added full 4-Player vs. COM Riichi Mahjong Table (`Table4pView`) powered by a deterministic Rust/WASM 4-player state machine (`game4p.rs`) enforcing exact Mahjong Soul / Tenhou rules: Chii, Pon, Daiminkan, Ankan, Kakan, Chankan, Rinshan, kuikae restrictions, temporary & Riichi furiten, Double Ron / atamahane, Pao (Daisangen/Daisuushii), all 5 abortive draws, Nagashi Mangan, renchan, tobi, and Shaa-nyuu.',
+      'Added full 4-Player and 3-Player (Sanma) vs. COM Riichi Mahjong Table (`Table4pView`) with an instant 4P | 3P toggle powered by a deterministic Rust/WASM state machine (`game4p.rs`) enforcing exact Mahjong Soul / Tenhou rules: Chii (4P), Pon, Daiminkan, Ankan, Kakan, 3P Kita extraction with configurable Chankan Ron, exact 3P Tsumo-loss & 108-tile wall conservation, Rinshan, kuikae restrictions, temporary & Riichi furiten, Double Ron / atamahane, Pao (Daisangen/Daisuushii), abortive draws, Nagashi Mangan, renchan, tobi, and Shaa-nyuu.',
+      'Upgraded `vs. COM` and `Log Review` with a shared full-parity `TableCoachPanel` featuring all Solo EV Trainer analytics (Grades `☆/◎/○/△/×/－`, EV loss, Furiten badges, per-candidate Riichi vs. Dama / Pure Dama comparisons, Kita & Ankan rows, Open EV parentheticals, interactive `AvgWinPopover`, `TenpaiWaitPopover`, `UkeirePopover`, and `MoveComparisonPopover` divergence diffs) PLUS table-aware EV weighting (higher Ron likelihood on unique seat wind / jikaze and Riichi genbutsu waits, live dora/middle fold discounts, and active opponent cutoff hazard) and Houou Bayesian Deal-In % / Push-Fold / Call Judgment.',
       'Added Open-Meld Scoring & Houou-Calibrated Open-Call EV Solver (`meld.rs`, `ev/open.rs`): evaluates open hands (1–4 called melds) and Chii/Pon/Daiminkan call vs. pass EV, and displays call-enabled Open EV, Win %, Tenpai %, and Avg Win in parentheses inside "What to Discard?" (Realistic mode, with an Open EV toggle; Classic Solo remains 100% isolated).',
-      'Added Houou-Calibrated Bayesian Discard Safety & Push/Fold Engine (`safety.rs`) plus `HououAnalyticalBot` & `FastBot` (`bot.rs`): live per-tile safety badges (`Genbutsu`, `Double Suji`, `One-Chance`, `4th-tile Kabe`, `Live Honor`, flush bias) and Push vs. Betaori Fold verdicts integrated directly into the 4P Coach.',
-      'Added 4-Player Log Review & What-If Branching (`LogReviewView`, `log.rs`): strictly client-side importer for MJAI JSONL, Tenhou JSON (`tenhou.net/6` / Mahjong Soul converters), and Tenhou `.mjlog` XML with turn-by-turn replay, Fog of War mode, 4P Coach overlay, one-click "Play Out From Here (vs. COM)" branching (Original Wall or Reshuffled Unseen Wall), and 40-trial empirical rollout comparisons.',
-      'Added 4-Player Realistic Self-Play Benchmark tab in COM Simulation reporting per-seat Win %, Deal-In %, Riichi %, Call %, Draw %, Avg Win Score, and Avg Win Turn, with one-click inspection of recorded MJAI sample rounds in Log Review.',
+      'Added 4P & 3P Log Review & What-If Branching (`LogReviewView`, `log.rs`): strictly client-side importer for MJAI JSONL (including 3P `nukidora`), Tenhou JSON (`tenhou.net/6` / Mahjong Soul converters), and Tenhou `.mjlog` XML with turn-by-turn replay, genuine 4P & 3P demo rounds, Fog of War mode, full `TableCoachPanel` + divergence popover, one-click "Play Out From Here (vs. COM)" branching, and 40-trial empirical rollout comparisons.',
+      'Added 4P / 3P Realistic Self-Play Benchmark tab in COM Simulation reporting per-seat Win %, Deal-In %, Riichi %, Call %, Draw %, Avg Win Score, and Avg Win Turn, with one-click inspection of recorded MJAI sample rounds in Log Review.',
     ],
     minor: [
-      'Audited and documented all Phase 1–4 statistical parameters and published Tenhou Houou provenance in `docs/STATISTICAL_METHODOLOGY.md` and `docs/data/houou_reference_stats.json`, and added full EN/JA localization (951/951 keys).',
+      'Clarified top-level navigation to distinguish Solo Trainer (`一人練習`), vs. COM (`対局 (COM)`), and Log Review (`牌譜検討`), and exposed configurable 4P/3P table match rules (start/return scores, 3P noten bappu, 3P Kita Chankan, Kuitan, Double Ron, Kuikae, Abortive Draws, Nagashi Mangan) in Settings synced with Mahjong Soul & Tenhou presets.',
+      'Audited and documented all Phase 1–5 statistical parameters, table-aware EV weighting, and published Tenhou Houou provenance in `docs/STATISTICAL_METHODOLOGY.md` and `docs/data/houou_reference_stats.json`, with 100% EN/JA localization parity.',
     ],
-    bugfixes: [],
+    bugfixes: [
+      'Fixed `RoundPhase::RoundOver` WASM/Serde struct tagging so Tsumo, Ron, Exhaustive Draw, and Abortive Draw outcomes round-trip losslessly into the Round Over banner and Next Round transition, and fixed `Option::None` -> `undefined` Riichi badge checks and light-theme contrast across 4P/3P views.',
+    ],
   },
   {
     version: '0.6.20',

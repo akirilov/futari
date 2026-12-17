@@ -1,19 +1,21 @@
-//! Deterministic, serializable 4-player Riichi Mahjong game & match state machine.
+//! Deterministic, serializable 4-player and 3-player (Sanma) Riichi Mahjong game & match state machine.
 //!
 //! Responsibilities & invariants:
-//! - Conserves all 136 tiles strictly across `Wall136`, all 4 seats' closed hands, called melds,
-//!   and discard rivers at every step.
-//! - Conserves total table points strictly (`sum(seat.score) + riichi_sticks * 1000 == 100_000`
-//!   for standard 25,000-starting matches) across Tsumo, single/double Ron, Pao, noten bappu,
-//!   Nagashi Mangan, and Riichi declarations.
-//! - Enforces exact Mahjong Soul / Tenhou 4P rules: `Ron > Pon/Daiminkan > Chii` call priority,
-//!   double Ron vs. head-bump (`atamahane`), temporary & permanent Riichi furiten, `kuikae`
-//!   swap-calling restrictions, Kan dora timing (Ankan immediate, Daiminkan/Kakan after discard),
-//!   Chankan (robbing Kakan, plus Kokushi robbing Ankan), Pao for Daisangen & Daisuushii,
-//!   all 5 standard abortive draws, Nagashi Mangan, dealer `renchan`, `tobi`, `Shaa-nyuu`,
-//!   and All-Last `agari-yame` / `tenpai-yame`.
+//! - Conserves all physical tiles strictly (`136` in 4P, `108` in 3P Sanma) across `Wall136`,
+//!   all active seats' closed hands, called melds, extracted Kita North tiles, and uncalled discard
+//!   rivers at every step.
+//! - Conserves total table points strictly (`sum(seat.score) + riichi_sticks * 1000 == N * starting_score`)
+//!   across Tsumo (including 3P exact Tsumo-loss), single/double Ron, Pao, noten bappu (3,000 in 4P;
+//!   configurable 2,000 default in 3P), Nagashi Mangan, and Riichi declarations.
+//! - Enforces exact Mahjong Soul / Tenhou 4P & 3P rules: `Ron > Pon/Daiminkan > Chii` call priority
+//!   (with Chii disabled in 3P), Kita North extraction (with configurable Chankan Ron), double Ron
+//!   vs. head-bump (`atamahane`), temporary & permanent Riichi furiten, `kuikae` swap-calling
+//!   restrictions, Kan dora timing (Ankan immediate, Daiminkan/Kakan after discard), Chankan
+//!   (robbing Kakan/Kita, plus Kokushi robbing Ankan), Pao for Daisangen & Daisuushii, standard
+//!   abortive draws, Nagashi Mangan, dealer `renchan`, `tobi`, `Shaa-nyuu`, and All-Last
+//!   `agari-yame` / `tenpai-yame`.
 
-use crate::ev::{enumerate_legal_calls, is_tenpai_furiten_with_melds};
+use crate::ev::{enumerate_legal_calls, is_tenpai_furiten_with_melds, EvModel, EvOptions};
 use crate::meld::{CallFrom, CalledMeld};
 use crate::rules::{Rules, Wind};
 use crate::safety::{OpponentPublicState, RiverDiscard, TableSafetyContext};
@@ -23,8 +25,9 @@ use crate::scoring::{
 };
 use crate::shanten::shanten_with_melds;
 use crate::tile::{
-    is_dragon, is_terminal_or_honor, is_wind, kind_akadora_bit, HandCounts, Tile, NUM_TILES,
-    TILE_5M, TILE_5P, TILE_5S,
+    indicator_to_dora_for, is_dragon, is_honor, is_terminal_or_honor, is_wind, kind_akadora_bit,
+    tile_rank, HandCounts, Tile, NUM_TILES, TILE_5M, TILE_5P, TILE_5S, TILE_EAST, TILE_NORTH,
+    TILE_SOUTH, TILE_WEST,
 };
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
@@ -33,21 +36,30 @@ use serde::{Deserialize, Serialize};
 
 /// Total tiles in a standard 4-player Riichi Mahjong wall.
 pub const WALL_SIZE_4P: usize = 136;
+/// Total tiles in a 3-player Sanma wall (`2m..=8m` removed: `136 - 28 = 108`).
+pub const WALL_SIZE_3P: usize = 108;
 /// Dead wall always reserves 14 tiles (4 Rinshan + 5 Dora indicators + 5 Uradora indicators).
 pub const DEAD_WALL_SIZE: usize = 14;
 /// Standard 4-player starting score per seat (100,000 total across 4 seats).
 pub const STARTING_SCORE_4P: i32 = 25_000;
-/// Target return score for ending a match without West sudden death (`Shaa-nyuu`).
+/// Target return score for ending a 4P match without sudden death (`Shaa-nyuu`).
 pub const TARGET_RETURN_SCORE_4P: i32 = 30_000;
+/// Standard 3-player Sanma starting score per seat (105,000 total across 3 seats).
+pub const STARTING_SCORE_3P: i32 = 35_000;
+/// Target return score for ending a 3P Sanma match without sudden death (`Shaa-nyuu`).
+pub const TARGET_RETURN_SCORE_3P: i32 = 40_000;
 
-/// Full 136-tile deterministic wall (`52` dealt + `70` live + `14` dead wall).
+/// Full deterministic wall supporting both 4P (`136` tiles: `52` dealt + `70` live + `14` dead)
+/// and 3P Sanma (`108` tiles: `39` dealt + `55` live + `14` dead).
 ///
-/// Layout:
-/// - `tiles[0..52]`: initial 13-tile hands for seats `0..4`.
-/// - `tiles[52..122 - dead_wall_draws]`: live wall draws (`live_cursor` advances forward).
-/// - `tiles[122..126]`: 4 Rinshan replacement draws (`dead_wall_draws` in `0..=4`).
-/// - `tiles[126..131]`: up to 5 Dora indicators (`dora_count` in `1..=5`).
-/// - `tiles[131..136]`: up to 5 Uradora indicators (`dora_count` in `1..=5`).
+/// Layout (`N = tiles.len()`, `base_dead = N - 14`):
+/// - `tiles[0..dealt]`: initial 13-tile hands (`52` in 4P, `39` in 3P).
+/// - `tiles[dealt..base_dead - dead_wall_draws]`: live wall draws (`live_cursor` advances forward).
+/// - `tiles[base_dead..base_dead + 4]`: first 4 Rinshan/Kita replacement draws (`0..4`).
+/// - `tiles[base_dead - 4..base_dead]`: 3P overflow replacement draws (`4..8`, drawn only after
+///   those tail tiles have already shifted into the dead wall).
+/// - `tiles[N - 10..N - 5]`: up to 5 Dora indicators (`dora_count` in `1..=5`).
+/// - `tiles[N - 5..N]`: up to 5 Uradora indicators (`dora_count` in `1..=5`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wall136 {
     pub tiles: Vec<Tile>,
@@ -58,10 +70,25 @@ pub struct Wall136 {
 }
 
 impl Wall136 {
-    /// Builds and deterministically shuffles a 136-tile wall from `seed`.
+    /// Builds and deterministically shuffles a 136-tile 4P wall from `seed`.
     pub fn from_seed(seed: u64, akadora: bool) -> Self {
-        let mut tiles = Vec::with_capacity(WALL_SIZE_4P);
+        Self::from_seed_with_mode(seed, akadora, false)
+    }
+
+    /// Builds and deterministically shuffles a 4P (`136`-tile) or 3P Sanma (`108`-tile) wall
+    /// matching `rules`.
+    pub fn from_seed_for(seed: u64, rules: &Rules) -> Self {
+        Self::from_seed_with_mode(seed, rules.akadora, rules.sanma)
+    }
+
+    /// Builds and deterministically shuffles either a 4P (`136`) or 3P Sanma (`108`) wall.
+    pub fn from_seed_with_mode(seed: u64, akadora: bool, sanma: bool) -> Self {
+        let cap = if sanma { WALL_SIZE_3P } else { WALL_SIZE_4P };
+        let mut tiles = Vec::with_capacity(cap);
         for k in 0..NUM_TILES {
+            if sanma && (1..=7).contains(&k) {
+                continue;
+            }
             let is_red_kind = akadora && matches!(k, TILE_5M | TILE_5P | TILE_5S);
             for copy in 0..4u8 {
                 let is_red = is_red_kind && copy == 0;
@@ -72,19 +99,29 @@ impl Wall136 {
         tiles.shuffle(&mut rng);
         Self {
             tiles,
-            live_cursor: 52,
+            live_cursor: if sanma { 39 } else { 52 },
             dead_wall_draws: 0,
             dora_count: 1,
             seed,
         }
     }
 
-    /// Constructs a wall from an explicit 136-tile sequence (used for exact log replay / branching).
+    /// Constructs a wall from an explicit 136-tile (4P) or 108-tile (3P Sanma) sequence
+    /// (used for exact log replay / branching).
     pub fn from_tiles(tiles: Vec<Tile>, seed: u64) -> Result<Self, String> {
-        if tiles.len() != WALL_SIZE_4P {
+        let sanma = tiles.len() == WALL_SIZE_3P;
+        Self::from_tiles_for(tiles, seed, sanma)
+    }
+
+    /// Constructs a wall from an explicit 136-tile (4P) or 108-tile (3P) sequence, validating
+    /// tile multiplicity strictly for the requested mode.
+    pub fn from_tiles_for(tiles: Vec<Tile>, seed: u64, sanma: bool) -> Result<Self, String> {
+        let expected_len = if sanma { WALL_SIZE_3P } else { WALL_SIZE_4P };
+        if tiles.len() != expected_len {
             return Err(format!(
-                "Wall136 requires exactly {} tiles, got {}",
-                WALL_SIZE_4P,
+                "Wall136 ({}) requires exactly {} tiles, got {}",
+                if sanma { "3P" } else { "4P" },
+                expected_len,
                 tiles.len()
             ));
         }
@@ -95,22 +132,37 @@ impl Wall136 {
             }
             counts[t.kind as usize] = counts[t.kind as usize].saturating_add(1);
         }
-        if counts.iter().any(|&c| c != 4) {
-            return Err("Wall136 must contain exactly 4 copies of each tile kind".to_string());
+        for (k, &c) in counts.iter().enumerate() {
+            let expected_c = if sanma && (1..=7).contains(&k) { 0 } else { 4 };
+            if c != expected_c {
+                return Err(format!(
+                    "Wall136 tile kind {} expected {} copies, got {}",
+                    k, expected_c, c
+                ));
+            }
         }
         Ok(Self {
             tiles,
-            live_cursor: 52,
+            live_cursor: if sanma { 39 } else { 52 },
             dead_wall_draws: 0,
             dora_count: 1,
             seed,
         })
     }
 
-    /// Index of the exclusive end of the live wall (shifts left by 1 for each Kan drawn from dead wall).
+    /// Returns `true` when this wall is a 108-tile 3-player Sanma wall.
+    #[inline]
+    pub fn is_sanma(&self) -> bool {
+        self.tiles.len() == WALL_SIZE_3P
+    }
+
+    /// Index of the exclusive end of the live wall (shifts left by 1 for each replacement draw).
     #[inline]
     pub fn live_end(&self) -> usize {
-        (WALL_SIZE_4P - DEAD_WALL_SIZE).saturating_sub(self.dead_wall_draws as usize)
+        self.tiles
+            .len()
+            .saturating_sub(DEAD_WALL_SIZE)
+            .saturating_sub(self.dead_wall_draws as usize)
     }
 
     /// Number of remaining live-wall draws before exhaustive draw.
@@ -129,12 +181,22 @@ impl Wall136 {
         Some(t)
     }
 
-    /// Draws the next Rinshan replacement tile from the dead wall (at most 4 per round).
+    /// Draws the next Rinshan/Kita replacement tile from the dead wall (up to 4 in 4P, up to 8
+    /// in 3P Sanma for combined Kita + Kan replacement draws), replenishing the 14-tile dead wall
+    /// from the tail of the live wall.
     pub fn draw_rinshan(&mut self) -> Option<Tile> {
-        if self.dead_wall_draws >= 4 {
+        let max_draws: u8 = if self.is_sanma() { 8 } else { 4 };
+        if self.dead_wall_draws >= max_draws || self.live_tiles_remaining() == 0 {
             return None;
         }
-        let idx = (WALL_SIZE_4P - DEAD_WALL_SIZE) + (self.dead_wall_draws as usize);
+        let base_dead = self.tiles.len().saturating_sub(DEAD_WALL_SIZE);
+        let idx = if self.dead_wall_draws < 4 {
+            base_dead + (self.dead_wall_draws as usize)
+        } else {
+            // Draws 4..8 read tail tiles that shifted into the dead wall during draws 0..4,
+            // guaranteed disjoint from `draw_live` (`live_cursor < base_dead - dead_wall_draws`).
+            base_dead.checked_sub((self.dead_wall_draws as usize) - 3)?
+        };
         let t = self.tiles.get(idx).copied()?;
         self.dead_wall_draws += 1;
         Some(t)
@@ -150,7 +212,7 @@ impl Wall136 {
 
     /// Currently revealed Dora indicator tile kinds (`1..=5`).
     pub fn dora_indicators(&self) -> Vec<u8> {
-        let start = WALL_SIZE_4P - 10; // 126
+        let start = self.tiles.len().saturating_sub(10);
         let n = (self.dora_count as usize).min(5);
         self.tiles
             .get(start..start + n)
@@ -162,14 +224,14 @@ impl Wall136 {
 
     /// Currently revealed Dora indicator `Tile`s (preserving red-five visibility).
     pub fn dora_indicator_tiles(&self) -> &[Tile] {
-        let start = WALL_SIZE_4P - 10;
+        let start = self.tiles.len().saturating_sub(10);
         let n = (self.dora_count as usize).min(5);
         self.tiles.get(start..start + n).unwrap_or(&[])
     }
 
     /// Uradora indicator tile kinds matching `dora_count` (`1..=5`).
     pub fn uradora_indicators(&self) -> Vec<u8> {
-        let start = WALL_SIZE_4P - 5; // 131
+        let start = self.tiles.len().saturating_sub(5);
         let n = (self.dora_count as usize).min(5);
         self.tiles
             .get(start..start + n)
@@ -196,6 +258,9 @@ pub struct SeatState {
     pub hand: HandCounts,
     pub last_draw: Option<Tile>,
     pub melds: Vec<CalledMeld>,
+    /// Extracted 3P Sanma Kita (North) dora tiles (does NOT open the hand).
+    #[serde(default)]
+    pub kita_tiles: Vec<Tile>,
     pub river: Vec<RiverTile>,
     pub riichi_turn: Option<u8>,
     pub is_double_riichi: bool,
@@ -220,6 +285,7 @@ impl SeatState {
             hand: HandCounts::empty(),
             last_draw: None,
             melds: Vec::new(),
+            kita_tiles: Vec::new(),
             river: Vec::new(),
             riichi_turn: None,
             is_double_riichi: false,
@@ -238,6 +304,12 @@ impl SeatState {
     #[inline]
     pub fn is_open(&self) -> bool {
         self.melds.iter().any(|m| m.is_open())
+    }
+
+    /// Number of extracted 3P Sanma Kita (North) tiles (`0..=4`).
+    #[inline]
+    pub fn kita_dora(&self) -> u8 {
+        self.kita_tiles.len().min(4) as u8
     }
 
     #[inline]
@@ -346,6 +418,8 @@ pub enum RoundPhase {
         pending_riichi: bool,
         is_chankan: bool,
         chankan_is_ankan: bool,
+        #[serde(default)]
+        chankan_is_kita: bool,
     },
     /// Round has ended with `RoundOutcome`.
     RoundOver { outcome: RoundOutcome },
@@ -355,10 +429,19 @@ pub enum RoundPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum TurnAction {
-    Discard { tile: Tile, declare_riichi: bool },
+    Discard {
+        tile: Tile,
+        declare_riichi: bool,
+    },
     Tsumo,
-    Ankan { kind: u8 },
-    Kakan { kind: u8 },
+    Ankan {
+        kind: u8,
+    },
+    Kakan {
+        kind: u8,
+    },
+    /// Extract North (4z) as Kita dora in 3-player Sanma and draw a replacement tile.
+    Kita,
     KyuushuKyuuhai,
 }
 
@@ -397,12 +480,23 @@ pub struct RoundState {
 }
 
 #[inline]
-const fn seat_wind_for(seat: u8, dealer: u8) -> Wind {
-    match (seat + 4 - dealer) % 4 {
+const fn seat_wind_for(seat: u8, dealer: u8, player_count: u8) -> Wind {
+    let n = if player_count == 3 { 3 } else { 4 };
+    match (seat + n - (dealer % n)) % n {
         0 => Wind::East,
         1 => Wind::South,
         2 => Wind::West,
         _ => Wind::North,
+    }
+}
+
+#[inline]
+const fn wind_to_tile_kind(w: Wind) -> usize {
+    match w {
+        Wind::East => TILE_EAST,
+        Wind::South => TILE_SOUTH,
+        Wind::West => TILE_WEST,
+        Wind::North => TILE_NORTH,
     }
 }
 
@@ -454,8 +548,8 @@ fn active_pao_seat(seat_state: &SeatState, score: &ScoreResult) -> Option<u8> {
 }
 
 impl RoundState {
-    /// Starts a new 4-player round using `wall`, dealing 13 tiles to each seat plus the dealer's
-    /// 14th starting draw.
+    /// Starts a new 4-player or 3-player (Sanma) round using `wall`, dealing 13 tiles to each
+    /// active seat (`0..player_count`) plus the dealer's 14th starting draw.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         round_wind: Wind,
@@ -467,14 +561,15 @@ impl RoundState {
         rules: Rules,
         mut wall: Wall136,
     ) -> Self {
+        let n = rules.player_count() as usize;
         let mut seats = [
             SeatState::new(0, scores[0]),
             SeatState::new(1, scores[1]),
             SeatState::new(2, scores[2]),
-            SeatState::new(3, scores[3]),
+            SeatState::new(3, if n == 4 { scores[3] } else { 0 }),
         ];
-        // Deal 13 tiles to each seat from `wall.tiles[0..52]`
-        for (seat_idx, seat_state) in seats.iter_mut().enumerate() {
+        // Deal 13 tiles to each active seat from `wall.tiles[0..n * 13]`
+        for (seat_idx, seat_state) in seats.iter_mut().take(n).enumerate() {
             let start = seat_idx * 13;
             for i in 0..13 {
                 if let Some(&t) = wall.tiles.get(start + i) {
@@ -482,14 +577,14 @@ impl RoundState {
                 }
             }
         }
-        let d = (dealer % 4) as usize;
+        let d = (dealer % (n as u8)) as usize;
         if let Some(first_draw) = wall.draw_live() {
             let _ = seats[d].hand.add_tile(first_draw);
             seats[d].last_draw = Some(first_draw);
         }
         Self {
             round_wind,
-            kyoku: kyoku % 4,
+            kyoku: kyoku % (n as u8),
             dealer: d as u8,
             honba,
             riichi_sticks,
@@ -507,26 +602,36 @@ impl RoundState {
         }
     }
 
+    /// Number of active seats (`3` in 3P Sanma, `4` in 4P).
+    #[inline]
+    pub const fn player_count(&self) -> u8 {
+        self.rules.player_count()
+    }
+
     /// Returns a seat-specific copy of `self.rules` with `round_wind` and `seat_wind` populated.
     #[inline]
     pub fn rules_for_seat(&self, seat: u8) -> Rules {
         let mut r = self.rules;
-        r.sanma = false;
         r.round_wind = self.round_wind;
-        r.seat_wind = seat_wind_for(seat, self.dealer);
+        r.seat_wind = seat_wind_for(seat, self.dealer, self.player_count());
         r
     }
 
-    /// Total number of Kans declared across all 4 seats so far (`0..=4`).
+    /// Total number of Kans declared across all seats so far (`0..=4`).
     #[inline]
     pub fn total_kans(&self) -> u8 {
         self.kans_by_seat.iter().copied().sum()
     }
 
-    /// Current approximate table turn (`1..=18`) based on dealer's river + active progress.
+    /// Current approximate table turn (`1..=18`) based on active rivers.
     #[inline]
     pub fn current_turn(&self) -> u8 {
-        let max_river = self.seats.iter().map(|s| s.river.len()).max().unwrap_or(0);
+        let n = self.player_count() as usize;
+        let max_river = self.seats[..n]
+            .iter()
+            .map(|s| s.river.len())
+            .max()
+            .unwrap_or(0);
         ((max_river + 1).min(18)) as u8
     }
 
@@ -535,6 +640,7 @@ impl RoundState {
     pub fn visibility_for_seat(&self, seat: u8) -> ([u8; NUM_TILES], [u8; NUM_TILES], u8) {
         let mut table_vis = [0u8; NUM_TILES];
         let mut vis_aka = 0u8;
+        let n = self.player_count() as usize;
 
         for &dt in self.wall.dora_indicator_tiles() {
             let k = dt.kind as usize;
@@ -543,7 +649,7 @@ impl RoundState {
                 vis_aka |= dt.akadora_bit();
             }
         }
-        for s in &self.seats {
+        for s in &self.seats[..n] {
             for rt in &s.river {
                 // Tiles that were called are counted inside the caller's meld (do not double-count!)
                 if rt.was_called {
@@ -559,10 +665,16 @@ impl RoundState {
                 m.add_tile_counts(&mut table_vis);
                 vis_aka |= m.akadora_bitmask();
             }
+            for &kt in &s.kita_tiles {
+                let k = kt.kind as usize;
+                if k < NUM_TILES {
+                    table_vis[k] = table_vis[k].saturating_add(1);
+                }
+            }
         }
 
         let mut vis_with_hand = table_vis;
-        let me = &self.seats[(seat % 4) as usize];
+        let me = &self.seats[(seat % self.player_count()) as usize];
         for (k, &c) in me.hand.counts.iter().enumerate() {
             vis_with_hand[k] = vis_with_hand[k].saturating_add(c);
         }
@@ -570,10 +682,11 @@ impl RoundState {
     }
 
     /// Builds visible counts outside `seat`'s own closed hand AND outside `seat`'s own melds
-    /// (the exact `visible_outside` convention expected by `EvSolver` and `OpenEvSolver`).
+    /// (the exact `visible_outside` convention expected by `EvSolver` and `OpenEvSolver`;
+    /// note that extracted `kita_tiles` stay in `visible_outside` per `EvSolver::base_kita_dora`).
     pub fn visible_outside_own_hand_and_melds(&self, seat: u8) -> ([u8; NUM_TILES], u8) {
         let (_, mut table_vis, mut vis_aka) = self.visibility_for_seat(seat);
-        let me = &self.seats[(seat % 4) as usize];
+        let me = &self.seats[(seat % self.player_count()) as usize];
         for m in &me.melds {
             let mc = m.tile_counts();
             for (k, &c) in mc.iter().enumerate() {
@@ -584,14 +697,133 @@ impl RoundState {
         (table_vis, vis_aka)
     }
 
-    /// Builds opponent public states (all 3 opponents of `seat`) for `safety.rs`.
+    /// Builds opponent public states (all active opponents of `seat`) for `safety.rs`.
     pub fn opponent_public_states(&self, seat: u8) -> Vec<OpponentPublicState> {
-        let mut opps = Vec::with_capacity(3);
-        for offset in 1..4u8 {
-            let s = (seat + offset) % 4;
+        let n = self.player_count();
+        let mut opps = Vec::with_capacity((n - 1) as usize);
+        for offset in 1..n {
+            let s = (seat + offset) % n;
             opps.push(self.seats[s as usize].to_public_state(s == self.dealer));
         }
         opps
+    }
+
+    /// Derives a table-aware [`EvOptions`] for `seat` from public table information only.
+    ///
+    /// Preserves Classic Solo isolation (`EvModel::Solo` is returned untouched) while adjusting
+    /// Realistic-mode Ron wait weights and active-threat cutoff hazard for live 4P/3P play:
+    /// - Unique seat wind (*jikaze* != *bakaze*): `1.18×` Ron weight when 0 opponents are in
+    ///   Riichi (opponents treat it as a guest wind *otakaze* and discard it more freely); drops
+    ///   to `0.80×` if an opponent is in Riichi and 0 copies are visible (folding players hold
+    ///   live honors).
+    /// - Shared yakuhai (`round_wind` & dragons): `0.88×` when 0-visible live; `1.08×` once 1+
+    ///   copy is visible on the table (*1-kire* release).
+    /// - Opponent's unique seat wind: `0.88×` while 0-visible live.
+    /// - Genbutsu to an active opponent Riichi: `1.45×` in 4P (`1.25×` in 3P) because remaining
+    ///   folding players dump safe genbutsu tiles first (*dema-agari* trap wait boost).
+    /// - Non-genbutsu live dora or middle `4/5/6` against active Riichi: `0.78×` (folded).
+    /// - Active threat cutoff bonus: `+0.045`/turn per active opponent Riichi and `+0.020`/turn
+    ///   (`+0.035` for 3+ melds) per opponent with `>= 2` open melds, capped at `0.14`.
+    pub fn build_table_ev_options(&self, seat: u8, mut base: EvOptions) -> EvOptions {
+        if matches!(base.ev_model, EvModel::Solo) {
+            return base;
+        }
+        let n = self.player_count();
+        let (_, table_vis, _) = self.visibility_for_seat(seat);
+        let my_wind_kind = wind_to_tile_kind(seat_wind_for(seat, self.dealer, n));
+        let round_wind_kind = wind_to_tile_kind(self.round_wind);
+
+        let mut dora_mask = 0u64;
+        for ind in self.wall.dora_indicators() {
+            let dk = indicator_to_dora_for(ind as usize, self.rules.sanma);
+            if dk < NUM_TILES {
+                dora_mask |= 1u64 << dk;
+            }
+        }
+
+        let mut opp_riichi_count = 0usize;
+        let mut opp_riichi_genbutsu_mask = 0u64;
+        let mut opp_seat_winds_mask = 0u64;
+        let mut cutoff_bonus = 0.0f64;
+
+        for offset in 1..n {
+            let s = (seat + offset) % n;
+            let opp = &self.seats[s as usize];
+            let opp_wind_k = wind_to_tile_kind(seat_wind_for(s, self.dealer, n));
+            opp_seat_winds_mask |= 1u64 << opp_wind_k;
+
+            if opp.is_riichi() {
+                opp_riichi_count += 1;
+                opp_riichi_genbutsu_mask |= opp.discarded_mask() | opp.post_riichi_passed_mask;
+                cutoff_bonus += 0.045;
+            } else {
+                let open_melds = opp.melds.iter().filter(|m| m.is_open()).count();
+                if open_melds >= 3 {
+                    cutoff_bonus += 0.035;
+                } else if open_melds >= 2 {
+                    cutoff_bonus += 0.020;
+                }
+            }
+        }
+
+        let mut weights = [1.0f64; NUM_TILES];
+        for (k, w) in weights.iter_mut().enumerate() {
+            let mut mult = 1.0f64;
+            let bit = 1u64 << k;
+            let vis = table_vis[k];
+
+            // 1. Honor yakuhai vs. unique jikaze / guest-wind dynamics
+            let is_shared_yakuhai = k == round_wind_kind || is_dragon(k);
+            let is_my_unique_jikaze = k == my_wind_kind && k != round_wind_kind;
+            let is_opp_unique_wind = (opp_seat_winds_mask & bit) != 0 && k != round_wind_kind;
+
+            if is_my_unique_jikaze {
+                if opp_riichi_count == 0 {
+                    // Opponents treat our unique seat wind as an otakaze (guest wind) -> cut more freely
+                    mult *= if vis == 0 { 1.18 } else { 1.12 };
+                } else if vis == 0 && (opp_riichi_genbutsu_mask & bit) == 0 {
+                    // Live 0-visible honor against Riichi is held by folding players
+                    mult *= 0.80;
+                }
+            } else if is_shared_yakuhai {
+                if vis == 0 {
+                    mult *= 0.88;
+                } else {
+                    mult *= 1.08;
+                }
+            } else if is_opp_unique_wind && vis == 0 {
+                mult *= 0.88;
+            }
+
+            // 2. Active opponent Riichi genbutsu boost vs. live dora/middle fold discount
+            if opp_riichi_count > 0 {
+                if (opp_riichi_genbutsu_mask & bit) != 0 {
+                    // Remaining non-Riichi opponents actively dump genbutsu tiles
+                    mult *= if n == 4 { 1.45 } else { 1.25 };
+                } else {
+                    if (dora_mask & bit) != 0 {
+                        mult *= 0.78;
+                    }
+                    if !is_honor(k) {
+                        // 0-based ranks 3..=5 correspond to middle tiles 4, 5, 6
+                        if (3..=5).contains(&tile_rank(k)) {
+                            mult *= 0.82;
+                        }
+                    } else if vis == 0 && !is_my_unique_jikaze {
+                        mult *= 0.84;
+                    }
+                }
+            } else if (dora_mask & bit) != 0 && vis == 0 {
+                // Unseen dora tile is kept slightly longer even without Riichi
+                mult *= 0.86;
+            }
+
+            *w = mult.clamp(0.55, 1.65);
+        }
+
+        base.table_ron_weights = Some(weights);
+        base.table_cutoff_bonus = cutoff_bonus.clamp(0.0, 0.14);
+        base
     }
 
     /// Evaluates whether `seat` can legally score a win (`Tsumo` or `Ron`) on `win_tile`.
@@ -610,17 +842,35 @@ impl RoundState {
             return None;
         }
         let rules = self.rules_for_seat(seat);
-        let dora_inds = self.wall.dora_indicators();
-        let dora =
-            count_dora_for_with_melds(&hand_with_win.counts, &st.melds, &dora_inds, false, 0);
-        let uradora = if st.is_riichi() && rules.uradora {
-            let ura_inds = self.wall.uradora_indicators();
-            count_dora_for_with_melds(&hand_with_win.counts, &st.melds, &ura_inds, false, 0)
+        let kita = if rules.kita_enabled() {
+            st.kita_dora()
         } else {
             0
         };
-        let is_first_uninterrupted =
-            !self.any_call_made && st.river.is_empty() && st.melds.is_empty();
+        let dora_inds = self.wall.dora_indicators();
+        let dora = count_dora_for_with_melds(
+            &hand_with_win.counts,
+            &st.melds,
+            &dora_inds,
+            rules.sanma,
+            kita,
+        );
+        let uradora = if st.is_riichi() && rules.uradora {
+            let ura_inds = self.wall.uradora_indicators();
+            count_dora_for_with_melds(
+                &hand_with_win.counts,
+                &st.melds,
+                &ura_inds,
+                rules.sanma,
+                kita,
+            )
+        } else {
+            0
+        };
+        let is_first_uninterrupted = !self.any_call_made
+            && st.river.is_empty()
+            && st.melds.is_empty()
+            && st.kita_tiles.is_empty();
         let is_tenhou = is_tsumo && is_first_uninterrupted && seat == self.dealer && !is_rinshan;
         let is_chiihou = is_tsumo && is_first_uninterrupted && seat != self.dealer && !is_rinshan;
         let is_haitei = !is_rinshan && !is_chankan && self.wall.live_tiles_remaining() == 0;
@@ -639,7 +889,7 @@ impl RoundState {
             dora,
             akadora: 0, // populated by score_hand_counts_with_melds
             uradora,
-            kita_dora: 0,
+            kita_dora: kita,
             ankans: [0; 4],
             ankan_count: 0,
         };
@@ -689,8 +939,28 @@ impl RoundState {
             }
         }
 
+        // 2.5. 3P Sanma Kita (North extraction) — allowed before/after Riichi when >= 1 live tile remains
+        let max_repl_draws: u8 = if self.rules.sanma { 8 } else { 4 };
+        if self.rules.kita_enabled()
+            && !after_call
+            && self.wall.live_tiles_remaining() >= 1
+            && self.wall.dead_wall_draws < max_repl_draws
+        {
+            if st.is_riichi() {
+                if st.last_draw.is_some_and(|d| d.kind as usize == TILE_NORTH) {
+                    actions.push(TurnAction::Kita);
+                }
+            } else if st.hand.counts[TILE_NORTH] >= 1 {
+                actions.push(TurnAction::Kita);
+            }
+        }
+
         // 3. Ankan / Kakan (when < 4 total Kans and >= 1 live tile remains for Rinshan)
-        if !after_call && self.total_kans() < 4 && self.wall.live_tiles_remaining() >= 1 {
+        if !after_call
+            && self.total_kans() < 4
+            && self.wall.live_tiles_remaining() >= 1
+            && self.wall.dead_wall_draws < max_repl_draws
+        {
             if st.is_riichi() {
                 // Riichi Okuri-kan: only on `last_draw` and must satisfy strict decomposition invariance
                 if let Some(drawn) = st.last_draw {
@@ -742,7 +1012,7 @@ impl RoundState {
         let can_riichi = !st.is_open()
             && !after_call
             && st.score >= 1_000
-            && self.wall.live_tiles_remaining() >= 4;
+            && self.wall.live_tiles_remaining() >= (self.player_count() as usize);
         let locked_cnt = st.melds.len() as u8;
 
         for k in 0..NUM_TILES {
@@ -799,7 +1069,8 @@ impl RoundState {
             } => (discarder, tile, is_chankan, chankan_is_ankan),
             _ => return Vec::new(),
         };
-        if seat == discarder {
+        let n = self.player_count();
+        if seat >= n || seat == discarder {
             return vec![CallAction::Pass];
         }
         let st = &self.seats[seat as usize];
@@ -831,15 +1102,23 @@ impl RoundState {
         }
 
         // 2. Open calls (Chi / Pon / Daiminkan) are only legal on normal discards when live tiles remain
+        let max_repl_draws: u8 = if self.rules.sanma { 8 } else { 4 };
         if !is_chankan && !st.is_riichi() && self.wall.live_tiles_remaining() >= 1 {
-            let delta = (discarder + 4 - seat) % 4;
-            let from_seat = CallFrom::from_relative_4p(delta);
+            let delta = (discarder + n - seat) % n;
+            let from_seat = if n == 3 {
+                match delta {
+                    1 => CallFrom::Shimocha,
+                    _ => CallFrom::Kamicha,
+                }
+            } else {
+                CallFrom::from_relative_4p(delta)
+            };
             let seat_rules = self.rules_for_seat(seat);
             let calls = enumerate_legal_calls(&st.hand, &st.melds, tile, from_seat, &seat_rules);
             for (cm, rem_hand) in calls {
                 match cm {
                     CalledMeld::Daiminkan { .. } => {
-                        if self.total_kans() < 4 {
+                        if self.total_kans() < 4 && self.wall.dead_wall_draws < max_repl_draws {
                             actions.push(CallAction::Daiminkan { meld: cm });
                         }
                     }
@@ -863,13 +1142,13 @@ impl RoundState {
         actions
     }
 
-    /// Returns `true` if any non-discarding seat has a non-`Pass` legal call action right now.
+    /// Returns `true` if any non-discarding active seat has a non-`Pass` legal call action right now.
     pub fn any_seat_can_call(&self) -> bool {
         let discarder = match self.phase {
             RoundPhase::AwaitingCalls { discarder, .. } => discarder,
             _ => return false,
         };
-        (0..4u8)
+        (0..self.player_count())
             .filter(|&s| s != discarder)
             .any(|s| self.legal_call_actions(s).len() > 1)
     }
@@ -953,6 +1232,7 @@ impl RoundState {
                     pending_riichi: false,
                     is_chankan: true,
                     chankan_is_ankan: true,
+                    chankan_is_kita: false,
                 };
                 if !self.any_seat_can_call() {
                     // Nobody can rob Ankan with Kokushi -> flip Kandora immediately and draw Rinshan
@@ -970,6 +1250,44 @@ impl RoundState {
                         after_call: false,
                     };
                 }
+                Ok(())
+            }
+            TurnAction::Kita => {
+                let north = Tile::normal(TILE_NORTH as u8);
+                let st = &mut self.seats[seat as usize];
+                let _ = st.hand.remove_tile(north);
+                st.last_draw = None;
+                st.kita_tiles.push(north);
+                // Kita breaks Ippatsu and first-turn uninterrupted status (Tenhou / Mahjong Soul)
+                self.any_call_made = true;
+                for s in &mut self.seats {
+                    s.ippatsu_active = false;
+                }
+                if self.rules.sanma_kita_chankan {
+                    self.phase = RoundPhase::AwaitingCalls {
+                        discarder: seat,
+                        tile: north,
+                        pending_riichi: false,
+                        is_chankan: true,
+                        chankan_is_ankan: false,
+                        chankan_is_kita: true,
+                    };
+                    if self.any_seat_can_call() {
+                        return Ok(());
+                    }
+                }
+                let rin = self
+                    .wall
+                    .draw_rinshan()
+                    .ok_or_else(|| "Dead wall exhausted on Kita".to_string())?;
+                let st_mut = &mut self.seats[seat as usize];
+                let _ = st_mut.hand.add_tile(rin);
+                st_mut.last_draw = Some(rin);
+                self.phase = RoundPhase::AwaitingTurnAction {
+                    seat,
+                    after_rinshan: true,
+                    after_call: false,
+                };
                 Ok(())
             }
             TurnAction::Kakan { kind } => {
@@ -1004,13 +1322,14 @@ impl RoundState {
                 for s in &mut self.seats {
                     s.ippatsu_active = false;
                 }
-                // Open Chankan window for all 3 opponents
+                // Open Chankan window for active opponents
                 self.phase = RoundPhase::AwaitingCalls {
                     discarder: seat,
                     tile: added_tile,
                     pending_riichi: false,
                     is_chankan: true,
                     chankan_is_ankan: false,
+                    chankan_is_kita: false,
                 };
                 if !self.any_seat_can_call() {
                     let rin = self
@@ -1066,40 +1385,46 @@ impl RoundState {
                     pending_riichi: declare_riichi,
                     is_chankan: false,
                     chankan_is_ankan: false,
+                    chankan_is_kita: false,
                 };
                 Ok(())
             }
         }
     }
 
-    /// Resolves all 4 seats' [`CallAction`]s during `RoundPhase::AwaitingCalls` following exact
+    /// Resolves all active seats' [`CallAction`]s during `RoundPhase::AwaitingCalls` following exact
     /// priority (`Ron > Pon/Daiminkan > Chi > Next Draw`) and settles Riichi sticks, Kandora,
     /// Pao, Furiten, abortive draws, and exhaustive draws.
     pub fn resolve_calls(&mut self, actions: [CallAction; 4]) -> Result<(), String> {
-        let (discarder, tile, pending_riichi, is_chankan, chankan_is_ankan) = match self.phase {
-            RoundPhase::AwaitingCalls {
-                discarder,
-                tile,
-                pending_riichi,
-                is_chankan,
-                chankan_is_ankan,
-            } => (
-                discarder,
-                tile,
-                pending_riichi,
-                is_chankan,
-                chankan_is_ankan,
-            ),
-            _ => return Err("Round is not awaiting calls".to_string()),
-        };
+        let (discarder, tile, pending_riichi, is_chankan, chankan_is_ankan, chankan_is_kita) =
+            match self.phase {
+                RoundPhase::AwaitingCalls {
+                    discarder,
+                    tile,
+                    pending_riichi,
+                    is_chankan,
+                    chankan_is_ankan,
+                    chankan_is_kita,
+                } => (
+                    discarder,
+                    tile,
+                    pending_riichi,
+                    is_chankan,
+                    chankan_is_ankan,
+                    chankan_is_kita,
+                ),
+                _ => return Err("Round is not awaiting calls".to_string()),
+            };
 
-        // Validate every non-discarder's action and record missed-Ron furiten!
+        let n = self.player_count();
+
+        // Validate every non-discarder active seat's action and record missed-Ron furiten!
         let mut ron_seats: Vec<u8> = Vec::new();
         let mut pon_or_kan: Option<(u8, CallAction)> = None;
         let mut chi_call: Option<(u8, CalledMeld)> = None;
 
-        for offset in 1..4u8 {
-            let s = (discarder + offset) % 4;
+        for offset in 1..n {
+            let s = (discarder + offset) % n;
             let act = actions[s as usize];
             let legal = self.legal_call_actions(s);
             if !legal.contains(&act) {
@@ -1129,7 +1454,7 @@ impl RoundState {
 
         // Priority 1: Ron (note: `ron_seats` is already ordered counter-clockwise from `discarder`)
         if !ron_seats.is_empty() {
-            if ron_seats.len() == 3 && self.rules.abortive_draws {
+            if !self.rules.sanma && ron_seats.len() == 3 && self.rules.abortive_draws {
                 self.phase = RoundPhase::RoundOver {
                     outcome: RoundOutcome::AbortiveDraw {
                         kind: AbortiveDrawKind::Sanchahou,
@@ -1165,15 +1490,15 @@ impl RoundState {
             return Ok(());
         }
 
-        // No Ron occurred -> if this was a Chankan check on Ankan/Kakan, draw Rinshan and continue!
+        // No Ron occurred -> if this was a Chankan check on Ankan/Kakan/Kita, draw replacement tile!
         if is_chankan {
-            if chankan_is_ankan {
+            if chankan_is_ankan && !chankan_is_kita {
                 self.wall.flip_kandora();
             }
             let rin = self
                 .wall
                 .draw_rinshan()
-                .ok_or_else(|| "Dead wall exhausted after Kan".to_string())?;
+                .ok_or_else(|| "Dead wall exhausted after Kan/Kita".to_string())?;
             let st = &mut self.seats[discarder as usize];
             let _ = st.hand.add_tile(rin);
             st.last_draw = Some(rin);
@@ -1205,8 +1530,11 @@ impl RoundState {
         }
 
         // Check abortive draws triggered after discard passes Ron:
-        // 1) Suucha Riichi (all 4 seats in Riichi)
-        if self.rules.abortive_draws && self.seats.iter().all(|s| s.is_riichi()) {
+        // 1) Suucha Riichi (4P only: all 4 seats in Riichi)
+        if !self.rules.sanma
+            && self.rules.abortive_draws
+            && self.seats.iter().all(|s| s.is_riichi())
+        {
             self.phase = RoundPhase::RoundOver {
                 outcome: RoundOutcome::AbortiveDraw {
                     kind: AbortiveDrawKind::SuuchaRiichi,
@@ -1286,8 +1614,9 @@ impl RoundState {
             return Ok(());
         }
 
-        // Priority 4: All Pass -> check Suufon Renda (uninterrupted 4 identical winds on turn 1)
-        if self.rules.abortive_draws
+        // Priority 4: All Pass -> check Suufon Renda (4P only: uninterrupted 4 identical winds on turn 1)
+        if !self.rules.sanma
+            && self.rules.abortive_draws
             && !self.any_call_made
             && self.seats.iter().all(|s| s.river.len() == 1)
         {
@@ -1314,8 +1643,8 @@ impl RoundState {
             return Ok(());
         }
 
-        // Advance to next seat counter-clockwise and draw a live tile
-        let next_seat = (discarder + 1) % 4;
+        // Advance to next active seat counter-clockwise and draw a live tile
+        let next_seat = (discarder + 1) % n;
         let drawn = self
             .wall
             .draw_live()
@@ -1421,7 +1750,8 @@ impl RoundState {
         }
     }
 
-    /// Settles exact zero-sum Tsumo point transfers (including Honba, Riichi sticks, and Pao).
+    /// Settles exact zero-sum Tsumo point transfers (including 3P exact Tsumo-loss, Honba,
+    /// Riichi sticks, and Pao).
     fn settle_tsumo_payments(
         &mut self,
         winner: u8,
@@ -1429,24 +1759,26 @@ impl RoundState {
         pao_seat: Option<u8>,
     ) -> [i32; 4] {
         let mut deltas = [0i32; 4];
+        let n = self.player_count();
+        let payers = (n - 1) as i32;
         let winner_rules = self.rules_for_seat(winner);
         let base = base_points_from_score(score, &winner_rules);
         let is_dealer = winner == self.dealer;
-        let honba_bonus = (self.honba as i32) * 300;
+        let honba_bonus = (self.honba as i32) * (100 * payers);
         let riichi_bonus = (self.riichi_sticks as i32) * 1_000;
 
         if let Some(pao) = pao_seat {
-            // Pao on Tsumo: responsible feeder pays the FULL Yakuman + full Honba
+            // Pao on Tsumo: responsible feeder pays the FULL Tsumo total + full Honba
             let full_pay = if is_dealer {
-                ceil_100(base * 6) as i32
+                (ceil_100(base * 2) as i32) * payers
             } else {
-                ceil_100(base * 4) as i32
+                (ceil_100(base * 2) as i32) + (ceil_100(base) as i32) * (payers - 1)
             } + honba_bonus;
             deltas[pao as usize] -= full_pay;
             deltas[winner as usize] += full_pay + riichi_bonus;
         } else if is_dealer {
             let each = (ceil_100(base * 2) as i32) + (self.honba as i32) * 100;
-            for s in 0..4u8 {
+            for s in 0..n {
                 if s != winner {
                     deltas[s as usize] -= each;
                     deltas[winner as usize] += each;
@@ -1456,7 +1788,7 @@ impl RoundState {
         } else {
             let oya_pay = (ceil_100(base * 2) as i32) + (self.honba as i32) * 100;
             let ko_pay = (ceil_100(base) as i32) + (self.honba as i32) * 100;
-            for s in 0..4u8 {
+            for s in 0..n {
                 if s == winner {
                     continue;
                 }
@@ -1467,7 +1799,7 @@ impl RoundState {
             deltas[winner as usize] += riichi_bonus;
         }
 
-        for s in 0..4usize {
+        for s in 0..(n as usize) {
             self.seats[s].score += deltas[s];
         }
         self.riichi_sticks = 0;
@@ -1477,7 +1809,9 @@ impl RoundState {
     /// Settles exact zero-sum Single/Double Ron payments (including Honba, Riichi sticks, and Pao).
     fn settle_ron_payments(&mut self, loser: u8, winners: &[RonWinner]) -> [i32; 4] {
         let mut deltas = [0i32; 4];
-        let honba_bonus = (self.honba as i32) * 300;
+        let n = self.player_count() as usize;
+        let honba_per_stick = if self.rules.sanma { 200 } else { 300 };
+        let honba_bonus = (self.honba as i32) * honba_per_stick;
         let riichi_bonus = (self.riichi_sticks as i32) * 1_000;
 
         for (idx, rw) in winners.iter().enumerate() {
@@ -1500,7 +1834,7 @@ impl RoundState {
             deltas[rw.seat as usize] += hand_pts + extra_honba + extra_riichi;
         }
 
-        for s in 0..4usize {
+        for s in 0..n {
             self.seats[s].score += deltas[s];
         }
         self.riichi_sticks = 0;
@@ -1509,10 +1843,11 @@ impl RoundState {
 
     /// Settles exhaustive draw (Nagashi Mangan when enabled & qualified, otherwise Noten Bappu).
     fn settle_exhaustive_draw(&mut self) -> RoundOutcome {
+        let n = self.player_count() as usize;
         let mut tenpai_seats = [false; 4];
         let mut nagashi_seats = [false; 4];
 
-        for s in 0..4usize {
+        for s in 0..n {
             let locked = self.seats[s].melds.len() as u8;
             if shanten_with_melds(&self.seats[s].hand.counts, locked) == 0 {
                 tenpai_seats[s] = true;
@@ -1526,21 +1861,21 @@ impl RoundState {
         }
 
         let mut deltas = [0i32; 4];
-        if nagashi_seats.iter().any(|&b| b) {
+        if nagashi_seats[..n].iter().any(|&b| b) {
             // Nagashi Mangan pays as Mangan Tsumo (overrides Noten Bappu; Riichi sticks remain on table)
-            for (s, &is_nagashi) in nagashi_seats.iter().enumerate() {
+            for (s, &is_nagashi) in nagashi_seats[..n].iter().enumerate() {
                 if !is_nagashi {
                     continue;
                 }
                 if s as u8 == self.dealer {
-                    for o in 0..4usize {
+                    for o in 0..n {
                         if o != s {
                             deltas[o] -= 4_000;
                             deltas[s] += 4_000;
                         }
                     }
                 } else {
-                    for o in 0..4usize {
+                    for o in 0..n {
                         if o == s {
                             continue;
                         }
@@ -1551,11 +1886,16 @@ impl RoundState {
                 }
             }
         } else {
-            let tenpai_cnt = tenpai_seats.iter().filter(|&&b| b).count();
-            if tenpai_cnt > 0 && tenpai_cnt < 4 {
-                let win_share = 3_000 / (tenpai_cnt as i32);
-                let lose_share = 3_000 / ((4 - tenpai_cnt) as i32);
-                for s in 0..4usize {
+            let tenpai_cnt = tenpai_seats[..n].iter().filter(|&&b| b).count();
+            let pool = if self.rules.sanma {
+                self.rules.sanma_noten_bappu
+            } else {
+                3_000
+            };
+            if tenpai_cnt > 0 && tenpai_cnt < n && pool > 0 {
+                let win_share = pool / (tenpai_cnt as i32);
+                let lose_share = pool / ((n - tenpai_cnt) as i32);
+                for s in 0..n {
                     if tenpai_seats[s] {
                         deltas[s] += win_share;
                     } else {
@@ -1565,7 +1905,7 @@ impl RoundState {
             }
         }
 
-        for s in 0..4usize {
+        for s in 0..n {
             self.seats[s].score += deltas[s];
         }
         RoundOutcome::ExhaustiveDraw {
@@ -1575,28 +1915,31 @@ impl RoundState {
         }
     }
 
-    /// Counts total physical tiles held across wall (remaining live + dead) + all 4 hands +
-    /// all 4 melds + all uncalled river discards + revealed dora indicators (invariant = 136).
+    /// Counts total physical tiles held across wall (remaining live + dead) + all active hands +
+    /// melds + extracted Kita tiles + uncalled river discards (invariant = 136 in 4P, 108 in 3P).
     pub fn total_accounted_tiles(&self) -> usize {
+        let n = self.player_count() as usize;
         let mut total = 0usize;
         // Remaining live wall
         total += self.wall.live_tiles_remaining();
-        // Remaining dead wall (always 14 tiles: Rinshan draws shift the dead-wall boundary left by 1)
+        // Remaining dead wall (always 14 tiles: Rinshan/Kita draws shift the dead-wall boundary left by 1)
         total += DEAD_WALL_SIZE;
-        // All 4 seats: closed hands + called melds + uncalled river tiles
-        for s in &self.seats {
+        // All active seats: closed hands + called melds + extracted Kita + uncalled river tiles
+        for s in &self.seats[..n] {
             total += s.hand.total_tiles();
             for m in &s.melds {
                 total += if m.is_kan() { 4 } else { 3 };
             }
+            total += s.kita_tiles.len();
             total += s.river.iter().filter(|rt| !rt.was_called).count();
         }
         total
     }
 
-    /// Total points across all 4 seats plus table Riichi sticks (`riichi_sticks * 1000`).
+    /// Total points across all active seats plus table Riichi sticks (`riichi_sticks * 1000`).
     pub fn total_table_points(&self) -> i32 {
-        let seat_sum: i32 = self.seats.iter().map(|s| s.score).sum();
+        let n = self.player_count() as usize;
+        let seat_sum: i32 = self.seats[..n].iter().map(|s| s.score).sum();
         seat_sum + (self.riichi_sticks as i32) * 1_000
     }
 }
@@ -1610,14 +1953,14 @@ fn has_legal_discard(hand: &HandCounts, kuikae_mask: u64) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchLength {
-    /// East-only match (`Tonpuu` — E1..E4, optional South sudden death).
+    /// East-only match (`Tonpuu` — E1..E4 in 4P / E1..E3 in 3P, optional South sudden death).
     EastOnly,
-    /// Full Hanchan (`E1..E4`, `S1..S4`, optional West sudden death `Shaa-nyuu`).
+    /// Full Hanchan (`E1..E4`/`S1..S4` in 4P, `E1..E3`/`S1..S3` in 3P, optional West sudden death `Shaa-nyuu`).
     Hanchan,
 }
 
-/// Full 4-player match progression managing rounds, dealer `renchan`, `honba`, `tobi`, `Shaa-nyuu`,
-/// and final placement ranking.
+/// Full 4-player / 3-player (Sanma) match progression managing rounds, dealer `renchan`,
+/// `honba`, `tobi`, `Shaa-nyuu`, and final placement ranking.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchState {
     pub length: MatchLength,
@@ -1635,10 +1978,15 @@ pub struct MatchState {
 }
 
 impl MatchState {
-    /// Starts a new 4-player match at East 1 with 25,000 points per seat.
+    /// Starts a new 4-player or 3-player (Sanma) match at East 1 using `rules.starting_score()`.
     pub fn new(length: MatchLength, rules: Rules, base_seed: u64) -> Self {
-        let scores = [STARTING_SCORE_4P; 4];
-        let wall = Wall136::from_seed(base_seed, rules.akadora);
+        let n = rules.player_count() as usize;
+        let start_pts = rules.starting_score();
+        let mut scores = [0i32; 4];
+        for sc in scores.iter_mut().take(n) {
+            *sc = start_pts;
+        }
+        let wall = Wall136::from_seed_for(base_seed, &rules);
         let round = RoundState::new(Wind::East, 0, 0, 0, 0, scores, rules, wall);
         Self {
             length,
@@ -1664,13 +2012,18 @@ impl MatchState {
             _ => return Err("Cannot advance match before current round ends".to_string()),
         };
 
-        for s in 0..4usize {
+        let n = self.rules.player_count();
+        let n_usize = n as usize;
+        let last_kyoku = n - 1;
+        let target_return = self.rules.return_score();
+
+        for s in 0..n_usize {
             self.scores[s] = self.round.seats[s].score;
         }
         self.riichi_sticks = self.round.riichi_sticks;
 
         // 1. Tobi (bust below 0) immediately ends the match
-        if self.scores.iter().any(|&sc| sc < 0) {
+        if self.scores[..n_usize].iter().any(|&sc| sc < 0) {
             self.finish_match();
             return Ok(false);
         }
@@ -1688,18 +2041,22 @@ impl MatchState {
         };
 
         let is_final_regular_round = match self.length {
-            MatchLength::EastOnly => matches!(self.round_wind, Wind::East) && self.kyoku == 3,
-            MatchLength::Hanchan => matches!(self.round_wind, Wind::South) && self.kyoku == 3,
+            MatchLength::EastOnly => {
+                matches!(self.round_wind, Wind::East) && self.kyoku == last_kyoku
+            }
+            MatchLength::Hanchan => {
+                matches!(self.round_wind, Wind::South) && self.kyoku == last_kyoku
+            }
         };
         let is_sudden_death = match self.length {
             MatchLength::EastOnly => matches!(self.round_wind, Wind::South),
             MatchLength::Hanchan => matches!(self.round_wind, Wind::West),
         };
-        let max_score = self.scores.iter().copied().max().unwrap_or(0);
+        let max_score = self.scores[..n_usize].iter().copied().max().unwrap_or(0);
         let dealer_is_sole_first = self.ranks()[self.dealer as usize] == 1
-            && self.scores[self.dealer as usize] >= TARGET_RETURN_SCORE_4P;
+            && self.scores[self.dealer as usize] >= target_return;
 
-        // 2. All-Last Agari-yame / Tenpai-yame (dealer in 1st with >= 30,000 ends match on win/tenpai)
+        // 2. All-Last Agari-yame / Tenpai-yame (dealer in 1st with >= target_return ends match on win/tenpai)
         if (is_final_regular_round || is_sudden_death)
             && dealer_renchan
             && !matches!(outcome, RoundOutcome::AbortiveDraw { .. })
@@ -1709,8 +2066,8 @@ impl MatchState {
             return Ok(false);
         }
 
-        // 3. Sudden death (`Shaa-nyuu` / South in East-Only) ends immediately once anyone reaches >= 30,000
-        if is_sudden_death && max_score >= TARGET_RETURN_SCORE_4P {
+        // 3. Sudden death (`Shaa-nyuu` / South in East-Only) ends immediately once anyone reaches >= target_return
+        if is_sudden_death && max_score >= target_return {
             self.finish_match();
             return Ok(false);
         }
@@ -1723,17 +2080,16 @@ impl MatchState {
         }
 
         if !dealer_renchan {
-            if self.kyoku < 3 {
+            if self.kyoku < last_kyoku {
                 self.kyoku += 1;
                 self.dealer = self.kyoku;
             } else {
-                // Finished kyoku 3 (4th hand of current wind)
+                // Finished final kyoku of current wind
                 if is_sudden_death {
-                    // End of sudden-death wind (e.g., after West 4) always concludes match
                     self.finish_match();
                     return Ok(false);
                 }
-                if is_final_regular_round && max_score >= TARGET_RETURN_SCORE_4P {
+                if is_final_regular_round && max_score >= target_return {
                     self.finish_match();
                     return Ok(false);
                 }
@@ -1754,7 +2110,7 @@ impl MatchState {
         self.round_number += 1;
         // Derive deterministic next-round wall seed via splitmix64 mixing
         let next_seed = splitmix64(self.base_seed.wrapping_add(self.round_number as u64));
-        let next_wall = Wall136::from_seed(next_seed, self.rules.akadora);
+        let next_wall = Wall136::from_seed_for(next_seed, &self.rules);
         self.round = RoundState::new(
             self.round_wind,
             self.kyoku,
@@ -1772,7 +2128,8 @@ impl MatchState {
         // Award any leftover table Riichi sticks to 1st place (standard Tenhou / Mahjong Soul rule)
         if self.riichi_sticks > 0 {
             let ranks = self.ranks();
-            if let Some(first_seat) = ranks.iter().position(|&r| r == 1) {
+            let n = self.rules.player_count() as usize;
+            if let Some(first_seat) = ranks[..n].iter().position(|&r| r == 1) {
                 self.scores[first_seat] += (self.riichi_sticks as i32) * 1_000;
                 self.round.seats[first_seat].score = self.scores[first_seat];
                 self.riichi_sticks = 0;
@@ -1782,11 +2139,13 @@ impl MatchState {
         self.match_over = true;
     }
 
-    /// Returns 1-based placement (`1..=4`) for each seat `0..4` (ties broken by starting seat `0 < 1 < 2 < 3`).
+    /// Returns 1-based placement (`1..=N`) for active seats `0..N` (ties broken by starting seat;
+    /// inactive seat 3 in 3P receives rank `4`).
     pub fn ranks(&self) -> [u8; 4] {
-        let mut order = [0usize, 1, 2, 3];
+        let n = self.rules.player_count() as usize;
+        let mut order: Vec<usize> = (0..n).collect();
         order.sort_by(|&a, &b| self.scores[b].cmp(&self.scores[a]).then_with(|| a.cmp(&b)));
-        let mut out = [0u8; 4];
+        let mut out = [4u8; 4];
         for (rank_idx, &seat) in order.iter().enumerate() {
             out[seat] = (rank_idx + 1) as u8;
         }
@@ -2069,5 +2428,139 @@ mod tests {
         assert!(decoded.advance_after_round().unwrap());
         assert_eq!(decoded.round_number, 2);
         assert!(decoded.round.wall.seed <= 0x001F_FFFF_FFFF_FFFF);
+    }
+
+    #[test]
+    fn test_sanma_3p_wall_kita_chankan_and_tsumo_loss() {
+        let mut rules = Rules::mahjong_soul();
+        rules.sanma = true;
+        rules.sanma_kita = true;
+        rules.sanma_kita_chankan = true;
+
+        let ms = MatchState::new(MatchLength::EastOnly, rules, 777);
+        assert_eq!(ms.round.wall.tiles.len(), WALL_SIZE_3P);
+        // 55 live tiles initially minus dealer's 1st starting draw = 54
+        assert_eq!(ms.round.wall.live_tiles_remaining(), 54);
+        assert_eq!(ms.round.total_accounted_tiles(), WALL_SIZE_3P);
+        assert_eq!(ms.round.total_table_points(), 3 * STARTING_SCORE_3P);
+        assert_eq!(ms.round.seats[0].hand.total_tiles(), 14);
+        assert_eq!(ms.round.seats[1].hand.total_tiles(), 13);
+        assert_eq!(ms.round.seats[2].hand.total_tiles(), 13);
+        assert_eq!(ms.round.seats[3].hand.total_tiles(), 0);
+
+        // Verify Kita extraction + Chankan Ron when Seat 1 waits on North (4z)
+        let mut r = ms.round.clone();
+        r.seats[0].hand = HandCounts::from_mpsz("111m234p567s889p4z4z").unwrap();
+        r.seats[0].last_draw = Some(Tile::normal(TILE_NORTH as u8));
+        // Seat 1 has 111m 234p 567s 999p 4z -> tanki wait on 4z (scores Chankan + 1+ han!)
+        r.seats[1].hand = HandCounts::from_mpsz("111m234p567s999p4z").unwrap();
+        r.seats[2].hand = HandCounts::from_mpsz("119m123456789p1s").unwrap();
+        assert!(r.legal_turn_actions(0).contains(&TurnAction::Kita));
+
+        r.apply_turn_action(0, TurnAction::Kita).unwrap();
+        assert!(matches!(
+            r.phase,
+            RoundPhase::AwaitingCalls {
+                is_chankan: true,
+                chankan_is_kita: true,
+                ..
+            }
+        ));
+        assert!(r.legal_call_actions(1).contains(&CallAction::Ron));
+        r.resolve_calls([
+            CallAction::Pass,
+            CallAction::Ron,
+            CallAction::Pass,
+            CallAction::Pass,
+        ])
+        .unwrap();
+        assert!(matches!(
+            r.phase,
+            RoundPhase::RoundOver {
+                outcome: RoundOutcome::Ron { loser: 0, .. }
+            }
+        ));
+        assert_eq!(r.total_table_points(), 3 * STARTING_SCORE_3P);
+
+        // Verify 3P exact Tsumo loss (Non-dealer Mangan Tsumo pays 4,000 + 2,000 = 6,000, not 8,000)
+        let mut r2 = ms.round.clone();
+        // Fix dora indicator to East (27 -> South dora) so hand has 0 indicator dora (exact 5 han Mangan)
+        r2.wall.tiles[WALL_SIZE_3P - 10] = Tile::normal(TILE_EAST as u8);
+        r2.seats[1].hand = HandCounts::from_mpsz("111m234p567s888p22s").unwrap();
+        r2.seats[1].last_draw = Some(Tile::normal(19)); // 2s
+        r2.seats[1].kita_tiles = vec![
+            Tile::normal(TILE_NORTH as u8),
+            Tile::normal(TILE_NORTH as u8),
+            Tile::normal(TILE_NORTH as u8),
+            Tile::normal(TILE_NORTH as u8),
+        ]; // Menzen Tsumo (1) + 4 Kita = 5 han Mangan
+        r2.phase = RoundPhase::AwaitingTurnAction {
+            seat: 1,
+            after_rinshan: false,
+            after_call: false,
+        };
+        r2.apply_turn_action(1, TurnAction::Tsumo).unwrap();
+        match &r2.phase {
+            RoundPhase::RoundOver {
+                outcome: RoundOutcome::Tsumo { point_deltas, .. },
+            } => {
+                // Seat 0 (Dealer) pays 4,000; Seat 2 (Non-dealer) pays 2,000 -> Seat 1 wins +6,000!
+                assert_eq!(*point_deltas, [-4_000, 6_000, -2_000, 0]);
+                assert_eq!(r2.total_table_points(), 3 * STARTING_SCORE_3P);
+            }
+            other => panic!("Expected 3P Tsumo outcome, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_build_table_ev_options_jikaze_genbutsu_and_classic_isolation() {
+        let rules = Rules::mahjong_soul();
+        let wall = Wall136::from_seed(55, true);
+        let mut round =
+            RoundState::new(Wind::East, 0, 0, 0, 0, [STARTING_SCORE_4P; 4], rules, wall);
+
+        // Seat 2 is West in East round -> West (29) is Seat 2's unique jikaze; Haku (31) is shared yakuhai
+        let classic = round.build_table_ev_options(2, EvOptions::default());
+        assert!(classic.table_ron_weights.is_none());
+        assert_eq!(classic.table_cutoff_bonus, 0.0);
+
+        let real_base = EvOptions {
+            ev_model: EvModel::Realistic4p,
+            ..EvOptions::default()
+        };
+        let real = round.build_table_ev_options(2, real_base.clone());
+        let w = real
+            .table_ron_weights
+            .expect("Realistic mode gets table weights");
+        assert!(
+            w[TILE_WEST] > w[31],
+            "Unique jikaze Ron weight ({}) should exceed unseen shared dragon ({})",
+            w[TILE_WEST],
+            w[31]
+        );
+        assert_eq!(real.table_cutoff_bonus, 0.0);
+
+        // Now Seat 1 declares Riichi and discards 2m (kind 1) -> 2m becomes genbutsu to Seat 1
+        round.seats[1].riichi_turn = Some(6);
+        round.seats[1].river.push(RiverTile {
+            tile: Tile::normal(1),
+            is_tedashi: true,
+            is_riichi: true,
+            was_called: false,
+        });
+        let real_vs_riichi = round.build_table_ev_options(2, real_base);
+        let w_riichi = real_vs_riichi.table_ron_weights.unwrap();
+        assert!(
+            w_riichi[1] > 1.35,
+            "Genbutsu to active Riichi should receive >1.35x Ron weight, got {}",
+            w_riichi[1]
+        );
+        assert!(
+            w_riichi[1] > w_riichi[4],
+            "Genbutsu 2m ({}) should beat non-genbutsu middle 5m ({}) against active Riichi",
+            w_riichi[1],
+            w_riichi[4]
+        );
+        assert!(real_vs_riichi.table_cutoff_bonus >= 0.04);
     }
 }
