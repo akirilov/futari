@@ -421,6 +421,7 @@
   "realistic_opt_ron_hint": "Model opponent Ron discards with exact closed-Ron scoring (no free Menzen Tsumo)",
   "realistic_opt_cutoff_hint": "Apply Tenhou Houou per-turn opponent-win cutoff hazard (rounds ending around Turn 11–12 avg)",
   "ev_states_best_summary": "{states} DP states · Best EV: {ev} pts",
+  "ev_best_only_summary": "Best EV: {ev} pts",
   "ev_tsumo_only": "Tsumo-only",
   "furiten_guaranteed_tooltip": "Guaranteed furiten wait — Tsumo-only (cannot win by Ron)",
   "furiten_likely_tooltip": "Likely furiten: ~{pct}% of optimal tenpai paths from this discard end in a furiten wait",

@@ -697,20 +697,6 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <button
                   type="button"
-                  onClick={() => setShowCoach((v) => !v)}
-                  title={`${showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')} (H)`}
-                  className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold"
-                >
-                  {showCoach ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                  <span>
-                    {showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')}
-                  </span>
-                  <kbd className="rounded bg-black/15 px-1 py-0.5 font-mono text-[10px] opacity-80">
-                    H
-                  </kbd>
-                </button>
-                <button
-                  type="button"
                   onClick={() => setFogOfWar((v) => !v)}
                   className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold"
                 >
@@ -832,12 +818,10 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
             </div>
           </div>
 
-          {/* 4-Seat Snapshot + Coach Analysis */}
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            {/* 4-Seat / 3-Seat State Inspector */}
-            <div
-              className={`futari-panel space-y-2.5 p-4 ${showCoach ? 'xl:col-span-7' : 'xl:col-span-12'}`}
-            >
+          {/* 4-Seat Snapshot (Green Felt) + Always-Mounted Sticky EV Panel */}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-start">
+            {/* 4-Seat / 3-Seat State Inspector on Signature Felt Table */}
+            <div className="futari-table space-y-2.5 rounded-2xl border border-white/15 p-3 sm:p-4 shadow-2xl xl:col-span-7">
               {Array.from({ length: playerCount }, (_, s) => {
                 const seatIdx = ((perspectiveSeat % playerCount) + s) % playerCount;
                 const st = round.seats[seatIdx];
@@ -849,37 +833,35 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                     key={seatIdx}
                     className={`rounded-xl border p-2.5 ${
                       isActor
-                        ? isLight
-                          ? 'border-emerald-600/60 bg-emerald-50/70'
-                          : 'border-emerald-400/55 bg-emerald-500/10'
-                        : isLight
-                          ? 'border-slate-300/75 bg-white/70'
-                          : 'border-white/10 bg-black/20'
+                        ? 'border-emerald-400/75 bg-emerald-500/15 shadow-sm'
+                        : 'border-white/12 bg-black/25'
                     }`}
                   >
                     <div className="mb-1.5 flex items-center justify-between text-xs font-bold">
                       <div className="flex items-center gap-1.5">
                         <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] ${
-                            isLight ? 'bg-slate-200 text-slate-800' : 'bg-white/10'
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
+                            seatIdx === round.dealer
+                              ? 'bg-rose-500/30 text-rose-100 ring-1 ring-rose-400/40'
+                              : 'bg-white/12 text-slate-100'
                           }`}
                         >
                           {t(WIND_KEYS[seatWindFor(seatIdx, round.dealer, playerCount)])}
                         </span>
-                        <span>{parsedLog.player_names[seatIdx]}</span>
+                        <span className="text-white">{parsedLog.player_names[seatIdx]}</span>
                         {st.riichi_turn != null && (
                           <span className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] text-white">
                             {t('mahjong:ev_riichi_badge')}
                           </span>
                         )}
                       </div>
-                      <span className="font-mono">{st.score.toLocaleString()}</span>
+                      <span className="font-mono text-white">{st.score.toLocaleString()}</span>
                     </div>
 
                     {/* Hand + Melds + 3P Kita */}
                     <div className="mb-1.5 flex flex-wrap items-center gap-2">
                       {hideHand ? (
-                        <span className="text-[11px] italic opacity-55">
+                        <span className="text-[11px] italic opacity-60">
                           {t('mahjong:log_hidden_hand', { count: handTiles.length })}
                         </span>
                       ) : (
@@ -917,7 +899,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                       {st.melds.map((m, mi) => (
                         <div
                           key={mi}
-                          className="flex items-center gap-0.5 rounded border border-white/15 bg-black/20 px-1 py-0.5"
+                          className="flex items-center gap-0.5 rounded border border-white/15 bg-black/25 px-1 py-0.5"
                         >
                           {calledMeldToTiles(m).map((mt, ti) => (
                             <TileView
@@ -933,13 +915,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                         </div>
                       ))}
                       {(st.kita_tiles?.length ?? 0) > 0 && (
-                        <div
-                          className={`flex items-center gap-0.5 rounded border px-1 py-0.5 ${
-                            isLight
-                              ? 'border-cyan-500/45 bg-cyan-50 text-cyan-950'
-                              : 'border-cyan-400/45 bg-cyan-500/15 text-cyan-100'
-                          }`}
-                        >
+                        <div className="flex items-center gap-0.5 rounded border border-cyan-400/45 bg-cyan-500/20 px-1 py-0.5 text-cyan-100">
                           <span className="me-0.5 text-[9px] font-bold">
                             {t('mahjong:action_kita')}
                           </span>
@@ -983,66 +959,66 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
               })}
             </div>
 
-            {/* Shared Full-Parity Coach + Rollout Side Panel */}
-            {showCoach && (
-              <div className="futari-panel space-y-3 p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:overflow-y-auto">
-                {rolloutActual && (
-                  <div className="space-y-2 rounded-xl border border-sky-400/40 bg-sky-500/10 p-3 text-xs">
-                    <div className="font-bold">
-                      {t('mahjong:log_rollout_title', { trials: rolloutActual.trials })}
-                    </div>
-                    <div className="flex justify-between">
-                      <span>{activeSnap.actual_action_label}</span>
-                      <span className="font-mono font-bold">
-                        {rolloutActual.avg_point_delta >= 0 ? '+' : ''}
-                        {Math.round(rolloutActual.avg_point_delta)} pts ·{' '}
-                        {(rolloutActual.win_rate * 100).toFixed(0)}% W /{' '}
-                        {(rolloutActual.deal_in_rate * 100).toFixed(0)}% DI
-                      </span>
-                    </div>
-                    {rolloutAlt && (
-                      <div
-                        className={`flex justify-between border-t pt-1.5 ${
-                          isLight ? 'border-slate-300' : 'border-white/10'
+            {/* Unified Always-Mounted Sticky EV + Rollout Side Panel */}
+            <div className="futari-panel flex flex-col space-y-3 p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:min-h-[min(34rem,calc(100dvh-6.75rem))] xl:overflow-hidden">
+              {showCoach && rolloutActual && (
+                <div className="space-y-2 rounded-xl border border-sky-400/40 bg-sky-500/10 p-3 text-xs">
+                  <div className="font-bold">
+                    {t('mahjong:log_rollout_title', { trials: rolloutActual.trials })}
+                  </div>
+                  <div className="flex justify-between">
+                    <span>{activeSnap.actual_action_label}</span>
+                    <span className="font-mono font-bold">
+                      {rolloutActual.avg_point_delta >= 0 ? '+' : ''}
+                      {Math.round(rolloutActual.avg_point_delta)} pts ·{' '}
+                      {(rolloutActual.win_rate * 100).toFixed(0)}% W /{' '}
+                      {(rolloutActual.deal_in_rate * 100).toFixed(0)}% DI
+                    </span>
+                  </div>
+                  {rolloutAlt && (
+                    <div
+                      className={`flex justify-between border-t pt-1.5 ${
+                        isLight ? 'border-slate-300' : 'border-white/10'
+                      }`}
+                    >
+                      <span>{rolloutAlt.label}</span>
+                      <span
+                        className={`font-mono font-bold ${
+                          isLight ? 'text-emerald-700' : 'text-emerald-300'
                         }`}
                       >
-                        <span>{rolloutAlt.label}</span>
-                        <span
-                          className={`font-mono font-bold ${
-                            isLight ? 'text-emerald-700' : 'text-emerald-300'
-                          }`}
-                        >
-                          {rolloutAlt.report.avg_point_delta >= 0 ? '+' : ''}
-                          {Math.round(rolloutAlt.report.avg_point_delta)} pts ·{' '}
-                          {(rolloutAlt.report.win_rate * 100).toFixed(0)}% W /{' '}
-                          {(rolloutAlt.report.deal_in_rate * 100).toFixed(0)}% DI
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
+                        {rolloutAlt.report.avg_point_delta >= 0 ? '+' : ''}
+                        {Math.round(rolloutAlt.report.avg_point_delta)} pts ·{' '}
+                        {(rolloutAlt.report.win_rate * 100).toFixed(0)}% W /{' '}
+                        {(rolloutAlt.report.deal_in_rate * 100).toFixed(0)}% DI
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
 
-                <TableCoachPanel
-                  settings={settings}
-                  coach={coach}
-                  loading={coachLoading}
-                  contextKey={coachContextKey}
-                  onExplainYaku={handleExplainCoachYaku}
-                  onToggleOpenEvStats={
-                    onUpdateSettings
-                      ? () =>
-                          onUpdateSettings({ showOpenEvStats: settings.showOpenEvStats === false })
-                      : undefined
-                  }
-                  actualPlayedTile={
-                    activeSnap.kind.kind === 'turn_decision' ? activeSnap.actual_tile : null
-                  }
-                  actualActionLabel={activeSnap.actual_action_label}
-                  seatLabels={parsedLog.player_names}
-                  isSanma={isSanmaLog}
-                />
-              </div>
-            )}
+              <TableCoachPanel
+                settings={settings}
+                coach={coach}
+                loading={coachLoading}
+                showEvPanel={showCoach}
+                onToggleShowEvPanel={() => setShowCoach((v) => !v)}
+                contextKey={coachContextKey}
+                onExplainYaku={handleExplainCoachYaku}
+                onToggleOpenEvStats={
+                  onUpdateSettings
+                    ? () =>
+                        onUpdateSettings({ showOpenEvStats: settings.showOpenEvStats === false })
+                    : undefined
+                }
+                actualPlayedTile={
+                  activeSnap.kind.kind === 'turn_decision' ? activeSnap.actual_tile : null
+                }
+                actualActionLabel={activeSnap.actual_action_label}
+                seatLabels={parsedLog.player_names}
+                isSanma={isSanmaLog}
+              />
+            </div>
           </div>
         </div>
       )}

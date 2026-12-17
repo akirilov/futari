@@ -11,14 +11,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import {
   Bot,
-  Eye,
-  EyeOff,
+  Copy,
   FastForward,
   FileText,
+  Flame,
   GitBranch,
   Loader2,
   RefreshCw,
-  Swords,
+  Sparkles,
   Trophy,
 } from 'lucide-react';
 import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
@@ -86,30 +86,20 @@ function seatWindFor(seat: number, dealer: number, playerCount = 4): Wind {
   return winds[(seat + n - (dealer % n)) % n];
 }
 
-function safetyBadgeStyle(safety: TileSafety, isLight: boolean): string {
+function safetyBadgeStyleOnFelt(safety: TileSafety): string {
   if (safety.category === 'absolute_safe' || safety.deal_in_prob <= 0.0005) {
-    return isLight
-      ? 'bg-emerald-100 text-emerald-900 border-emerald-500/50'
-      : 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50';
+    return 'bg-emerald-500/25 text-emerald-100 border-emerald-400/60';
   }
   if (safety.category === 'very_safe') {
-    return isLight
-      ? 'bg-teal-100 text-teal-900 border-teal-500/40'
-      : 'bg-teal-500/20 text-teal-200 border-teal-400/40';
+    return 'bg-teal-500/25 text-teal-100 border-teal-400/55';
   }
   if (safety.category === 'moderate_safe') {
-    return isLight
-      ? 'bg-sky-100 text-sky-900 border-sky-500/45'
-      : 'bg-sky-500/20 text-sky-200 border-sky-400/45';
+    return 'bg-sky-500/25 text-sky-100 border-sky-400/55';
   }
   if (safety.category === 'risky') {
-    return isLight
-      ? 'bg-amber-100 text-amber-900 border-amber-500/50'
-      : 'bg-amber-500/20 text-amber-200 border-amber-400/50';
+    return 'bg-amber-500/25 text-amber-100 border-amber-400/60';
   }
-  return isLight
-    ? 'bg-rose-100 text-rose-900 border-rose-500/50'
-    : 'bg-rose-500/25 text-rose-200 border-rose-400/50';
+  return 'bg-rose-500/30 text-rose-100 border-rose-400/65';
 }
 
 function formatMeldLabel(meld: CalledMeld): string {
@@ -140,6 +130,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
 
   const [stepData, setStepData] = useState<Match4pStepOutput | null>(null);
   const [riichiArmed, setRiichiArmed] = useState<boolean>(false);
+  const [cursorIdx, setCursorIdx] = useState<number>(13);
   const [busy, setBusy] = useState<boolean>(false);
   const [localShowCoach, setLocalShowCoach] = useState<boolean>(settings.showHints !== false);
   const showCoach = onUpdateSettings ? settings.showHints !== false : localShowCoach;
@@ -622,12 +613,8 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
       <div
         className={`rounded-xl border p-2.5 transition ${
           isActiveSeat
-            ? isLight
-              ? 'border-emerald-600/60 bg-emerald-50/70'
-              : 'border-emerald-400/60 bg-emerald-500/10'
-            : isLight
-              ? 'border-slate-300/80 bg-white/70'
-              : 'border-white/10 bg-black/20'
+            ? 'border-emerald-400/70 bg-emerald-500/15 shadow-sm'
+            : 'border-white/12 bg-black/25'
         }`}
       >
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-xs">
@@ -635,24 +622,20 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
             <span
               className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
                 seatIdx === round.dealer
-                  ? isLight
-                    ? 'border border-rose-500/40 bg-rose-100 text-rose-800'
-                    : 'bg-rose-500/25 text-rose-200'
-                  : isLight
-                    ? 'bg-slate-200 text-slate-800'
-                    : 'bg-white/10 text-slate-200'
+                  ? 'bg-rose-500/30 text-rose-100 ring-1 ring-rose-400/40'
+                  : 'bg-white/12 text-slate-100'
               }`}
             >
               {t(WIND_KEYS[wind])}
             </span>
-            <span className="opacity-80">{positionLabel}</span>
+            <span className="text-slate-100/85">{positionLabel}</span>
             {st.riichi_turn != null && (
               <span className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-black text-white">
                 {t('mahjong:ev_riichi_badge')}
               </span>
             )}
           </div>
-          <div className="font-mono text-xs font-extrabold tabular-nums">
+          <div className="font-mono text-xs font-extrabold tabular-nums text-white">
             {st.score.toLocaleString()}
           </div>
         </div>
@@ -663,12 +646,8 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
             <span
               className={`rounded border px-1.5 py-0.5 font-semibold ${
                 threat.is_riichi
-                  ? isLight
-                    ? 'border-rose-500/40 bg-rose-100 text-rose-900'
-                    : 'border-rose-400/40 bg-rose-500/20 text-rose-200'
-                  : isLight
-                    ? 'border-amber-500/40 bg-amber-100 text-amber-900'
-                    : 'border-amber-400/40 bg-amber-500/20 text-amber-200'
+                  ? 'border-rose-400/50 bg-rose-500/25 text-rose-100'
+                  : 'border-amber-400/50 bg-amber-500/25 text-amber-100'
               }`}
             >
               {t('mahjong:table4p_threat_tenpai', {
@@ -677,7 +656,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
               })}
             </span>
             {threat.is_riichi && (
-              <span className="rounded border border-white/15 bg-black/20 px-1.5 py-0.5 opacity-80">
+              <span className="rounded border border-white/15 bg-black/30 px-1.5 py-0.5 text-slate-200/85">
                 {t('mahjong:table4p_suji_left', {
                   live: Math.round(threat.live_suji_count),
                   total: threat.total_suji_count,
@@ -693,7 +672,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
             {st.melds.map((m, mi) => (
               <div
                 key={mi}
-                className="flex items-center gap-0.5 rounded border border-white/10 bg-black/15 px-1 py-0.5"
+                className="flex items-center gap-0.5 rounded border border-white/12 bg-black/25 px-1 py-0.5"
               >
                 {calledMeldToTiles(m).map((mt, ti) => (
                   <TileView
@@ -709,13 +688,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
               </div>
             ))}
             {(st.kita_tiles?.length ?? 0) > 0 && (
-              <div
-                className={`flex items-center gap-0.5 rounded border px-1 py-0.5 ${
-                  isLight
-                    ? 'border-cyan-500/40 bg-cyan-50 text-cyan-900'
-                    : 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200'
-                }`}
-              >
+              <div className="flex items-center gap-0.5 rounded border border-cyan-400/45 bg-cyan-500/20 px-1 py-0.5 text-cyan-100">
                 <span className="me-0.5 text-[9px] font-bold">{t('mahjong:action_kita')}</span>
                 {(st.kita_tiles ?? []).map((kt, ki) => (
                   <TileView
@@ -736,7 +709,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         {/* Opponent River */}
         <div className="flex flex-wrap gap-0.5">
           {st.river.length === 0 ? (
-            <span className="text-[11px] opacity-40">—</span>
+            <span className="text-[11px] opacity-45">—</span>
           ) : (
             st.river.map((rt, ri) => (
               <div
@@ -766,8 +739,26 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     () => (humanSeatState ? handCountsToTiles(humanSeatState.hand, humanSeatState.last_draw) : []),
     [humanSeatState],
   );
-  const doraTiles = round ? wall136DoraIndicators(round.wall) : [];
+  const doraTiles = useMemo(() => (round ? wall136DoraIndicators(round.wall) : []), [round]);
   const liveRemaining = round ? wall136LiveRemaining(round.wall) : 0;
+
+  // Keep keyboard cursor aligned to the newly drawn tile on each human turn (matching PlayView)
+  useEffect(() => {
+    if (isHumanTurn && humanTiles.length > 0) {
+      setCursorIdx(humanTiles.length - 1);
+    }
+  }, [isHumanTurn, humanTiles.length, round?.wall.live_cursor]);
+
+  const handleCopyMpsz = useCallback(async () => {
+    if (humanTiles.length === 0) return;
+    const mpsz = await engine.formatMpsz(humanTiles);
+    try {
+      await navigator.clipboard.writeText(mpsz);
+      onNotify(`${t('common:copied_toast')} (${mpsz})`);
+    } catch {
+      onNotify(`MPSZ: ${mpsz}`);
+    }
+  }, [engine, humanTiles, onNotify, t]);
 
   // Keyboard shortcuts matching Solo Trainer (`H` Coach, `R`/↑ Riichi, `K` Kita, `Space` Tsumogiri,
   // `Enter` Tsumo/Ron/Next, `Esc` Cancel/Pass, `1-9,0,-,=,Backspace` quick discards)
@@ -835,9 +826,40 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
 
       if (!isHumanTurn || busy) return;
 
+      if (e.key === 'ArrowLeft' && humanTiles.length > 0) {
+        e.preventDefault();
+        setCursorIdx((i) => Math.max(0, Math.min(i, humanTiles.length - 1) - 1));
+        return;
+      }
+
+      if (e.key === 'ArrowRight' && humanTiles.length > 0) {
+        e.preventDefault();
+        setCursorIdx((i) => Math.min(humanTiles.length - 1, i + 1));
+        return;
+      }
+
       if (e.key === 'Enter' && !onInteractiveControl && canTsumo) {
         e.preventDefault();
         void handleTurnAction({ action: 'tsumo' });
+        return;
+      }
+
+      if (
+        (e.key === 'ArrowDown' || (e.key === 'Enter' && !onInteractiveControl)) &&
+        humanTiles.length > 0
+      ) {
+        const clamped = Math.max(0, Math.min(cursorIdx, humanTiles.length - 1));
+        const targetTile = humanTiles[clamped];
+        const tk = tileKey(targetTile);
+        const wantRiichi = riichiArmed;
+        if (wantRiichi ? riichiLegalTileKeys.has(tk) : normalDiscardTileKeys.has(tk)) {
+          e.preventDefault();
+          void handleTurnAction({
+            action: 'discard',
+            tile: targetTile,
+            declare_riichi: wantRiichi,
+          });
+        }
         return;
       }
 
@@ -854,6 +876,27 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           e.preventDefault();
           void handleTurnAction({ action: 'kita' });
         }
+        return;
+      }
+
+      if (keyLower === 'z' && humanTiles.length > 0 && round) {
+        e.preventDefault();
+        setRiichiArmed(false);
+        const doraKinds = doraTiles.map((d) => d.kind);
+        void engine
+          .findIsolatedHonor(humanTiles, doraKinds, activeSanma, Boolean(round.rules.sanma_kita))
+          .then((honorTile) => {
+            if (!honorTile) {
+              onNotify(t('mahjong:toast_no_isolated_honor'));
+              return;
+            }
+            const match = humanTiles.find(
+              (ht) => ht.kind === honorTile.kind && normalDiscardTileKeys.has(tileKey(ht)),
+            );
+            if (match) {
+              void handleTurnAction({ action: 'discard', tile: match, declare_riichi: false });
+            }
+          });
         return;
       }
 
@@ -904,9 +947,13 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeSanma,
     busy,
     canKita,
     canTsumo,
+    cursorIdx,
+    doraTiles,
+    engine,
     handleAdvanceRound,
     handleCallAction,
     handleTurnAction,
@@ -917,153 +964,173 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     legalCallActions,
     matchState,
     normalDiscardTileKeys,
+    onNotify,
     phase?.phase,
     riichiArmed,
     riichiLegalTileKeys,
+    round,
+    t,
     toggleShowCoach,
   ]);
 
+  const canDeclareRiichiNow = isHumanTurn && !busy && riichiLegalTileKeys.size > 0;
+  const currentShanten = coach?.shanten ?? null;
+
   return (
-    <div className="space-y-4">
-      {/* Top 4P Toolbar */}
-      <div className="futari-panel flex flex-wrap items-center justify-between gap-2 p-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 text-sm font-bold">
-            <Swords className="h-4 w-4 text-emerald-400" />
-            <span>{t('mahjong:table4p_title')}</span>
-          </div>
-
-          {/* 4P | 3P Mode Toggle */}
-          <div
-            className={`inline-flex rounded-lg border p-0.5 text-xs ${
-              isLight ? 'border-slate-300 bg-slate-100' : 'border-white/15 bg-black/20'
-            }`}
-          >
-            {([false, true] as const).map((sanmaOpt) => (
-              <button
-                key={sanmaOpt ? '3p' : '4p'}
-                type="button"
-                onClick={() => {
-                  setIsSanmaTable(sanmaOpt);
-                  void startFreshMatch(matchLength, sanmaOpt);
-                }}
-                className={`cursor-pointer rounded-md px-2 py-1 font-bold transition ${
-                  activeSanma === sanmaOpt
-                    ? 'bg-emerald-400 text-slate-950'
-                    : 'opacity-75 hover:opacity-100'
-                }`}
-              >
-                {sanmaOpt ? t('mahjong:mode_3p_short') : t('mahjong:mode_4p_short')}
-              </button>
-            ))}
-          </div>
-
-          {/* East Only / Hanchan */}
-          <div
-            className={`inline-flex rounded-lg border p-0.5 text-xs ${
-              isLight ? 'border-slate-300 bg-slate-100' : 'border-white/15 bg-black/20'
-            }`}
-          >
-            {(['east_only', 'hanchan'] as MatchLength[]).map((len) => (
-              <button
-                key={len}
-                type="button"
-                onClick={() => {
-                  setMatchLength(len);
-                  void startFreshMatch(len, activeSanma);
-                }}
-                className={`rounded-md px-2 py-1 font-bold transition cursor-pointer ${
-                  matchLength === len
-                    ? 'bg-emerald-400 text-slate-950'
-                    : 'opacity-75 hover:opacity-100'
-                }`}
-              >
-                {len === 'east_only'
-                  ? t('mahjong:table4p_east_only')
-                  : t('mahjong:table4p_hanchan')}
-              </button>
-            ))}
-          </div>
-
-          {/* Bot Selector */}
-          <div
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs ${
-              isLight ? 'border-slate-300 bg-slate-100' : 'border-white/15 bg-black/20'
-            }`}
-          >
-            <Bot className="h-3.5 w-3.5 opacity-75" />
-            <select
-              aria-label={t('mahjong:table4p_bot_label')}
-              value={botKind}
-              onChange={(e) => setBotKind(e.target.value as BotKind)}
-              className="bg-transparent font-semibold outline-none"
-            >
-              <option value="houou_analytical" className="text-slate-900">
-                {t('mahjong:bot_houou_analytical')}
-              </option>
-              <option value="fast" className="text-slate-900">
-                {t('mahjong:bot_fast')}
-              </option>
-            </select>
-          </div>
-
-          {branchLabel && (
-            <span
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                isLight
-                  ? 'border-sky-600/40 bg-sky-100 text-sky-900'
-                  : 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-start">
+      {/* Left 7 Columns: Unified Toolbar + Green Felt Table (matching Solo Trainer 1:1) */}
+      <div className="space-y-3 xl:col-span-7">
+        {/* Compact Toolbar matching PlayToolbar */}
+        <div className="futari-panel relative z-30 flex flex-wrap items-center justify-between gap-2 p-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* 4P | 3P Segmented Toggle (emerald 4P / amber 3P matching PlayToolbar) */}
+            <div
+              role="group"
+              aria-label={t('mahjong:players_toggle_label')}
+              className={`inline-flex h-7 items-stretch overflow-hidden rounded-lg border p-0.5 ${
+                isLight ? 'border-slate-900/15 bg-slate-900/5' : 'border-white/15 bg-black/25'
               }`}
             >
-              <GitBranch className="h-3 w-3" />
-              {branchLabel}
-            </span>
-          )}
-        </div>
+              <button
+                type="button"
+                aria-pressed={!activeSanma}
+                onClick={() => {
+                  setIsSanmaTable(false);
+                  void startFreshMatch(matchLength, false);
+                }}
+                className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
+                  !activeSanma
+                    ? 'bg-emerald-400 text-slate-950 shadow-sm'
+                    : isLight
+                      ? 'text-slate-700 hover:bg-slate-900/10'
+                      : 'text-slate-200/80 hover:bg-white/10'
+                }`}
+              >
+                {t('mahjong:mode_4p_short')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={activeSanma}
+                onClick={() => {
+                  setIsSanmaTable(true);
+                  void startFreshMatch(matchLength, true);
+                }}
+                className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
+                  activeSanma
+                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                    : isLight
+                      ? 'text-slate-700 hover:bg-slate-900/10'
+                      : 'text-slate-200/80 hover:bg-white/10'
+                }`}
+              >
+                {t('mahjong:mode_3p_short')}
+              </button>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {recordedLog && onReviewLog && (
+            <span
+              className={`mx-0.5 h-5 w-px ${isLight ? 'bg-slate-900/15' : 'bg-white/15'}`}
+              aria-hidden="true"
+            />
+
+            {/* East Only | Hanchan Segmented Toggle */}
+            <div
+              className={`inline-flex h-7 items-stretch overflow-hidden rounded-lg border p-0.5 text-xs ${
+                isLight ? 'border-slate-900/15 bg-slate-900/5' : 'border-white/15 bg-black/25'
+              }`}
+            >
+              {(['east_only', 'hanchan'] as MatchLength[]).map((len) => (
+                <button
+                  key={len}
+                  type="button"
+                  onClick={() => {
+                    setMatchLength(len);
+                    void startFreshMatch(len, activeSanma);
+                  }}
+                  className={`inline-flex items-center rounded-md px-2 font-bold leading-none transition cursor-pointer ${
+                    matchLength === len
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : isLight
+                        ? 'text-slate-700 hover:bg-slate-900/10'
+                        : 'text-slate-200/80 hover:bg-white/10'
+                  }`}
+                >
+                  {len === 'east_only'
+                    ? t('mahjong:table4p_east_only')
+                    : t('mahjong:table4p_hanchan')}
+                </button>
+              ))}
+            </div>
+
+            {/* Bot Selector */}
+            <div
+              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs ${
+                isLight ? 'border-slate-900/15 bg-slate-900/5' : 'border-white/15 bg-black/25'
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5 opacity-75" />
+              <select
+                aria-label={t('mahjong:table4p_bot_label')}
+                value={botKind}
+                onChange={(e) => setBotKind(e.target.value as BotKind)}
+                className="bg-transparent font-semibold outline-none"
+              >
+                <option value="houou_analytical" className="text-slate-900">
+                  {t('mahjong:bot_houou_analytical')}
+                </option>
+                <option value="fast" className="text-slate-900">
+                  {t('mahjong:bot_fast')}
+                </option>
+              </select>
+            </div>
+
+            {branchLabel && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                  isLight
+                    ? 'border-sky-600/40 bg-sky-100 text-sky-900'
+                    : 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                }`}
+              >
+                <GitBranch className="h-3 w-3" />
+                {branchLabel}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onReviewLog(recordedLog, Math.max(0, recordedLog.kyokus.length - 1))}
-              className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold"
+              onClick={() => void handleCopyMpsz()}
+              disabled={humanTiles.length === 0}
+              className="futari-btn-secondary inline-flex h-7 items-center gap-1 px-2 text-xs disabled:opacity-40"
             >
-              <FileText className="h-3.5 w-3.5" />
-              <span>{t('mahjong:table4p_review_log')}</span>
+              <Copy className="h-3.5 w-3.5" />
+              <span>{t('common:btn_copy_mpsz')}</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={toggleShowCoach}
-            title={`${showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')} (H)`}
-            className="futari-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold"
-          >
-            {showCoach ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            <span>
-              {showCoach ? t('mahjong:table4p_hide_coach') : t('mahjong:table4p_show_coach')}
-            </span>
-            <kbd className="rounded bg-black/15 px-1 py-0.5 font-mono text-[10px] opacity-80">
-              H
-            </kbd>
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void startFreshMatch(matchLength, activeSanma)}
-            className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-            {t('mahjong:table4p_new_match')}
-          </button>
+            {recordedLog && onReviewLog && (
+              <button
+                type="button"
+                onClick={() => onReviewLog(recordedLog, Math.max(0, recordedLog.kyokus.length - 1))}
+                className="futari-btn-secondary inline-flex h-7 items-center gap-1 px-2 text-xs font-semibold"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>{t('mahjong:table4p_review_log')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void startFreshMatch(matchLength, activeSanma)}
+              className="futari-btn-primary inline-flex h-7 items-center gap-1.5 px-2.5 text-xs font-bold"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+              <span>{t('mahjong:table4p_new_match')}</span>
+            </button>
+          </div>
         </div>
-      </div>
 
-      {/* Main 4P Layout: Table (left) + Coach Panel (right) */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        {/* 4-Seat Table */}
-        <div
-          className={`futari-panel space-y-3 p-4 ${showCoach ? 'xl:col-span-7' : 'xl:col-span-12'}`}
-        >
+        {/* Signature Green Felt Table Surface (matching PlayView 1:1) */}
+        <div className="futari-table relative space-y-3 rounded-2xl border border-white/15 p-2.5 sm:p-4 md:p-5 shadow-2xl">
           {!round ? (
             <div className="flex items-center justify-center gap-2 py-12 text-sm opacity-75">
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -1071,59 +1138,51 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
             </div>
           ) : (
             <>
-              {/* Top Seat (Toimen — 4P only) */}
-              {!activeSanma && (
-                <div className="mx-auto max-w-xl">
-                  {renderOpponentSeat((humanSeat + 2) % 4, t('mahjong:seat_toimen'))}
-                </div>
-              )}
-
-              {/* Middle Row: Kamicha | Center Compass | Shimocha */}
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <div>
-                  {renderOpponentSeat(
-                    (humanSeat + playerCount - 1) % playerCount,
-                    t('mahjong:seat_kamicha'),
-                  )}
-                </div>
-
-                {/* Center Compass */}
-                <div
-                  className={`flex flex-col items-center justify-center gap-2 rounded-xl border p-3 text-center ${
-                    isLight
-                      ? 'border-emerald-700/25 bg-emerald-50/70'
-                      : 'border-emerald-400/25 bg-black/35'
-                  }`}
-                >
-                  <div className="text-base font-black tracking-wide">
-                    {t(WIND_KEYS[round.round_wind])} {round.kyoku + 1}
-                    {activeSanma && (
-                      <span className="ms-1.5 rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold">
-                        3P
-                      </span>
-                    )}
+              {/* Unified Table Status Header: Round, Shanten, Live Wall, Sticks, Dora */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-black/35 px-3 py-1 text-xs font-bold tracking-wide tabular-nums">
+                    <span>
+                      {t(WIND_KEYS[round.round_wind])} {round.kyoku + 1}
+                    </span>
                     {round.honba > 0 && (
-                      <span className="ms-1.5 text-xs font-semibold opacity-80">
+                      <span className="opacity-80">
                         · {t('mahjong:table4p_honba', { count: round.honba })}
                       </span>
                     )}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-2 text-xs opacity-85">
-                    <span>{t('mahjong:table4p_live_left', { count: liveRemaining })}</span>
-                    <span>·</span>
-                    <span>
-                      {t('mahjong:table4p_riichi_sticks', { count: round.riichi_sticks })}
+                  </span>
+                  {currentShanten !== null && (
+                    <span className="rounded-full border border-emerald-400/35 bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-200">
+                      {currentShanten === -1
+                        ? t('mahjong:status_agari')
+                        : currentShanten === 0
+                          ? t('mahjong:status_tenpai')
+                          : t('mahjong:status_shanten', { count: currentShanten })}
                     </span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <span className="me-1 text-[10px] font-bold uppercase opacity-70">
-                      {t('mahjong:dora_indicator_short')}
-                    </span>
+                  )}
+                  <span className="rounded-full border border-white/10 bg-black/25 px-2.5 py-1 text-[11px] font-semibold text-slate-100/90 tabular-nums">
+                    {t('mahjong:table4p_live_left', { count: liveRemaining })} ·{' '}
+                    {t('mahjong:table4p_riichi_sticks', { count: round.riichi_sticks })}
+                  </span>
+                  <span className="rounded-full border border-white/10 bg-black/25 px-2.5 py-0.5 text-[11px] font-medium text-slate-200/85">
+                    {t(`mahjong:preset_${settings.rules.preset}`)}
+                  </span>
+                </div>
+
+                {/* Dora Indicators Pocket (matching PlayView) */}
+                <div
+                  className="flex items-center gap-1.5 rounded-xl bg-black/30 px-3 py-1.5"
+                  dir="ltr"
+                >
+                  <span className="text-[11px] font-medium opacity-75">
+                    {t('mahjong:dora_indicator')}:
+                  </span>
+                  <div className="flex items-center gap-0.5">
                     {doraTiles.map((dt, di) => (
                       <TileView
                         key={di}
                         tile={dt}
-                        size="xs"
+                        size="sm"
                         theme={settings.theme}
                         tileSet={settings.tileSet}
                         indicesMode={settings.tileIndices}
@@ -1132,25 +1191,29 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                     ))}
                   </div>
                 </div>
+              </div>
 
-                <div>
-                  {renderOpponentSeat((humanSeat + 1) % playerCount, t('mahjong:seat_shimocha'))}
+              {/* Opponents on the Felt (Toimen across in 4P; Kamicha | Shimocha side by side) */}
+              {!activeSanma && (
+                <div className="mx-auto max-w-lg">
+                  {renderOpponentSeat((humanSeat + 2) % 4, t('mahjong:seat_toimen'))}
                 </div>
+              )}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {renderOpponentSeat(
+                  (humanSeat + playerCount - 1) % playerCount,
+                  t('mahjong:seat_kamicha'),
+                )}
+                {renderOpponentSeat((humanSeat + 1) % playerCount, t('mahjong:seat_shimocha'))}
               </div>
 
               {/* Round Over Banner */}
               {phase?.phase === 'round_over' && phase.outcome && (
-                <div
-                  className={`rounded-xl border p-3.5 ${
-                    isLight
-                      ? 'border-amber-500/50 bg-amber-50'
-                      : 'border-amber-400/45 bg-amber-500/15'
-                  }`}
-                >
+                <div className="rounded-xl border border-amber-400/50 bg-black/45 p-3.5 text-slate-100">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-sm font-black">
-                        <Trophy className="h-4 w-4 text-amber-500" />
+                      <div className="flex items-center gap-1.5 text-sm font-black text-amber-200">
+                        <Trophy className="h-4 w-4 text-amber-400" />
                         {phase.outcome.type === 'tsumo' &&
                           t('mahjong:table4p_outcome_tsumo', {
                             seat: t(
@@ -1181,11 +1244,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                           {phase.outcome.score.yaku.map((y, yi) => (
                             <span
                               key={yi}
-                              className={`rounded border px-1.5 py-0.5 font-semibold ${
-                                isLight
-                                  ? 'border-amber-600/35 bg-white text-slate-800'
-                                  : 'border-white/15 bg-black/25 text-slate-100'
-                              }`}
+                              className="rounded border border-white/15 bg-white/10 px-1.5 py-0.5 font-semibold text-slate-100"
                             >
                               {t(`yaku:${y.yaku}`, { defaultValue: y.yaku })} ({y.han})
                             </span>
@@ -1202,11 +1261,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                             {w.score.yaku.map((y, yi) => (
                               <span
                                 key={yi}
-                                className={`rounded border px-1.5 py-0.5 font-semibold ${
-                                  isLight
-                                    ? 'border-amber-600/35 bg-white text-slate-800'
-                                    : 'border-white/15 bg-black/25 text-slate-100'
-                                }`}
+                                className="rounded border border-white/15 bg-white/10 px-1.5 py-0.5 font-semibold text-slate-100"
                               >
                                 {t(`yaku:${y.yaku}`, { defaultValue: y.yaku })} ({y.han})
                               </span>
@@ -1220,13 +1275,9 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                               key={sIdx}
                               className={
                                 d > 0
-                                  ? isLight
-                                    ? 'font-bold text-emerald-700'
-                                    : 'font-bold text-emerald-400'
+                                  ? 'font-bold text-emerald-300'
                                   : d < 0
-                                    ? isLight
-                                      ? 'font-bold text-rose-700'
-                                      : 'font-bold text-rose-400'
+                                    ? 'font-bold text-rose-300'
                                     : 'opacity-70'
                               }
                             >
@@ -1245,7 +1296,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                           onClick={() =>
                             onReviewLog(recordedLog, Math.max(0, recordedLog.kyokus.length - 1))
                           }
-                          className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
+                          className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white"
                         >
                           <FileText className="h-3.5 w-3.5" />
                           {t('mahjong:table4p_review_log')}
@@ -1276,76 +1327,73 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                 </div>
               )}
 
-              {/* Human Player Area (River + Action Bar + Closed Hand & Melds) */}
+              {/* Human Player Area on the Felt (River + Call/Riichi Prompts + Closed Hand + Bottom Action Bar) */}
               {humanSeatState && (
-                <div
-                  className={`rounded-xl border p-3 ${
-                    isHumanTurn || isHumanCallWindow
-                      ? isLight
-                        ? 'border-emerald-600/60 bg-emerald-50/50'
-                        : 'border-emerald-400/55 bg-emerald-500/10'
-                      : isLight
-                        ? 'border-slate-300/80 bg-white/70'
-                        : 'border-white/15 bg-black/25'
-                  }`}
-                >
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 font-bold">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
-                          humanSeat === round.dealer
-                            ? isLight
-                              ? 'border border-rose-500/40 bg-rose-100 text-rose-800'
-                              : 'bg-rose-500/25 text-rose-200'
-                            : isLight
-                              ? 'bg-slate-200 text-slate-800'
-                              : 'bg-white/10 text-slate-200'
-                        }`}
-                      >
-                        {t(WIND_KEYS[seatWindFor(humanSeat, round.dealer, playerCount)])}
-                      </span>
-                      <span>{t('mahjong:table4p_you')}</span>
-                      {humanSeatState.riichi_turn != null && (
-                        <span className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-black text-white">
-                          {t('mahjong:ev_riichi_badge')}
+                <div className="space-y-2.5 pt-1">
+                  {/* Human River Box matching PlayView */}
+                  <div className="rounded-xl bg-black/20 p-3" dir="ltr">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 font-bold">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
+                            humanSeat === round.dealer
+                              ? 'bg-rose-500/30 text-rose-100 ring-1 ring-rose-400/40'
+                              : 'bg-white/15 text-white'
+                          }`}
+                        >
+                          {t(WIND_KEYS[seatWindFor(humanSeat, round.dealer, playerCount)])}
                         </span>
-                      )}
-                      {humanSeatState.riichi_furiten || humanSeatState.temporary_furiten ? (
-                        <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
-                          {t('mahjong:furiten_badge')}
+                        <span>{t('mahjong:table4p_you')}</span>
+                        <span className="font-mono text-xs font-extrabold tabular-nums text-emerald-200">
+                          {humanSeatState.score.toLocaleString()} pts
                         </span>
-                      ) : null}
-                    </div>
-                    <div className="font-mono text-sm font-extrabold tabular-nums">
-                      {humanSeatState.score.toLocaleString()} pts
-                    </div>
-                  </div>
-
-                  {/* Human River */}
-                  <div className="mb-3 flex flex-wrap gap-0.5">
-                    {humanSeatState.river.map((rt, ri) => (
-                      <div
-                        key={ri}
-                        className={`${rt.was_called ? 'opacity-35' : ''} ${
-                          rt.is_riichi ? 'mx-1 rotate-90 self-center' : ''
-                        }`}
-                      >
-                        <TileView
-                          tile={rt.tile}
-                          size="xs"
-                          theme={settings.theme}
-                          tileSet={settings.tileSet}
-                          indicesMode={settings.tileIndices}
-                          colorblindMarkers={settings.colorblindMarkers}
-                        />
+                        {humanSeatState.riichi_turn != null && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-black text-white">
+                            <Flame className="h-3 w-3" />
+                            {t('mahjong:ev_riichi_badge')}
+                          </span>
+                        )}
+                        {humanSeatState.riichi_furiten || humanSeatState.temporary_furiten ? (
+                          <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
+                            {t('mahjong:furiten_badge')}
+                          </span>
+                        ) : null}
                       </div>
-                    ))}
+                      <span className="hidden text-[11px] opacity-60 sm:inline">
+                        {t('mahjong:controls_hint_desktop')}
+                      </span>
+                    </div>
+                    <div className="flex min-h-[38px] flex-wrap items-center gap-1">
+                      {humanSeatState.river.length === 0 ? (
+                        <span className="text-[11px] opacity-40">
+                          {t('mahjong:discards_river')}
+                        </span>
+                      ) : (
+                        humanSeatState.river.map((rt, ri) => (
+                          <div
+                            key={ri}
+                            className={`${rt.was_called ? 'opacity-35' : ''} ${
+                              rt.is_riichi ? 'mx-1 rotate-90 self-center' : ''
+                            }`}
+                          >
+                            <TileView
+                              tile={rt.tile}
+                              size="sm"
+                              theme={settings.theme}
+                              tileSet={settings.tileSet}
+                              indicesMode={settings.tileIndices}
+                              colorblindMarkers={settings.colorblindMarkers}
+                            />
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
 
                   {/* Call Prompt Bar */}
                   {isHumanCallWindow && phase?.phase === 'awaiting_calls' && (
-                    <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-400/50 bg-amber-500/15 p-2.5">
-                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/60 bg-amber-500/20 p-2.5">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-amber-100">
                         <span>{t('mahjong:table4p_call_prompt')}</span>
                         <TileView
                           tile={phase.tile}
@@ -1384,101 +1432,25 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleCallAction({ action: 'pass' })}
-                          className="futari-btn-secondary px-3 py-1.5 text-xs font-bold"
+                          className="futari-btn-secondary px-3 py-1.5 text-xs font-bold text-white"
                         >
-                          {t('mahjong:action_pass')}
+                          {t('mahjong:action_pass')} (Esc)
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {/* Turn Action Buttons */}
-                  {isHumanTurn && (
-                    <div className="mb-3 flex flex-wrap items-center gap-2">
-                      {canTsumo && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleTurnAction({ action: 'tsumo' })}
-                          className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-black text-white shadow hover:bg-rose-400 cursor-pointer"
-                        >
-                          {t('mahjong:btn_tsumo')}
-                        </button>
-                      )}
-                      {riichiLegalTileKeys.size > 0 && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setRiichiArmed((v) => !v)}
-                          className={`rounded-lg border px-3 py-1.5 text-xs font-black transition cursor-pointer ${
-                            riichiArmed
-                              ? 'border-rose-500 bg-rose-600 text-white'
-                              : isLight
-                                ? 'border-rose-600/50 bg-rose-100 text-rose-900 hover:bg-rose-200'
-                                : 'border-rose-400/50 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
-                          }`}
-                        >
-                          {riichiArmed ? t('mahjong:btn_riichi_armed') : t('mahjong:btn_riichi')}
-                        </button>
-                      )}
-                      {canKita && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleTurnAction({ action: 'kita' })}
-                          className={`cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-black transition ${
-                            isLight
-                              ? 'border-cyan-600/50 bg-cyan-100 text-cyan-950 hover:bg-cyan-200'
-                              : 'border-cyan-400/55 bg-cyan-500/25 text-cyan-100 hover:bg-cyan-500/35'
-                          }`}
-                        >
-                          {t('mahjong:action_kita')} (4z)
-                        </button>
-                      )}
-                      {ankanActions.map((ak) => (
-                        <button
-                          key={`ankan-${ak.kind}`}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleTurnAction(ak)}
-                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
-                            isLight
-                              ? 'border-violet-600/45 bg-violet-100 text-violet-900 hover:bg-violet-200'
-                              : 'border-violet-400/50 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30'
-                          }`}
-                        >
-                          {t('mahjong:ankan_badge')} {kindToMpsz(ak.kind, false)}
-                        </button>
-                      ))}
-                      {kakanActions.map((kk) => (
-                        <button
-                          key={`kakan-${kk.kind}`}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleTurnAction(kk)}
-                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
-                            isLight
-                              ? 'border-violet-600/45 bg-violet-100 text-violet-900 hover:bg-violet-200'
-                              : 'border-violet-400/50 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30'
-                          }`}
-                        >
-                          {t('mahjong:action_kakan')} {kindToMpsz(kk.kind, false)}
-                        </button>
-                      ))}
-                      {canKyuushu && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleTurnAction({ action: 'kyuushu_kyuuhai' })}
-                          className="futari-btn-secondary px-2.5 py-1.5 text-xs font-bold"
-                        >
-                          {t('mahjong:action_kyuushu')}
-                        </button>
-                      )}
+                  {/* Armed Riichi Banner (matching PlayView) */}
+                  {riichiArmed && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-400/60 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Flame className="h-3.5 w-3.5 text-rose-300" />
+                        {t('mahjong:riichi_armed_banner')}
+                      </span>
                     </div>
                   )}
 
-                  {/* Human Closed Hand + Called Melds */}
+                  {/* Human Closed Hand + Called Melds (Exact PlayView Fluid Rack) */}
                   <div className="space-y-2.5 pb-5 pt-4" dir="ltr">
                     <div className="mx-auto flex w-full flex-nowrap items-end justify-center gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-5">
                       {humanTiles.map((tile, idx) => {
@@ -1515,9 +1487,8 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                                     ? `${t(safetyTagKey)} · ${safety.reasons.join(' · ')}`
                                     : safety.reasons.join(' · ')
                                 }
-                                className={`mb-3 rounded border px-1 py-0.5 text-[9px] font-black leading-none tabular-nums ${safetyBadgeStyle(
+                                className={`mb-5 rounded border px-1 py-0.5 text-[9px] font-black leading-none tabular-nums ${safetyBadgeStyleOnFelt(
                                   safety,
-                                  isLight,
                                 )}`}
                               >
                                 {safety.category === 'absolute_safe' ||
@@ -1530,6 +1501,12 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                               <TileView
                                 tile={tile}
                                 size="fill"
+                                selected={
+                                  isHumanTurn &&
+                                  !busy &&
+                                  cursorIdx === idx &&
+                                  humanSeatState.riichi_turn == null
+                                }
                                 interactive={canClick}
                                 assistGrade={tileAssist?.grade}
                                 assistEvLoss={tileAssist?.evLoss}
@@ -1546,32 +1523,38 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                                 colorblindMarkers={settings.colorblindMarkers}
                                 onClick={
                                   canClick
-                                    ? () =>
+                                    ? () => {
+                                        setCursorIdx(idx);
                                         void handleTurnAction({
                                           action: 'discard',
                                           tile,
                                           declare_riichi: riichiArmed,
-                                        })
+                                        });
+                                      }
                                     : undefined
                                 }
                                 onContextMenu={
                                   canQuickRiichi
-                                    ? () =>
+                                    ? () => {
+                                        setCursorIdx(idx);
                                         void handleTurnAction({
                                           action: 'discard',
                                           tile,
                                           declare_riichi: true,
-                                        })
+                                        });
+                                      }
                                     : undefined
                                 }
                                 onLongPress={
                                   canQuickRiichi
-                                    ? () =>
+                                    ? () => {
+                                        setCursorIdx(idx);
                                         void handleTurnAction({
                                           action: 'discard',
                                           tile,
                                           declare_riichi: true,
-                                        })
+                                        });
+                                      }
                                     : undefined
                                 }
                               />
@@ -1584,11 +1567,11 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                     {/* Human Called Melds & 3P Kita */}
                     {(humanSeatState.melds.length > 0 ||
                       (humanSeatState.kita_tiles?.length ?? 0) > 0) && (
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                         {humanSeatState.melds.map((m, mi) => (
                           <div
                             key={mi}
-                            className="flex items-center gap-0.5 rounded border border-white/15 bg-black/20 p-1"
+                            className="flex items-center gap-0.5 rounded-lg border border-white/15 bg-black/25 p-1"
                           >
                             {calledMeldToTiles(m).map((mt, ti) => (
                               <TileView
@@ -1604,13 +1587,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                           </div>
                         ))}
                         {(humanSeatState.kita_tiles?.length ?? 0) > 0 && (
-                          <div
-                            className={`flex items-center gap-0.5 rounded border p-1 ${
-                              isLight
-                                ? 'border-cyan-500/45 bg-cyan-50 text-cyan-950'
-                                : 'border-cyan-400/45 bg-cyan-500/15 text-cyan-100'
-                            }`}
-                          >
+                          <div className="flex items-center gap-0.5 rounded-lg border border-cyan-400/45 bg-cyan-500/20 p-1 text-cyan-100">
                             <span className="me-1 text-[10px] font-bold">
                               {t('mahjong:action_kita')}
                             </span>
@@ -1630,75 +1607,162 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {/* Persistent Bottom Action Bar below Hand (matching PlayView 1:1) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!showCoach) toggleShowCoach();
+                        }}
+                        disabled={showCoach}
+                        className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-45"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {t('mahjong:btn_what_to_discard')}
+                      </button>
+                      {isHumanTurn && canTsumo && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleTurnAction({ action: 'tsumo' })}
+                          className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-black text-white shadow hover:bg-rose-400 cursor-pointer"
+                        >
+                          {t('mahjong:btn_tsumo')} (↵)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-pressed={riichiArmed}
+                        disabled={!canDeclareRiichiNow}
+                        onClick={() => setRiichiArmed((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold text-white shadow transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-35 ${
+                          riichiArmed
+                            ? 'bg-rose-500 ring-2 ring-amber-300 shadow-lg shadow-rose-500/40'
+                            : 'bg-rose-600 hover:bg-rose-500'
+                        }`}
+                      >
+                        <Flame className="h-3.5 w-3.5" />
+                        {riichiArmed
+                          ? t('mahjong:btn_cancel_riichi')
+                          : `${t('mahjong:btn_declare_riichi')} (↑)`}
+                      </button>
+                      {activeSanma && (
+                        <button
+                          type="button"
+                          disabled={!isHumanTurn || busy || !canKita}
+                          onClick={() => void handleTurnAction({ action: 'kita' })}
+                          className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold shadow transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-35 ${
+                            isHumanTurn && canKita
+                              ? 'bg-amber-400 text-slate-950 ring-1 ring-amber-200/80 hover:bg-amber-300'
+                              : 'bg-amber-500/20 text-amber-100'
+                          }`}
+                        >
+                          {t('mahjong:btn_kita')} (K)
+                        </button>
+                      )}
+                      {isHumanTurn &&
+                        ankanActions.map((ak) => (
+                          <button
+                            key={`ankan-${ak.kind}`}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleTurnAction(ak)}
+                            className="rounded-lg border border-violet-400/55 bg-violet-500/25 px-2.5 py-1.5 text-xs font-bold text-violet-100 hover:bg-violet-500/35 cursor-pointer"
+                          >
+                            {t('mahjong:ankan_badge')} {kindToMpsz(ak.kind, false)}
+                          </button>
+                        ))}
+                      {isHumanTurn &&
+                        kakanActions.map((kk) => (
+                          <button
+                            key={`kakan-${kk.kind}`}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleTurnAction(kk)}
+                            className="rounded-lg border border-violet-400/55 bg-violet-500/25 px-2.5 py-1.5 text-xs font-bold text-violet-100 hover:bg-violet-500/35 cursor-pointer"
+                          >
+                            {t('mahjong:action_kakan')} {kindToMpsz(kk.kind, false)}
+                          </button>
+                        ))}
+                      {isHumanTurn && canKyuushu && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleTurnAction({ action: 'kyuushu_kyuuhai' })}
+                          className="futari-btn-secondary px-2.5 py-1.5 text-xs font-bold text-white"
+                        >
+                          {t('mahjong:action_kyuushu')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
             </>
           )}
         </div>
+      </div>
 
-        {/* Shared Full-Parity 4P/3P Coach Side Panel */}
-        {showCoach && (
-          <div className="futari-panel flex flex-col p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:overflow-y-auto">
-            <TableCoachPanel
-              settings={settings}
-              coach={coach}
-              loading={coachLoading}
-              contextKey={coachContextKey}
-              onExplainYaku={handleExplainCoachYaku}
-              onSelectDiscard={
-                isHumanTurn
-                  ? (tile, declareRiichi) => {
-                      const tk = tileKey(tile);
-                      const useRiichi = Boolean(declareRiichi && riichiLegalTileKeys.has(tk));
-                      if (
-                        useRiichi ||
-                        normalDiscardTileKeys.has(tk) ||
-                        riichiLegalTileKeys.has(tk)
-                      ) {
-                        void handleTurnAction({
-                          action: 'discard',
-                          tile,
-                          declare_riichi: useRiichi,
-                        });
-                      }
-                    }
-                  : undefined
-              }
-              onSelectKita={
-                isHumanTurn && canKita ? () => void handleTurnAction({ action: 'kita' }) : undefined
-              }
-              onSelectAnkan={
-                isHumanTurn && ankanActions.length > 0
-                  ? (kind) => void handleTurnAction({ action: 'ankan', kind })
-                  : undefined
-              }
-              onSelectCall={
-                isHumanCallWindow
-                  ? (opt: CallOptionAnalysis) => {
-                      if (opt.meld.kind === 'chi') {
-                        void handleCallAction({ action: 'chi', meld: opt.meld });
-                      } else if (opt.meld.kind === 'pon') {
-                        void handleCallAction({ action: 'pon', meld: opt.meld });
-                      } else if (opt.meld.kind === 'daiminkan') {
-                        void handleCallAction({ action: 'daiminkan', meld: opt.meld });
-                      }
-                    }
-                  : undefined
-              }
-              onSelectPass={
-                isHumanCallWindow ? () => void handleCallAction({ action: 'pass' }) : undefined
-              }
-              onToggleOpenEvStats={
-                onUpdateSettings
-                  ? () => onUpdateSettings({ showOpenEvStats: settings.showOpenEvStats === false })
-                  : undefined
-              }
-              seatLabels={seatWindLabels}
-              isSanma={activeSanma}
-              emptyMessage={t('mahjong:table4p_coach_waiting')}
-            />
-          </div>
-        )}
+      {/* Right 5 Columns: Always-Mounted Sticky EV Panel (matching DiscardTablePanel 1:1) */}
+      <div className="futari-panel flex flex-col p-4 xl:col-span-5 xl:sticky xl:top-16 xl:self-start xl:max-h-[calc(100dvh-6.75rem)] xl:min-h-[min(34rem,calc(100dvh-6.75rem))] xl:overflow-hidden">
+        <TableCoachPanel
+          settings={settings}
+          coach={coach}
+          loading={coachLoading}
+          showEvPanel={showCoach}
+          onToggleShowEvPanel={toggleShowCoach}
+          contextKey={coachContextKey}
+          onExplainYaku={handleExplainCoachYaku}
+          onSelectDiscard={
+            isHumanTurn
+              ? (tile, declareRiichi) => {
+                  const tk = tileKey(tile);
+                  const useRiichi = Boolean(declareRiichi && riichiLegalTileKeys.has(tk));
+                  if (useRiichi || normalDiscardTileKeys.has(tk) || riichiLegalTileKeys.has(tk)) {
+                    void handleTurnAction({
+                      action: 'discard',
+                      tile,
+                      declare_riichi: useRiichi,
+                    });
+                  }
+                }
+              : undefined
+          }
+          onSelectKita={
+            isHumanTurn && canKita ? () => void handleTurnAction({ action: 'kita' }) : undefined
+          }
+          onSelectAnkan={
+            isHumanTurn && ankanActions.length > 0
+              ? (kind) => void handleTurnAction({ action: 'ankan', kind })
+              : undefined
+          }
+          onSelectCall={
+            isHumanCallWindow
+              ? (opt: CallOptionAnalysis) => {
+                  if (opt.meld.kind === 'chi') {
+                    void handleCallAction({ action: 'chi', meld: opt.meld });
+                  } else if (opt.meld.kind === 'pon') {
+                    void handleCallAction({ action: 'pon', meld: opt.meld });
+                  } else if (opt.meld.kind === 'daiminkan') {
+                    void handleCallAction({ action: 'daiminkan', meld: opt.meld });
+                  }
+                }
+              : undefined
+          }
+          onSelectPass={
+            isHumanCallWindow ? () => void handleCallAction({ action: 'pass' }) : undefined
+          }
+          onToggleOpenEvStats={
+            onUpdateSettings
+              ? () => onUpdateSettings({ showOpenEvStats: settings.showOpenEvStats === false })
+              : undefined
+          }
+          seatLabels={seatWindLabels}
+          isSanma={activeSanma}
+          emptyMessage={t('mahjong:table4p_coach_waiting')}
+        />
       </div>
     </div>
   );

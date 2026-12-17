@@ -421,6 +421,7 @@
   "realistic_opt_ron_hint": "門前ロン（門前清自摸和なし・役あり必須）と他家放銃を反映します",
   "realistic_opt_cutoff_hint": "天鳳鳳凰卓の巡目別他家和了打切り確率（平均11〜12巡目で流局）を反映します",
   "ev_states_best_summary": "{states} DP状態 · 最善期待値: {ev}点",
+  "ev_best_only_summary": "最善期待値: {ev}点",
   "ev_tsumo_only": "ツモ限定",
   "furiten_guaranteed_tooltip": "確定フリテン待ち — ツモ限定（ロン和了不可）",
   "furiten_likely_tooltip": "フリテンになりやすい打牌：最善聴牌ルートの約{pct}%がフリテン待ちになります",

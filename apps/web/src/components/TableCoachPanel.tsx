@@ -12,7 +12,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Flame, Loader2, Shield, Sparkles } from 'lucide-react';
+import { AlertTriangle, Flame, Loader2, Shield } from 'lucide-react';
 import {
   calledMeldToTiles,
   classifyFuritenRisk,
@@ -20,7 +20,6 @@ import {
   kindToMpsz,
   tileKey,
   type AnkanAnalysis,
-  type AssistGrade,
   type CallOptionAnalysis,
   type Coach4pAnalysis,
   type DiscardYakuBreakdown,
@@ -50,11 +49,16 @@ import { UkeirePopover } from './UkeirePopover';
 import { MoveComparisonPopover } from './MoveComparisonPopover';
 import type { MoveComparisonSide, ReviewMoveComparison } from './moveComparisonUtils';
 import type { StanceComparisonConfig } from './useFloatingPopover';
+import { Term } from '../i18n/Term';
 
 export interface TableCoachPanelProps {
   settings: AppSettings;
   coach: Coach4pAnalysis | null;
   loading: boolean;
+  /** Controls visibility of the EV/Coach contents without unmounting the panel shell (matching `DiscardTablePanel`). */
+  showEvPanel?: boolean;
+  /** Toggles `showEvPanel` via the header `Hide Hints (H)` / `Show Hints (H)` button. */
+  onToggleShowEvPanel?: () => void;
   /** Unique cache key prefix for the current round/turn state (invalidates popover caches on step). */
   contextKey: string;
   /** Async yaku/wait breakdown loader wired to `engine.explain4pCoachYaku`. */
@@ -90,36 +94,6 @@ export interface TableCoachPanelProps {
 
 const DEFAULT_SEAT_LABELS = ['East', 'South', 'West', 'North'] as const;
 const TILE_NORTH = 30;
-
-function gradeBadgeClasses(grade: AssistGrade, isLight: boolean): string {
-  switch (grade) {
-    case 'optimal':
-      return isLight
-        ? 'bg-amber-200/90 text-amber-950 border-amber-500/70'
-        : 'bg-amber-400/25 text-amber-200 border-amber-400/60';
-    case 'excellent':
-      return isLight
-        ? 'bg-emerald-100 text-emerald-900 border-emerald-500/50'
-        : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50';
-    case 'good':
-      return isLight
-        ? 'bg-sky-100 text-sky-900 border-sky-400/50'
-        : 'bg-sky-500/20 text-sky-200 border-sky-400/45';
-    case 'fair':
-      return isLight
-        ? 'bg-yellow-100 text-yellow-900 border-yellow-500/50'
-        : 'bg-yellow-500/20 text-yellow-200 border-yellow-400/45';
-    case 'poor':
-      return isLight
-        ? 'bg-orange-100 text-orange-900 border-orange-400/55'
-        : 'bg-orange-500/20 text-orange-200 border-orange-400/45';
-    case 'blunder':
-    default:
-      return isLight
-        ? 'bg-rose-100 text-rose-900 border-rose-400/60'
-        : 'bg-rose-500/20 text-rose-200 border-rose-400/50';
-  }
-}
 
 function safetyBadgeClasses(cat: SafetyCategory, isLight: boolean): string {
   switch (cat) {
@@ -464,6 +438,8 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
   settings,
   coach,
   loading,
+  showEvPanel = true,
+  onToggleShowEvPanel,
   contextKey,
   onExplainYaku,
   onSelectDiscard,
@@ -659,11 +635,14 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
     return notes.length > 0 ? notes.join(' · ') : null;
   }, [activeCoach, activeThreats.length, t]);
 
-  const shantenLabel = (sh: number) => {
-    if (sh < 0) return t('mahjong:shanten_complete');
-    if (sh === 0) return t('mahjong:shanten_tenpai');
-    return t('mahjong:shanten_n', { n: sh });
-  };
+  const shantenLabel = useCallback(
+    (sh: number) => {
+      if (sh < 0) return t('mahjong:shanten_complete');
+      if (sh === 0) return t('mahjong:shanten_tenpai');
+      return t('mahjong:shanten_n', { n: sh });
+    },
+    [t],
+  );
 
   const renderSafetyCell = (kind: number) => {
     const s = safetyByKind.get(kind);
@@ -705,108 +684,146 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
     return kindLabel;
   };
 
-  return (
-    <div
-      className={`space-y-3 transition-opacity ${isStale ? 'opacity-65' : ''}`}
-      aria-busy={loading || undefined}
-    >
-      {/* Coach Header & Mode Chips */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <h3 className="flex items-center gap-1.5 text-sm font-bold tracking-wide">
-            <Sparkles className="h-4 w-4 text-amber-400" />
-            <span>{t('mahjong:coach_title')}</span>
-            {loading && <Loader2 className="h-3.5 w-3.5 animate-spin opacity-65" />}
-          </h3>
-          {activeCoach && (
-            <>
-              <span
-                className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
-                  activeCoach.shanten === 0
-                    ? isLight
-                      ? 'border-amber-500/60 bg-amber-100 text-amber-950'
-                      : 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                    : isLight
-                      ? 'border-slate-300 bg-slate-100 text-slate-800'
-                      : 'border-white/15 bg-white/10 text-white/85'
-                }`}
-              >
-                {shantenLabel(activeCoach.shanten)}
-              </span>
-              {activeCoach.is_open && (
-                <span
-                  className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
-                    isLight
-                      ? 'border-teal-500/50 bg-teal-100 text-teal-900'
-                      : 'border-teal-400/50 bg-teal-500/20 text-teal-200'
-                  }`}
-                >
-                  {t('mahjong:coach_open_hand_badge')}
-                </span>
-              )}
-              {isSanma && activeCoach.kita_dora > 0 && (
-                <span
-                  className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
-                    isLight
-                      ? 'border-cyan-500/50 bg-cyan-100 text-cyan-900'
-                      : 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
-                  }`}
-                >
-                  {t('mahjong:kita_dora_count', { count: activeCoach.kita_dora })}
-                </span>
-              )}
-            </>
-          )}
-        </div>
+  const bestSummaryEv = useMemo(() => {
+    if (!activeCoach) return null;
+    if (!activeCoach.is_open && enriched) {
+      const hasEv =
+        enriched.candidates.some((c) => c.cand.ev_computed) ||
+        Boolean(enriched.kitaCandidate?.ev_computed) ||
+        enriched.ankanCandidates.some((a) => a.ev_computed);
+      return hasEv ? enriched.bestEv : null;
+    }
+    if (activeCoach.is_open && adjustedOpenDiscards.length > 0) {
+      const first = adjustedOpenDiscards.find((r) => r.ev_computed);
+      return first ? first.expected_score : null;
+    }
+    return null;
+  }, [activeCoach, adjustedOpenDiscards, enriched]);
 
-        <div className="flex items-center gap-1.5">
-          {!activeCoach?.is_open &&
-            onToggleOpenEvStats &&
-            enriched?.candidates.some((c) => c.cand.open_ev_computed) && (
+  const statusSummaryLine = useMemo(() => {
+    if (!showEvPanel) {
+      return loading
+        ? t('mahjong:ev_panel_hidden_precomputing')
+        : t('mahjong:ev_panel_hidden_ready');
+    }
+    if (!activeCoach) {
+      return loading
+        ? t('mahjong:engine_computing')
+        : (emptyMessage ?? t('mahjong:coach_waiting_turn'));
+    }
+    const parts: string[] = [];
+    if (bestSummaryEv !== null) {
+      const statesVisited = activeCoach.discard_analysis?.states_visited ?? 0;
+      parts.push(
+        statesVisited > 0
+          ? t('mahjong:ev_states_best_summary', {
+              states: statesVisited.toLocaleString(),
+              ev: Math.round(bestSummaryEv).toLocaleString(),
+            })
+          : t('mahjong:ev_best_only_summary', {
+              ev: Math.round(bestSummaryEv).toLocaleString(),
+            }),
+      );
+    } else {
+      parts.push(shantenLabel(activeCoach.shanten));
+    }
+    parts.push(
+      `${isSanma ? t('mahjong:mode_realistic_3p') : t('mahjong:mode_realistic_4p')} · ${t('mahjong:coach_table_aware_badge')}`,
+    );
+    if (activeCoach.is_open) {
+      parts.push(t('mahjong:coach_open_hand_badge'));
+    }
+    if (isSanma && activeCoach.kita_dora > 0) {
+      parts.push(t('mahjong:kita_dora_count', { count: activeCoach.kita_dora }));
+    }
+    if (tablePatternNote) {
+      parts.push(tablePatternNote);
+    }
+    return parts.join(' · ');
+  }, [
+    activeCoach,
+    bestSummaryEv,
+    emptyMessage,
+    isSanma,
+    loading,
+    shantenLabel,
+    showEvPanel,
+    t,
+    tablePatternNote,
+  ]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" aria-busy={loading || undefined}>
+      {/* Unified Header Matching Solo Trainer's `DiscardTablePanel` */}
+      <div className="mb-3 space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex min-w-0 items-center gap-1.5 text-sm font-bold tracking-wide">
+            <span className="truncate">
+              {t('mahjong:btn_what_to_discard')} —{' '}
+              <Term id="ev" showTooltip={settings.glossaryTooltips} />
+            </span>
+            {loading && (
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin opacity-65" aria-hidden="true" />
+            )}
+          </h2>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {showEvPanel &&
+              !activeCoach?.is_open &&
+              onToggleOpenEvStats &&
+              enriched?.candidates.some((c) => c.cand.open_ev_computed) && (
+                <button
+                  type="button"
+                  aria-pressed={settings.showOpenEvStats !== false}
+                  onClick={onToggleOpenEvStats}
+                  title={t('mahjong:open_ev_toggle_tooltip')}
+                  className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+                    settings.showOpenEvStats !== false
+                      ? isLight
+                        ? 'border-teal-600/50 bg-teal-100 text-teal-900'
+                        : 'border-teal-400/55 bg-teal-500/20 text-teal-200'
+                      : 'futari-btn-secondary opacity-75'
+                  }`}
+                >
+                  {t('mahjong:open_ev_toggle_label')}
+                </button>
+              )}
+            {onToggleShowEvPanel && (
               <button
                 type="button"
-                aria-pressed={settings.showOpenEvStats !== false}
-                onClick={onToggleOpenEvStats}
-                title={t('mahjong:open_ev_toggle_tooltip')}
-                className={`cursor-pointer rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
-                  settings.showOpenEvStats !== false
-                    ? isLight
-                      ? 'border-teal-600/50 bg-teal-100 text-teal-900'
-                      : 'border-teal-400/55 bg-teal-500/20 text-teal-200'
-                    : 'futari-btn-secondary opacity-75'
-                }`}
+                onClick={onToggleShowEvPanel}
+                className="futari-btn-secondary shrink-0 px-2 py-1 text-xs"
               >
-                {t('mahjong:open_ev_toggle_label')}
+                {showEvPanel ? t('mahjong:btn_hide_ev') : t('mahjong:btn_show_ev')}
               </button>
             )}
-          {activeCoach && (
-            <span
-              title={tablePatternNote ?? t('mahjong:coach_table_aware_tooltip')}
-              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
-                isLight
-                  ? 'border-indigo-300 bg-indigo-50 text-indigo-900'
-                  : 'border-indigo-400/35 bg-indigo-500/15 text-indigo-200'
-              }`}
-            >
-              {t('mahjong:coach_table_aware_badge')}
-            </span>
-          )}
+          </div>
         </div>
+        <p
+          className={`min-h-[2.25rem] text-[11px] leading-[1.125rem] transition-opacity ${
+            isStale ? 'opacity-45' : 'opacity-70'
+          }`}
+        >
+          {statusSummaryLine}
+        </p>
       </div>
 
-      {!activeCoach && (
-        <p className="rounded-lg border border-white/10 bg-black/10 p-3 text-xs opacity-75">
+      {!showEvPanel ? (
+        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-sm opacity-65">
+          {t('mahjong:ev_panel_hidden')}
+        </div>
+      ) : !activeCoach ? (
+        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-sm opacity-65">
           {loading
             ? t('mahjong:coach_computing')
             : (emptyMessage ?? t('mahjong:coach_waiting_turn'))}
-        </p>
-      )}
-
-      {activeCoach && (
-        <>
-          {/* Table-aware EV live context note */}
-          {tablePatternNote && <div className="text-[11px] opacity-75">{tablePatternNote}</div>}
-
+        </div>
+      ) : (
+        <div
+          className={`min-h-0 flex-1 space-y-2.5 transition-opacity xl:overflow-x-hidden xl:overflow-y-auto xl:pe-1 ${
+            isStale ? 'pointer-events-none select-none opacity-55' : ''
+          }`}
+          style={{ overflowAnchor: 'none', scrollbarGutter: 'stable' }}
+        >
           {/* Opponent Threat Pills */}
           {activeThreats.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1078,29 +1095,33 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
 
           {/* Closed-Hand Full Solo-Parity EV + Safety Table */}
           {!activeCoach.is_open && closedRows.length > 0 && (
-            <div className="overflow-x-auto rounded-xl border border-white/10">
-              <table className="w-full border-collapse text-left text-xs">
+            <div className="overflow-x-auto" dir="ltr">
+              <table className="w-full text-left text-xs tabular-nums">
                 <thead>
-                  <tr
-                    className={`border-b text-[10px] uppercase tracking-wider ${
-                      isLight
-                        ? 'border-slate-300 bg-slate-100/90 text-slate-700'
-                        : 'border-white/10 bg-black/25 text-white/70'
-                    }`}
-                  >
-                    <th className="px-2 py-1.5">{t('mahjong:col_discard')}</th>
-                    <th className="px-1.5 py-1.5 text-center">{t('mahjong:col_grade')}</th>
-                    <th className="px-1.5 py-1.5 text-right">
+                  <tr className="border-b border-[var(--border-subtle)] text-[11px] opacity-70">
+                    <th className="py-1.5 pe-1.5">{t('mahjong:col_discard')}</th>
+                    <th className="py-1.5 pe-1.5">{t('mahjong:col_grade')}</th>
+                    <th className="py-1.5 pe-1.5 text-right">
                       {showOpenEv ? t('mahjong:col_ev_open') : t('mahjong:col_ev')}
                     </th>
-                    <th className="px-1.5 py-1.5 text-right">{t('mahjong:col_win_prob')}</th>
-                    <th className="px-1.5 py-1.5 text-right">{t('mahjong:col_tenpai_prob')}</th>
-                    <th className="px-1.5 py-1.5 text-right">{t('mahjong:col_avg_score')}</th>
-                    <th className="px-1.5 py-1.5 text-right">{t('mahjong:col_deal_in')}</th>
-                    <th className="px-2 py-1.5 text-right">{t('mahjong:col_ukeire')}</th>
+                    <th className="py-1.5 pe-1.5 text-right">
+                      {showOpenEv ? t('mahjong:col_win_prob_open') : t('mahjong:col_win_prob')}
+                    </th>
+                    <th className="py-1.5 pe-1.5 text-right">
+                      {showOpenEv
+                        ? t('mahjong:col_tenpai_prob_open')
+                        : t('mahjong:col_tenpai_prob')}
+                    </th>
+                    <th className="py-1.5 pe-1.5 text-right">
+                      {showOpenEv ? t('mahjong:col_avg_score_open') : t('mahjong:col_avg_score')}
+                    </th>
+                    <th className="py-1.5 pe-1.5 text-right">{t('mahjong:col_deal_in')}</th>
+                    <th className="py-1.5 pe-1">
+                      <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
+                    </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/5">
+                <tbody className="divide-y divide-[var(--border-subtle)]">
                   {closedRows.map((row) => {
                     if (row.kind === 'kita') {
                       const k = row.kita;
@@ -1152,24 +1173,21 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                               )}
                             </button>
                           </td>
-                          <td className="px-1.5 py-1.5 text-center">
-                            <span
-                              className={`inline-block rounded border px-1.5 py-0.5 text-[11px] font-bold ${gradeBadgeClasses(
-                                k.grade,
-                                isLight,
-                              )}`}
-                            >
-                              {GRADE_SYMBOLS[k.grade]}
-                            </span>
+                          <td className="py-1.5 pe-1.5 font-bold">
+                            {k.ev_computed ? GRADE_SYMBOLS[k.grade] : '—'}
                           </td>
-                          <td className="px-1.5 py-1.5 text-right font-mono tabular-nums">
+                          <td className="py-1.5 pe-1.5 text-right font-mono tabular-nums">
                             {k.ev_computed ? (
                               <div>
                                 <div className="font-bold">
                                   {Math.round(k.expected_score).toLocaleString()}
                                 </div>
                                 {k.ev_loss >= 1 && (
-                                  <div className="text-[10px] opacity-65">
+                                  <div
+                                    className={`text-[10px] font-semibold ${
+                                      isLight ? 'text-rose-600' : 'text-rose-400'
+                                    }`}
+                                  >
                                     -{Math.round(k.ev_loss)}
                                   </div>
                                 )}
@@ -1276,24 +1294,21 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                               </span>
                             </button>
                           </td>
-                          <td className="px-1.5 py-1.5 text-center">
-                            <span
-                              className={`inline-block rounded border px-1.5 py-0.5 text-[11px] font-bold ${gradeBadgeClasses(
-                                ak.grade,
-                                isLight,
-                              )}`}
-                            >
-                              {GRADE_SYMBOLS[ak.grade]}
-                            </span>
+                          <td className="py-1.5 pe-1.5 font-bold">
+                            {ak.ev_computed ? GRADE_SYMBOLS[ak.grade] : '—'}
                           </td>
-                          <td className="px-1.5 py-1.5 text-right font-mono tabular-nums">
+                          <td className="py-1.5 pe-1.5 text-right font-mono tabular-nums">
                             {ak.ev_computed ? (
                               <div>
                                 <div className="font-bold">
                                   {Math.round(ak.expected_score).toLocaleString()}
                                 </div>
                                 {ak.ev_loss >= 1 && (
-                                  <div className="text-[10px] opacity-65">
+                                  <div
+                                    className={`text-[10px] font-semibold ${
+                                      isLight ? 'text-rose-600' : 'text-rose-400'
+                                    }`}
+                                  >
                                     -{Math.round(ak.ev_loss)}
                                   </div>
                                 )}
@@ -1463,16 +1478,11 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                           </div>
                         </td>
 
-                        {/* Grade + Furiten badge */}
-                        <td className="px-1.5 py-1.5 text-center">
-                          <div className="inline-flex flex-col items-center gap-0.5">
-                            <span
-                              className={`inline-block rounded border px-1.5 py-0.5 text-[11px] font-bold leading-none ${gradeBadgeClasses(
-                                item.effectiveGrade,
-                                isLight,
-                              )}`}
-                            >
-                              {GRADE_SYMBOLS[item.effectiveGrade]}
+                        {/* Grade + Furiten badge (clean Solo-parity glyph or S{n} when non-EV) */}
+                        <td className="py-1.5 pe-1.5 font-bold">
+                          <div className="inline-flex items-center gap-1">
+                            <span>
+                              {c.ev_computed ? GRADE_SYMBOLS[item.effectiveGrade] : `S${c.shanten}`}
                             </span>
                             {furRisk && (
                               <span
@@ -1500,7 +1510,7 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                         </td>
 
                         {/* EV (+ Riichi/Dama split + Open EV + EV Loss) */}
-                        <td className="px-1.5 py-1.5 text-right font-mono tabular-nums">
+                        <td className="py-1.5 pe-1.5 text-right font-mono tabular-nums">
                           {c.ev_computed ? (
                             <div className="leading-tight">
                               <div className="font-bold">
@@ -1515,7 +1525,7 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                               )}
                               {showOpenEv && c.open_ev_computed && (
                                 <div
-                                  className={`text-[9px] ${
+                                  className={`text-[10px] ${
                                     isLight ? 'text-teal-800' : 'text-teal-300'
                                   }`}
                                 >
@@ -1523,7 +1533,11 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                                 </div>
                               )}
                               {item.effectiveEvLoss >= 1 && (
-                                <div className="text-[9px] opacity-60">
+                                <div
+                                  className={`text-[10px] font-semibold ${
+                                    isLight ? 'text-rose-600' : 'text-rose-400'
+                                  }`}
+                                >
                                   -{Math.round(item.effectiveEvLoss)}
                                 </div>
                               )}
@@ -1632,27 +1646,23 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
 
           {/* Open-Hand Full EV + Safety + Ukeire Table */}
           {activeCoach.is_open && adjustedOpenDiscards.length > 0 && (
-            <div className="overflow-x-auto rounded-xl border border-white/10">
-              <table className="w-full border-collapse text-left text-xs">
+            <div className="overflow-x-auto" dir="ltr">
+              <table className="w-full text-left text-xs tabular-nums">
                 <thead>
-                  <tr
-                    className={`border-b text-[10px] uppercase tracking-wider ${
-                      isLight
-                        ? 'border-slate-300 bg-slate-100/90 text-slate-700'
-                        : 'border-white/10 bg-black/25 text-white/70'
-                    }`}
-                  >
-                    <th className="px-2 py-1.5">{t('mahjong:col_discard')}</th>
-                    <th className="px-1.5 py-1.5 text-center">{t('mahjong:col_grade')}</th>
-                    <th className="px-1.5 py-1.5 text-right">{t('mahjong:col_ev')}</th>
-                    <th className="px-1.5 py-1.5 text-right">{t('mahjong:col_win_prob')}</th>
-                    <th className="px-1.5 py-1.5 text-right">{t('mahjong:col_tenpai_prob')}</th>
-                    <th className="px-1.5 py-1.5 text-right">{t('mahjong:col_avg_score')}</th>
-                    <th className="px-1.5 py-1.5 text-right">{t('mahjong:col_deal_in')}</th>
-                    <th className="px-2 py-1.5 text-right">{t('mahjong:col_ukeire')}</th>
+                  <tr className="border-b border-[var(--border-subtle)] text-[11px] opacity-70">
+                    <th className="py-1.5 pe-1.5">{t('mahjong:col_discard')}</th>
+                    <th className="py-1.5 pe-1.5">{t('mahjong:col_grade')}</th>
+                    <th className="py-1.5 pe-1.5 text-right">{t('mahjong:col_ev')}</th>
+                    <th className="py-1.5 pe-1.5 text-right">{t('mahjong:col_win_prob')}</th>
+                    <th className="py-1.5 pe-1.5 text-right">{t('mahjong:col_tenpai_prob')}</th>
+                    <th className="py-1.5 pe-1.5 text-right">{t('mahjong:col_avg_score')}</th>
+                    <th className="py-1.5 pe-1.5 text-right">{t('mahjong:col_deal_in')}</th>
+                    <th className="py-1.5 pe-1">
+                      <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
+                    </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/5">
+                <tbody className="divide-y divide-[var(--border-subtle)]">
                   {adjustedOpenDiscards.map((row, idx) => {
                     const isPlayed = Boolean(
                       actualPlayedTile &&
@@ -1708,15 +1718,10 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                             )}
                           </div>
                         </td>
-                        <td className="px-1.5 py-1.5 text-center">
-                          <div className="inline-flex flex-col items-center gap-0.5">
-                            <span
-                              className={`inline-block rounded border px-1.5 py-0.5 text-[11px] font-bold leading-none ${gradeBadgeClasses(
-                                row.grade,
-                                isLight,
-                              )}`}
-                            >
-                              {GRADE_SYMBOLS[row.grade]}
+                        <td className="py-1.5 pe-1.5 font-bold">
+                          <div className="inline-flex items-center gap-1">
+                            <span>
+                              {row.ev_computed ? GRADE_SYMBOLS[row.grade] : `S${row.shanten}`}
                             </span>
                             {row.is_furiten && (
                               <span
@@ -1732,14 +1737,18 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                             )}
                           </div>
                         </td>
-                        <td className="px-1.5 py-1.5 text-right font-mono tabular-nums">
+                        <td className="py-1.5 pe-1.5 text-right font-mono tabular-nums">
                           {row.ev_computed ? (
                             <div className="leading-tight">
                               <div className="font-bold">
                                 {Math.round(row.expected_score).toLocaleString()}
                               </div>
                               {row.ev_loss >= 1 && (
-                                <div className="text-[9px] opacity-60">
+                                <div
+                                  className={`text-[10px] font-semibold ${
+                                    isLight ? 'text-rose-600' : 'text-rose-400'
+                                  }`}
+                                >
                                   -{Math.round(row.ev_loss)}
                                 </div>
                               )}
@@ -1848,7 +1857,7 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
                 </div>
               </div>
             )}
-        </>
+        </div>
       )}
     </div>
   );
