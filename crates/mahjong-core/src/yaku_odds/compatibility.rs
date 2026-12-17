@@ -9,6 +9,7 @@ pub(super) fn is_yakuman(y: Yaku) -> bool {
     matches!(
         y,
         Yaku::Tenhou
+            | Yaku::Chiihou
             | Yaku::KokushiMusou
             | Yaku::Kokushi13Wait
             | Yaku::Suuankou
@@ -68,7 +69,16 @@ pub fn check_yaku_compatibility(
     // 3. Situational rules & Ron/Tsumo requirements
     let allow_ron = options.ev_model == EvModel::Realistic4p && options.realistic_ron;
     // Rollouts start after Turn-1 discard and never call Ankan, so these yaku are unreachable.
-    if has_any(&uniq, &[Yaku::Sankantsu, Yaku::Suukantsu, Yaku::Tenhou]) {
+    if has_any(
+        &uniq,
+        &[
+            Yaku::Sankantsu,
+            Yaku::Suukantsu,
+            Yaku::Tenhou,
+            Yaku::Chiihou,
+            Yaku::Chankan,
+        ],
+    ) {
         return Err("yaku_unreachable_in_rollout".to_string());
     }
     if has_yaku(&uniq, Yaku::RinshanKaihou) {

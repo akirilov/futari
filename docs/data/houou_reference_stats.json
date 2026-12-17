@@ -39,9 +39,35 @@
       "turn_9_first_dama_bad_wait_win_rate_approx": 0.5
     },
     "average_hand_values_pts": {
-      "non_dealer_open_avg_approx": 3800,
+      "non_dealer_open_avg_approx": 3788,
       "non_dealer_riichi_avg_range": [6500, 6650],
-      "dealer_riichi_avg_range": [8700, 9700]
+      "dealer_riichi_avg_range": [8700, 9700],
+      "open_to_riichi_value_ratio": 0.5696
+    },
+    "open_hand_metrics": {
+      "source_note": "Published Tenhou Houou 4P (2016-2020) open-call tenpai and Riichi-defense statistics (NPMahjong / Houou log analyses)",
+      "overall_call_rate_range": [0.314, 0.365],
+      "overall_call_rate_median": 0.339,
+      "tenpai_prob_by_calls_and_turn": {
+        "turn_6": { "1_call": 0.158, "2_calls": 0.409, "3_calls": 0.834 },
+        "turn_8": { "1_call": 0.268, "2_calls": 0.533, "3_calls": 0.885 },
+        "turn_12": { "1_call": 0.458, "2_calls": 0.690, "3_calls": 0.919 }
+      },
+      "deal_in_rate_facing_riichi_by_own_calls": {
+        "0_calls": 0.083,
+        "2_calls": 0.147,
+        "delta_0_to_2_calls": 0.064
+      },
+      "futari_k_open_default_4p": {
+        "formula": "k_dama - p_tenpai_T8(m) * (3788 / 6650) * (k_dama - k_riichi)",
+        "1_call": 2.878,
+        "2_calls": 2.757,
+        "3_calls": 2.597
+      },
+      "futari_hand_shrinkage_penalty_pts": {
+        "anchor_derivation": "0.43 (3-opp Riichi exposure) * 0.064 (deal-in jump) * 7481 (weighted Riichi payout) = 206 pts Riichi + ~94 pts non-Riichi open threat ~= 300 pts at 2 calls",
+        "cumulative_by_open_melds": [0, 120, 300, 520, 780]
+      }
     },
     "oya_vs_ko": {
       "source_note": "2.5M-hanchan Tenhou Houou Riichi dataset & Houou seat-level win-rate aggregates",

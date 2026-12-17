@@ -3,6 +3,7 @@
 use super::furiten::{
     estimate_1shanten_furiten_prob_with_melds, is_tenpai_furiten_with_melds, root_tegawari_budget,
 };
+use super::open::{CallEvalOptions, OpenEvSolver};
 use super::solver::EvSolver;
 use super::{
     AnkanAnalysis, AssistGrade, DiscardAnalysis, EvOptions, HandAnalysisResult, KitaAnalysis,
@@ -183,6 +184,45 @@ pub fn analyze_discards_full(
             0.0
         };
 
+        // Optional call-enabled open-hand EV alongside closed EV (Realistic mode only; never Classic Solo)
+        let (open_ev_computed, open_ev_val, open_wp_val, open_tp_val, open_avg_val) = if solver
+            .is_realistic()
+            && options.compute_open_ev
+            && locked_ankans.is_empty()
+            && allow_ev
+            && sh13 <= super::DEFAULT_MAX_OPEN_SHANTEN
+            && !solver.is_cancelled()
+        {
+            let mut vis_open = *visible_outside;
+            vis_open[disc.kind as usize] = vis_open[disc.kind as usize].saturating_add(1).min(4);
+            let vis_aka_open = visible_akadora | disc.akadora_bit();
+            let open_opts = CallEvalOptions::default();
+            let mut open_solver = OpenEvSolver::new(
+                rules,
+                options,
+                &open_opts,
+                dora_indicators,
+                &vis_open,
+                vis_aka_open,
+                clamped_kita,
+                0,
+                cancel,
+            );
+            let ovec =
+                open_solver.eval_hand_open(h13, &[], sh13, cand_discarded_mask, clamped_kita);
+            let ote = ovec[rem_draws];
+            let oev = ote.expected_score as f64;
+            let owp = ote.win_prob as f64;
+            let oavg = if owp > 1e-9 {
+                (oev / owp).max(0.0)
+            } else {
+                0.0
+            };
+            (true, oev, owp, ote.tenpai_prob as f64, oavg)
+        } else {
+            (false, 0.0, 0.0, 0.0, 0.0)
+        };
+
         candidates.push(DiscardAnalysis {
             discard: disc,
             shanten: sh13,
@@ -197,6 +237,11 @@ pub fn analyze_discards_full(
             avg_win_score,
             ev_loss: 0.0,
             grade: AssistGrade::Optimal,
+            open_ev_computed,
+            open_expected_score: open_ev_val,
+            open_win_prob: open_wp_val,
+            open_tenpai_prob: open_tp_val,
+            open_avg_win_score: open_avg_val,
         });
     }
 
@@ -274,7 +319,9 @@ pub fn analyze_discards_full(
                             is_ippatsu: false,
                             is_haitei: false,
                             is_rinshan: true,
+                            is_chankan: false,
                             is_tenhou: false,
+                            is_chiihou: false,
                             dora: dora_k,
                             akadora: aka_cnt,
                             uradora: 0,
@@ -447,7 +494,9 @@ pub fn analyze_discards_full(
                                 is_ippatsu: false,
                                 is_haitei: false,
                                 is_rinshan: true,
+                                is_chankan: false,
                                 is_tenhou: false,
+                                is_chiihou: false,
                                 dora: dora_a,
                                 akadora: aka_cnt,
                                 uradora: 0,

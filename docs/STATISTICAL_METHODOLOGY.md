@@ -243,20 +243,45 @@ To guarantee monotone dominance across candidate discards (e.g., cutting an isol
 
 ---
 
-## 6. Known Modeling Scope & Deliberate Simplifications
+## 6. Open-Meld Scoring, Open-Hand EV & Call Judgment (`meld.rs`, `scoring.rs`, `ev/open.rs`)
 
-Futari is currently a **solo training solver** (no simulated opponent hands or live table discards yet). Accordingly, the following effects are intentionally **not** modeled in Realistic Mode:
+Phase 1 of the multi-player engine extends `mahjong-core` to score and evaluate open hands (`Chi`, `Pon`, `Daiminkan`, `Kakan`, plus closed `Ankan`) under 4P and 3P Sanma rules while keeping **Classic Solo (`EvModel::Solo`)** completely isolated.
 
-1. **Opponent Deal-In Risk & Push/Fold:** Realistic Mode measures offensive hand EV (accounting for opponent folding and opponent-win round cutoffs), not expected deal-in loss against an opposing Riichi or open hand.
-2. **Opponent Kandora / Kan-Uradora Risk on Ankan:** Because Realistic Mode models only *your* hand's expected payout and not opponent deal-in or opponent-Tsumo payouts, flipping a Kandora carries no defensive penalty in the solver. In real 4P/3P Mahjong, calling Ankan early (e.g., at 2-shanten or with a cheap hand) also buffs 2–3 opponents' hands and can be -EV overall; treat marginal non-tenpai Ankan recommendations in Realistic Mode with appropriate defensive caution until the multi-player engine models opponent Kandora risk.
-3. **Open Calls (`Chii`, `Pon`, `Daiminkan`, `Kakan`):** All EV and Yaku Odds calculations assume closed (*menzen*) play (supporting 3P Kita and closed Ankan only).
-4. **Opponent Ron on Kita & Kokushi Chankan on Ankan:** Ignored in the EV solver. Even regular Chankan accounts for only ~0.05% of wins on Tenhou (and Kokushi Chankan on an Ankan is orders of magnitude rarer), so its solo EV impact is negligible.
-5. **Honba Counters & Riichi Stick Carryover (`Kyoutaku`):** Hand scoring assumes `0` honba and `0` prior table Riichi sticks.
-6. **3P Oya vs. Ko Calibration:** 4P applies exact mean-preserving Oya/Ko calibration (`realistic_seat_adjustments`), while 3P Sanma remains seat-agnostic until verified 3P Houou Oya/Ko splits are available.
+### 6.1 Exact Open-Meld Rules & Scoring (`meld.rs`, `scoring.rs`)
+- **Open vs. Closed Status:** `Chi`, `Pon`, `Daiminkan`, and `Kakan` set `is_open = true`; only `Ankan` preserves closed (*menzen*) status.
+- **Yaku & Kuisagari:** Opening a hand disables closed-only yaku (`MenzenTsumo`, `Riichi`, `DoubleRiichi`, `Ippatsu`, `Pinfu`, `Iipeikou`, `Ryanpeikou`, `Chiitoitsu`, `Kokushi`, `Chuuren`, `Suuankou`), applies `-1` han *kuisagari* to `SanshokuDoujun`, `Ittsu`, `Chanta`, `Junchan`, `Honitsu`, and `Chinitsu`, gates open `Tanyao` on `rules.kuitan`, and rejects yakunashi open wins (`score_hand_with_melds` returns `None`, contributing `0` win probability/EV on normal turns).
+- **Fu & Swap-Calling (`Kuikae`):** Open triplets award `+2`/`+4` fu, open Kans `+8`/`+16` fu, and any 0-extra-fu open Ron applies the standard Japanese `30`-fu *kuipinfu* floor. `CalledMeld::kuikae_forbidden_mask` enforces exact Mahjong Soul / Tenhou swap-calling restrictions (forbidding same-tile discard after `Pon`/`Chi` and suji-swap discards on ryanmen `Chi`) whenever `rules.kuikae_allowed == false`.
+
+### 6.2 Probability-Conserving Opponent Call Offers (`ev/open.rs`)
+Inside `OpenEvSolver::eval_hand_open`, each turn runs a 4-substep Bellman transition (`Shimocha Pon → Toimen Pon → Kamicha Pon/Chi → Self Draw` in 4P; `Shimocha Pon → Kamicha Pon → Self Draw` with no `Chi` in 3P Sanma). Because every opponent discards exactly one tile per turn, the probability that an opponent's discard is unseen tile kind $k$ is modeled by the exact probability-conserving normalized distribution using our published Houou tile-class weights $w_{\text{ron}}(k)$:
+$$p_{\text{opp}}(k) = \frac{\text{wall}[k] \cdot w_{\text{ron}}(k)}{\sum_{j=0}^{33} \text{wall}[j] \cdot w_{\text{ron}}(j)}, \qquad \sum_{k=0}^{33} p_{\text{opp}}(k) = 1$$
+At each substep, a call is taken if and only if its post-call continuation beats passing (`max(call_ev, pass_ev)`), guaranteeing probability conservation and monotonicity with zero arbitrary discard-rate scaling constants.
+
+### 6.3 Multi-Meld Open-Tenpai Ron Multiplier (`effective_k_open`)
+Opponents fold progressively tighter as visible open melds raise perceived tenpai probability, moderated by open hands' lower average value relative to Riichi. Anchored to published Tenhou Houou 4P (2016–2020) Turn-8 open-hand tenpai probabilities (`HOUOU_OPEN_TENPAI_PROB_T8 = [0.0, 0.268, 0.533, 0.885, 0.950]`) and the non-dealer open-to-Riichi average win value ratio (`HOUOU_OPEN_TO_RIICHI_VALUE_RATIO = 3788 / 6650 ≈ 0.570`):
+$$k_{\text{open}}(m) = k_{\text{dama}} - p_{\text{tenpai,T8}}(m) \cdot \frac{3788}{6650} \cdot \max(0,\, k_{\text{dama}} - k_{\text{riichi}})$$
+At 4P defaults (`k_dama = 3.0`, `k_riichi = 2.2`), this yields `k_open = 2.88` (1 call, `65.3%` Ron), `2.76` (2 calls, `63.8%` Ron), and `2.60` (3 calls, `61.5%` Ron). In 3P Sanma, both `k_dama` and `k_riichi` apply the standard `2/3` two-opponent scaling first.
+
+### 6.4 Hand-Shrinkage Defense Penalty (`DEFAULT_OPEN_CALL_SHRINKAGE_PENALTY`)
+When evaluating `Pass` vs. `Call` in `evaluate_call_decision`, opening/shrinking the closed hand (`13 → 10 → 7 → 4 → 1` tiles) reduces defensive safe-tile buffer. Anchored to published Tenhou Houou 4P (2016–2020) Riichi-defense deal-in rates (`8.3%` at 0 calls vs. `14.7%` at 2 calls, `+6.4%` delta), 3-opponent Riichi exposure (`~43%` from `~18.5%` per-player Riichi rate), and weighted Houou Riichi deal-in cost (`0.75 × 6650 + 0.25 × 9975 ≈ 7481 pts`):
+$$\Delta\text{Loss}_{\text{Riichi},\,0\to 2} = 0.43 \times (0.147 - 0.083) \times 7481 \approx 206\text{ pts}$$
+Adding non-Riichi opponent open-hand threat (`~33%` call rate, `~4260` weighted payout, `~94 pts`) yields `~300 pts` cumulative at 2 calls. Reflecting Houou findings that 1 call preserves most defensive flexibility while 2–4 calls sharply deplete safe tiles, Futari uses the convex cumulative curve `[0, 120, 300, 520, 780]` pts (marginal `120 / 180 / 220 / 260`). The penalty is reported separately (`net_ev = raw_ev - defense_penalty`) and overridable via `CallEvalOptions::defense_penalty_override` so live table safety models (`safety.rs`) can substitute exact threat-based defense costs.
 
 ---
 
-## 7. Quick Reference: All Statistical Constants
+## 7. Known Modeling Scope & Deliberate Simplifications
+
+While the Phase 1 open-meld solver is now active in `mahjong-core`, the following multi-player effects remain outside solo Realistic Mode until subsequent phases (`safety.rs`, `game4p.rs`, `bot.rs`) land:
+
+1. **Opponent Deal-In Risk & Push/Fold:** Solo Realistic Mode measures offensive hand EV (accounting for opponent folding and opponent-win round cutoffs), not live per-tile deal-in loss against an opposing Riichi or open hand (`safety.rs` Phase 2).
+2. **Opponent Kandora / Kan-Uradora Risk on Ankan:** Because Realistic Mode models only *your* hand's expected payout and not opponent deal-in or opponent-Tsumo payouts, flipping a Kandora carries no defensive penalty in the solver.
+3. **Solo Yaku Odds (`yaku_odds`):** Still models closed (*menzen*) play (plus 3P Kita).
+4. **Honba Counters & Riichi Stick Carryover (`Kyoutaku`):** Solo EV hand scoring assumes `0` honba and `0` prior table Riichi sticks.
+5. **3P Oya vs. Ko Calibration:** 4P applies exact mean-preserving Oya/Ko calibration (`realistic_seat_adjustments`), while 3P Sanma remains seat-agnostic until verified 3P Houou Oya/Ko splits are available.
+
+---
+
+## 8. Quick Reference: All Statistical Constants
 
 | Symbol | Default | File | Purpose |
 | --- | --- | --- | --- |
@@ -271,3 +296,6 @@ Futari is currently a **solo training solver** (no simulated opponent hands or l
 | `wait_ron_weight` | `0.80 / 0.95 / 1.08 / 1.35 / 1.45 / 1.75` | `crates/mahjong-core/src/ev/calibration.rs` | Houou tile-class relative Ron multipliers (`4–6`, `3/7`, `2/8`, `1/9`, value honors, guest winds) |
 | `DEFAULT_FURITEN_K` | `3.0` | `crates/mahjong-core/src/ev/calibration.rs` | Heuristic opponent draw factor for optional Classic Solo furiten penalty |
 | `MAX_DAMA_TEGAWARI_DEPTH` | `2` | `crates/mahjong-core/src/ev/dama_dp.rs` | Max tenpai-to-tenpai tegawari swaps modeled inside `eval_dama_dp` |
+| `HOUOU_OPEN_TENPAI_PROB_T8` | `[0.0, 0.268, 0.533, 0.885, 0.950]` | `crates/mahjong-core/src/ev/open.rs` | Published Houou Turn-8 open-hand tenpai probability by open meld count (`0..=4`) |
+| `HOUOU_OPEN_TO_RIICHI_VALUE_RATIO` | `3788 / 6650` (`0.5696`) | `crates/mahjong-core/src/ev/open.rs` | Published Houou non-dealer open vs. Riichi average payout ratio used in `effective_k_open` |
+| `DEFAULT_OPEN_CALL_SHRINKAGE_PENALTY` | `[0, 120, 300, 520, 780]` pts | `crates/mahjong-core/src/ev/open.rs` | Cumulative convex hand-shrinkage defense penalty anchored to published Houou `0→2` call Riichi deal-in jump (`8.3%→14.7%`) |

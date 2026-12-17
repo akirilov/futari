@@ -2,6 +2,7 @@
 //! Chuuren Poutou, all Yakuman/double-Yakuman variants) and hypergeometric expected score
 //! over unknown dora indicators (Uradora + unflipped Kandora).
 
+use crate::meld::CalledMeld;
 use crate::rules::Rules;
 use crate::tile::{
     indicator_to_dora_for, is_dragon, is_green_tile, is_honor, is_simple, is_terminal,
@@ -22,6 +23,7 @@ pub enum Yaku {
     Haitei,
     Houtei,
     RinshanKaihou,
+    Chankan,
     Pinfu,
     Tanyao,
     Iipeikou,
@@ -46,6 +48,7 @@ pub enum Yaku {
     Chinitsu,
     // Yakuman
     Tenhou,
+    Chiihou,
     KokushiMusou,
     Kokushi13Wait,
     Suuankou,
@@ -61,7 +64,7 @@ pub enum Yaku {
     JunseiChuuren,
 }
 
-pub const NUM_YAKU: usize = 43;
+pub const NUM_YAKU: usize = 45;
 
 pub const ALL_YAKU: [Yaku; NUM_YAKU] = [
     Yaku::MenzenTsumo,
@@ -71,6 +74,7 @@ pub const ALL_YAKU: [Yaku; NUM_YAKU] = [
     Yaku::Haitei,
     Yaku::Houtei,
     Yaku::RinshanKaihou,
+    Yaku::Chankan,
     Yaku::Pinfu,
     Yaku::Tanyao,
     Yaku::Iipeikou,
@@ -94,6 +98,7 @@ pub const ALL_YAKU: [Yaku; NUM_YAKU] = [
     Yaku::Ryanpeikou,
     Yaku::Chinitsu,
     Yaku::Tenhou,
+    Yaku::Chiihou,
     Yaku::KokushiMusou,
     Yaku::Kokushi13Wait,
     Yaku::Suuankou,
@@ -129,17 +134,21 @@ pub enum LimitTier {
     MultiYakuman,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WinContext {
     pub win_tile: u8,
-    /// True for self-drawn Tsumo; false for closed-hand Ron.
+    /// True for self-drawn Tsumo; false for Ron.
     pub is_tsumo: bool,
     pub is_riichi: bool,
     pub is_double_riichi: bool,
     pub is_ippatsu: bool,
     pub is_haitei: bool,
     pub is_rinshan: bool,
+    /// True for Chankan (robbing a Kakan, or Kokushi robbing an Ankan).
+    pub is_chankan: bool,
     pub is_tenhou: bool,
+    /// True for Chiihou (non-dealer first-draw Tsumo before any calls).
+    pub is_chiihou: bool,
     /// Number of visible dora hits in hand (excluding akadora, uradora, and kita_dora)
     pub dora: u8,
     /// Number of red fives in hand (0..=3 in 4P, 0..=2 in 3P)
@@ -189,12 +198,32 @@ pub struct ScoreResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Meld {
-    /// Sequence starting at tile `start` (start, start+1, start+2)
+    /// Closed sequence starting at tile `start` (start, start+1, start+2)
     Seq(u8),
+    /// Open called sequence (Chi) starting at tile `start`
+    OpenSeq(u8),
     /// Closed triplet of tile `kind`
     Trip(u8),
+    /// Open called triplet (Pon) of tile `kind`
+    OpenTrip(u8),
     /// Closed kan (Ankan) of tile `kind` (4 copies locked as a closed quad)
     Ankan(u8),
+    /// Open kan (Daiminkan or Kakan) of tile `kind` (4 copies locked as an open quad)
+    OpenKan(u8),
+}
+
+impl Meld {
+    #[inline]
+    fn from_called(cm: CalledMeld) -> Self {
+        match cm {
+            CalledMeld::Chi { start, .. } => Meld::OpenSeq(start),
+            CalledMeld::Pon { tile, .. } => Meld::OpenTrip(tile),
+            CalledMeld::Daiminkan { tile, .. } | CalledMeld::Kakan { tile, .. } => {
+                Meld::OpenKan(tile)
+            }
+            CalledMeld::Ankan { tile, .. } => Meld::Ankan(tile),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,6 +378,23 @@ pub const fn points_from_han_fu(
     points_from_han_fu_with_win_type(han, fu, yakuman_mult, rules, true)
 }
 
+/// Counts visible dora hits in a hand including any called melds (Chi, Pon, Daiminkan,
+/// Kakan, Ankan), honoring 3P `1m -> 9m` wrapping and extracted Kita (North) tiles.
+#[inline]
+pub fn count_dora_for_with_melds(
+    closed_counts: &[u8; NUM_TILES],
+    called_melds: &[CalledMeld],
+    dora_indicators: &[u8],
+    sanma: bool,
+    kita_dora: u8,
+) -> u8 {
+    let mut total = count_dora_for(closed_counts, dora_indicators, sanma, kita_dora);
+    for m in called_melds {
+        total = total.saturating_add(m.dora_hits(dora_indicators, sanma));
+    }
+    total
+}
+
 /// Counts visible dora hits in a hand including any locked Ankan quads (all 4 copies count),
 /// honoring 3P `1m -> 9m` wrapping and extracted Kita (North) tiles when `3z` (West) is an indicator.
 #[inline]
@@ -458,13 +504,19 @@ fn check_chuuren(counts: &[u8; NUM_TILES], win_tile: usize) -> Option<bool> {
 }
 
 /// Appends situational yaku (Menzen Tsumo, Riichi/Double Riichi, Ippatsu, Haitei/Houtei,
-/// Rinshan Kaihou), enforcing Riichi mutual-exclusion rules (`is_rinshan` excludes `is_ippatsu`
-/// and `is_haitei`).
-fn append_situational_yaku(ctx: &WinContext, rules: &Rules, yaku: &mut Vec<YakuEntry>) -> u8 {
+/// Rinshan Kaihou, Chankan), enforcing open-hand and mutual-exclusion rules (`is_rinshan`
+/// excludes `is_ippatsu`, `is_haitei`, and `is_chankan`; `is_chankan` excludes `is_haitei`).
+fn append_situational_yaku(
+    ctx: &WinContext,
+    rules: &Rules,
+    is_open: bool,
+    yaku: &mut Vec<YakuEntry>,
+) -> u8 {
     let mut han = 0u8;
     let is_rinshan = ctx.is_rinshan && ctx.is_tsumo;
+    let is_chankan = ctx.is_chankan && !ctx.is_tsumo && !is_rinshan;
 
-    if ctx.is_tsumo {
+    if ctx.is_tsumo && !is_open {
         yaku.push(YakuEntry {
             yaku: Yaku::MenzenTsumo,
             han: 1,
@@ -472,7 +524,7 @@ fn append_situational_yaku(ctx: &WinContext, rules: &Rules, yaku: &mut Vec<YakuE
         han += 1;
     }
 
-    if ctx.is_riichi {
+    if ctx.is_riichi && !is_open {
         if ctx.is_double_riichi && rules.double_riichi {
             yaku.push(YakuEntry {
                 yaku: Yaku::DoubleRiichi,
@@ -496,8 +548,8 @@ fn append_situational_yaku(ctx: &WinContext, rules: &Rules, yaku: &mut Vec<YakuE
         }
     }
 
-    // Haitei (last live-wall draw) and Rinshan (dead-wall replacement) are mutually exclusive.
-    if ctx.is_haitei && rules.haitei && !is_rinshan {
+    // Haitei/Houtei, Rinshan, and Chankan are mutually exclusive.
+    if ctx.is_haitei && rules.haitei && !is_rinshan && !is_chankan {
         yaku.push(YakuEntry {
             yaku: if ctx.is_tsumo {
                 Yaku::Haitei
@@ -517,19 +569,30 @@ fn append_situational_yaku(ctx: &WinContext, rules: &Rules, yaku: &mut Vec<YakuE
         han += 1;
     }
 
+    if is_chankan {
+        yaku.push(YakuEntry {
+            yaku: Yaku::Chankan,
+            han: 1,
+        });
+        han += 1;
+    }
+
     han
 }
 
-/// Enumerates all valid `(4 - ankans.len())`-meld + 1-pair decompositions of the active closed
-/// hand tiles, appending `Meld::Ankan` for each locked closed kan.
-fn decompose_standard_with_ankans(counts: &[u8; NUM_TILES], ankans: &[u8]) -> Vec<([Meld; 4], u8)> {
-    let need_melds = 4usize.saturating_sub(ankans.len().min(4));
+/// Enumerates all valid `(4 - locked_melds.len())`-meld + 1-pair decompositions of the active
+/// closed hand tiles, appending the converted `locked_melds`.
+fn decompose_standard_with_locked(
+    counts: &[u8; NUM_TILES],
+    locked_melds: &[Meld],
+) -> Vec<([Meld; 4], u8)> {
+    let need_melds = 4usize.saturating_sub(locked_melds.len().min(4));
 
     fn extract_melds(
         c: &mut [u8; NUM_TILES],
         start: usize,
         need_melds: usize,
-        ankans: &[u8],
+        locked_melds: &[Meld],
         melds: &mut Vec<Meld>,
         pair: u8,
         out: &mut Vec<([Meld; 4], u8)>,
@@ -544,8 +607,8 @@ fn decompose_standard_with_ankans(counts: &[u8; NUM_TILES], ankans: &[u8]) -> Ve
                 for (idx, &m) in melds.iter().enumerate() {
                     full[idx] = m;
                 }
-                for (idx, &ak) in ankans.iter().take(4 - need_melds).enumerate() {
-                    full[need_melds + idx] = Meld::Ankan(ak);
+                for (idx, &lm) in locked_melds.iter().take(4 - need_melds).enumerate() {
+                    full[need_melds + idx] = lm;
                 }
                 out.push((full, pair));
             }
@@ -558,7 +621,7 @@ fn decompose_standard_with_ankans(counts: &[u8; NUM_TILES], ankans: &[u8]) -> Ve
         if c[i] >= 3 {
             c[i] -= 3;
             melds.push(Meld::Trip(i as u8));
-            extract_melds(c, i, need_melds, ankans, melds, pair, out);
+            extract_melds(c, i, need_melds, locked_melds, melds, pair, out);
             melds.pop();
             c[i] += 3;
         }
@@ -568,7 +631,7 @@ fn decompose_standard_with_ankans(counts: &[u8; NUM_TILES], ankans: &[u8]) -> Ve
             c[i + 1] -= 1;
             c[i + 2] -= 1;
             melds.push(Meld::Seq(i as u8));
-            extract_melds(c, i, need_melds, ankans, melds, pair, out);
+            extract_melds(c, i, need_melds, locked_melds, melds, pair, out);
             melds.pop();
             c[i] += 1;
             c[i + 1] += 1;
@@ -584,11 +647,30 @@ fn decompose_standard_with_ankans(counts: &[u8; NUM_TILES], ankans: &[u8]) -> Ve
         if c[p] >= 2 {
             c[p] -= 2;
             melds.clear();
-            extract_melds(&mut c, 0, need_melds, ankans, &mut melds, p as u8, &mut out);
+            extract_melds(
+                &mut c,
+                0,
+                need_melds,
+                locked_melds,
+                &mut melds,
+                p as u8,
+                &mut out,
+            );
             c[p] += 2;
         }
     }
     out
+}
+
+/// Enumerates all valid `(4 - ankans.len())`-meld + 1-pair decompositions of the active closed
+/// hand tiles, appending `Meld::Ankan` for each locked closed kan.
+fn decompose_standard_with_ankans(counts: &[u8; NUM_TILES], ankans: &[u8]) -> Vec<([Meld; 4], u8)> {
+    let mut locked = [Meld::Ankan(0); 4];
+    let n = ankans.len().min(4);
+    for (idx, &ak) in ankans.iter().take(n).enumerate() {
+        locked[idx] = Meld::Ankan(ak);
+    }
+    decompose_standard_with_locked(counts, &locked[..n])
 }
 
 /// Checks strict Tenhou / Mahjong Soul Riichi Okuri-kan (Ankan while Riichi-locked) legality:
@@ -669,10 +751,24 @@ pub fn is_valid_riichi_ankan(
 
 /// Validates whether `Tenhou` is legally eligible (dealer first-draw Tsumo before any calls/Riichi/Kita/Rinshan).
 #[inline]
-fn is_valid_tenhou(ctx: &WinContext, rules: &Rules) -> bool {
+fn is_valid_tenhou(ctx: &WinContext, rules: &Rules, called_melds_empty: bool) -> bool {
     ctx.is_tenhou
         && ctx.is_tsumo
         && rules.is_dealer()
+        && called_melds_empty
+        && !ctx.is_riichi
+        && !ctx.is_rinshan
+        && ctx.ankan_count == 0
+        && (!rules.kita_enabled() || ctx.kita_dora == 0)
+}
+
+/// Validates whether `Chiihou` is legally eligible (non-dealer first-draw Tsumo before any calls/Riichi/Kita/Rinshan).
+#[inline]
+fn is_valid_chiihou(ctx: &WinContext, rules: &Rules, called_melds_empty: bool) -> bool {
+    ctx.is_chiihou
+        && ctx.is_tsumo
+        && !rules.is_dealer()
+        && called_melds_empty
         && !ctx.is_riichi
         && !ctx.is_rinshan
         && ctx.ankan_count == 0
@@ -700,13 +796,19 @@ fn score_chiitoitsu(
         return None;
     }
 
-    // Check yakuman eligible on 7 pairs: Tenhou (Tsumo-only), Tsuuiisou
+    // Check yakuman eligible on 7 pairs: Tenhou/Chiihou (Tsumo-only), Tsuuiisou
     let mut yakuman_yaku = Vec::new();
     let mut yakuman_mult = 0u8;
 
-    if is_valid_tenhou(ctx, rules) {
+    if is_valid_tenhou(ctx, rules, true) {
         yakuman_yaku.push(YakuEntry {
             yaku: Yaku::Tenhou,
+            han: 13,
+        });
+        yakuman_mult += 1;
+    } else if is_valid_chiihou(ctx, rules, true) {
+        yakuman_yaku.push(YakuEntry {
+            yaku: Yaku::Chiihou,
             han: 13,
         });
         yakuman_mult += 1;
@@ -738,7 +840,7 @@ fn score_chiitoitsu(
     }
 
     let mut yaku = Vec::with_capacity(8);
-    let mut han = append_situational_yaku(ctx, rules, &mut yaku);
+    let mut han = append_situational_yaku(ctx, rules, false, &mut yaku);
 
     yaku.push(YakuEntry {
         yaku: Yaku::Chiitoitsu,
@@ -817,11 +919,14 @@ fn score_chiitoitsu(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn score_standard_decomp(
     counts: &[u8; NUM_TILES],
     melds: &[Meld; 4],
     pair: u8,
     wait: WaitKind,
+    is_open: bool,
+    called_melds_empty: bool,
     ctx: &WinContext,
     rules: &Rules,
 ) -> Option<ScoreResult> {
@@ -831,15 +936,22 @@ fn score_standard_decomp(
     let mut yakuman_yaku = Vec::new();
     let mut yakuman_mult = 0u8;
 
-    if is_valid_tenhou(ctx, rules) {
+    if is_valid_tenhou(ctx, rules, called_melds_empty) {
         yakuman_yaku.push(YakuEntry {
             yaku: Yaku::Tenhou,
+            han: 13,
+        });
+        yakuman_mult += 1;
+    } else if is_valid_chiihou(ctx, rules, called_melds_empty) {
+        yakuman_yaku.push(YakuEntry {
+            yaku: Yaku::Chiihou,
             han: 13,
         });
         yakuman_mult += 1;
     }
 
     let mut trip_count = 0u8;
+    let mut closed_meld_trips = 0u8;
     let mut kan_count = 0u8;
     let mut dragon_trips = 0u8;
     let mut wind_trips = 0u8;
@@ -847,6 +959,7 @@ fn score_standard_decomp(
         match m {
             Meld::Trip(k) | Meld::Ankan(k) => {
                 trip_count += 1;
+                closed_meld_trips += 1;
                 if matches!(m, Meld::Ankan(_)) {
                     kan_count += 1;
                 }
@@ -858,18 +971,31 @@ fn score_standard_decomp(
                     wind_trips += 1;
                 }
             }
-            Meld::Seq(_) => {}
+            Meld::OpenTrip(k) | Meld::OpenKan(k) => {
+                trip_count += 1;
+                if matches!(m, Meld::OpenKan(_)) {
+                    kan_count += 1;
+                }
+                let ku = k as usize;
+                if is_dragon(ku) {
+                    dragon_trips += 1;
+                }
+                if is_wind(ku) {
+                    wind_trips += 1;
+                }
+            }
+            Meld::Seq(_) | Meld::OpenSeq(_) => {}
         }
     }
 
-    // On closed Ron completing a shanpon pair, that winning triplet is treated as open.
+    // On Ron completing a closed shanpon pair, that winning triplet is treated as open.
     let closed_trip_count = if !ctx.is_tsumo && wait == WaitKind::Shanpon {
-        trip_count.saturating_sub(1)
+        closed_meld_trips.saturating_sub(1)
     } else {
-        trip_count
+        closed_meld_trips
     };
 
-    // Suukantsu (4 Kans — Yakuman)
+    // Suukantsu (4 Kans — Yakuman, open or closed)
     if kan_count == 4 {
         yakuman_yaku.push(YakuEntry {
             yaku: Yaku::Suukantsu,
@@ -878,14 +1004,14 @@ fn score_standard_decomp(
         yakuman_mult += 1;
     }
 
-    // Suuankou / Suuankou Tanki
-    if trip_count == 4 && wait == WaitKind::Tanki {
+    // Suuankou / Suuankou Tanki (strictly closed: all 4 triplets must be closed Trip/Ankan)
+    if !is_open && closed_meld_trips == 4 && wait == WaitKind::Tanki {
         yakuman_yaku.push(YakuEntry {
             yaku: Yaku::SuuankouTanki,
             han: 13 * double_val,
         });
         yakuman_mult += double_val;
-    } else if closed_trip_count == 4 {
+    } else if !is_open && closed_trip_count == 4 {
         yakuman_yaku.push(YakuEntry {
             yaku: Yaku::Suuankou,
             han: 13,
@@ -939,7 +1065,7 @@ fn score_standard_decomp(
         yakuman_mult += 1;
     }
 
-    if kan_count == 0 {
+    if !is_open && kan_count == 0 {
         if let Some(is_junsei) = check_chuuren(counts, ctx.win_tile as usize) {
             if is_junsei {
                 yakuman_yaku.push(YakuEntry {
@@ -982,11 +1108,11 @@ fn score_standard_decomp(
     let seat_wind_kind = rules.seat_wind.tile_kind();
     let pair_u = pair as usize;
 
-    han += append_situational_yaku(ctx, rules, &mut yaku);
+    han += append_situational_yaku(ctx, rules, is_open, &mut yaku);
 
-    // Pinfu
+    // Pinfu (closed-only)
     let is_value_pair = is_dragon(pair_u) || pair_u == round_wind_kind || pair_u == seat_wind_kind;
-    let is_pinfu = trip_count == 0 && wait == WaitKind::Ryanmen && !is_value_pair;
+    let is_pinfu = !is_open && trip_count == 0 && wait == WaitKind::Ryanmen && !is_value_pair;
     if is_pinfu {
         yaku.push(YakuEntry {
             yaku: Yaku::Pinfu,
@@ -995,9 +1121,9 @@ fn score_standard_decomp(
         han += 1;
     }
 
-    // Tanyao
+    // Tanyao (respects `rules.kuitan` when open)
     let all_simples = (0..NUM_TILES).all(|k| counts[k] == 0 || is_simple(k));
-    if all_simples {
+    if all_simples && (!is_open || rules.kuitan) {
         yaku.push(YakuEntry {
             yaku: Yaku::Tanyao,
             han: 1,
@@ -1005,32 +1131,36 @@ fn score_standard_decomp(
         han += 1;
     }
 
-    // Sequences frequency for Iipeikou / Ryanpeikou / Sanshoku / Ittsu
+    // Sequences frequency for Iipeikou / Ryanpeikou (closed-only) / Sanshoku / Ittsu
     let mut seq_counts = [0u8; 27];
     let mut trip_flags = [false; NUM_TILES];
     for &m in melds {
         match m {
-            Meld::Seq(s) => seq_counts[s as usize] += 1,
-            Meld::Trip(k) | Meld::Ankan(k) => trip_flags[k as usize] = true,
+            Meld::Seq(s) | Meld::OpenSeq(s) => seq_counts[s as usize] += 1,
+            Meld::Trip(k) | Meld::OpenTrip(k) | Meld::Ankan(k) | Meld::OpenKan(k) => {
+                trip_flags[k as usize] = true;
+            }
         }
     }
 
-    let mut peikou_pairs = 0u8;
-    for &sc in &seq_counts {
-        peikou_pairs += sc / 2;
-    }
-    if peikou_pairs == 2 {
-        yaku.push(YakuEntry {
-            yaku: Yaku::Ryanpeikou,
-            han: 3,
-        });
-        han += 3;
-    } else if peikou_pairs == 1 {
-        yaku.push(YakuEntry {
-            yaku: Yaku::Iipeikou,
-            han: 1,
-        });
-        han += 1;
+    if !is_open {
+        let mut peikou_pairs = 0u8;
+        for &sc in &seq_counts {
+            peikou_pairs += sc / 2;
+        }
+        if peikou_pairs == 2 {
+            yaku.push(YakuEntry {
+                yaku: Yaku::Ryanpeikou,
+                han: 3,
+            });
+            han += 3;
+        } else if peikou_pairs == 1 {
+            yaku.push(YakuEntry {
+                yaku: Yaku::Iipeikou,
+                han: 1,
+            });
+            han += 1;
+        }
     }
 
     // Yakuhai (Round Wind, Seat Wind, Dragons — Double East yields both RoundWind + SeatWind = 2 han)
@@ -1070,24 +1200,26 @@ fn score_standard_decomp(
         han += 1;
     }
 
-    // Sanshoku Doujun (2 han closed)
+    // Sanshoku Doujun (2 han closed, 1 han open)
     if (0..7).any(|r| seq_counts[r] > 0 && seq_counts[9 + r] > 0 && seq_counts[18 + r] > 0) {
+        let h = if is_open { 1 } else { 2 };
         yaku.push(YakuEntry {
             yaku: Yaku::SanshokuDoujun,
-            han: 2,
+            han: h,
         });
-        han += 2;
+        han += h;
     }
 
-    // Ittsu (2 han closed)
+    // Ittsu (2 han closed, 1 han open)
     if (0..3)
         .any(|s| seq_counts[s * 9] > 0 && seq_counts[s * 9 + 3] > 0 && seq_counts[s * 9 + 6] > 0)
     {
+        let h = if is_open { 1 } else { 2 };
         yaku.push(YakuEntry {
             yaku: Yaku::Ittsu,
-            han: 2,
+            han: h,
         });
-        han += 2;
+        han += h;
     }
 
     // Sanankou (3 closed triplets; shanpon Ron opens the winning triplet)
@@ -1148,14 +1280,14 @@ fn score_standard_decomp(
         let mut has_honor_group = is_honor(pair_u);
         for &m in melds {
             match m {
-                Meld::Seq(s) => {
+                Meld::Seq(s) | Meld::OpenSeq(s) => {
                     let r = (s as usize) % 9;
                     if r != 0 && r != 6 {
                         all_groups_term_honor = false;
                         break;
                     }
                 }
-                Meld::Trip(k) | Meld::Ankan(k) => {
+                Meld::Trip(k) | Meld::OpenTrip(k) | Meld::Ankan(k) | Meld::OpenKan(k) => {
                     let ku = k as usize;
                     if !is_terminal_or_honor(ku) {
                         all_groups_term_honor = false;
@@ -1169,22 +1301,24 @@ fn score_standard_decomp(
         }
         if all_groups_term_honor {
             if has_honor_group {
+                let h = if is_open { 1 } else { 2 };
                 yaku.push(YakuEntry {
                     yaku: Yaku::Chanta,
-                    han: 2,
+                    han: h,
                 });
-                han += 2;
+                han += h;
             } else {
+                let h = if is_open { 2 } else { 3 };
                 yaku.push(YakuEntry {
                     yaku: Yaku::Junchan,
-                    han: 3,
+                    han: h,
                 });
-                han += 3;
+                han += h;
             }
         }
     }
 
-    // Honitsu / Chinitsu (closed: 3 han / 6 han)
+    // Honitsu / Chinitsu (closed: 3 / 6 han; open kuisagari: 2 / 5 han)
     let has_man = counts[0..9].iter().any(|&c| c > 0);
     let has_pin = counts[9..18].iter().any(|&c| c > 0);
     let has_sou = counts[18..27].iter().any(|&c| c > 0);
@@ -1192,26 +1326,28 @@ fn score_standard_decomp(
     let num_suits = (has_man as u8) + (has_pin as u8) + (has_sou as u8);
     if num_suits == 1 {
         if has_hon {
+            let h = if is_open { 2 } else { 3 };
             yaku.push(YakuEntry {
                 yaku: Yaku::Honitsu,
-                han: 3,
+                han: h,
             });
-            han += 3;
+            han += h;
         } else {
+            let h = if is_open { 5 } else { 6 };
             yaku.push(YakuEntry {
                 yaku: Yaku::Chinitsu,
-                han: 6,
+                han: h,
             });
-            han += 6;
+            han += h;
         }
     }
 
-    // Closed Ron requires at least 1 real yaku (dora alone cannot win)
+    // Winning requires at least 1 real yaku (dora alone cannot win)
     if han == 0 {
         return None;
     }
 
-    // --- 3. Fu calculation (closed Tsumo or closed Ron) ---
+    // --- 3. Fu calculation (open or closed, Tsumo or Ron) ---
     let fu = if is_pinfu {
         if ctx.is_tsumo {
             20u8
@@ -1219,7 +1355,14 @@ fn score_standard_decomp(
             30u8
         }
     } else {
-        let mut raw_fu = 20u8 + if ctx.is_tsumo { 2 } else { 10 }; // tsumo +2 vs menzen-ron +10
+        let win_fu = if ctx.is_tsumo {
+            2u8
+        } else if !is_open {
+            10u8
+        } else {
+            0u8
+        };
+        let mut raw_fu = 20u8 + win_fu;
         let mut open_ron_trip_applied = false;
         for &m in melds {
             match m {
@@ -1243,6 +1386,20 @@ fn score_standard_decomp(
                         };
                     }
                 }
+                Meld::OpenTrip(k) => {
+                    raw_fu += if is_terminal_or_honor(k as usize) {
+                        4
+                    } else {
+                        2
+                    };
+                }
+                Meld::OpenKan(k) => {
+                    raw_fu += if is_terminal_or_honor(k as usize) {
+                        16
+                    } else {
+                        8
+                    };
+                }
                 Meld::Ankan(k) => {
                     raw_fu += if is_terminal_or_honor(k as usize) {
                         32
@@ -1250,7 +1407,7 @@ fn score_standard_decomp(
                         16
                     };
                 }
-                Meld::Seq(_) => {}
+                Meld::Seq(_) | Meld::OpenSeq(_) => {}
             }
         }
         if is_dragon(pair_u) {
@@ -1268,11 +1425,17 @@ fn score_standard_decomp(
             WaitKind::Kanchan | WaitKind::Penchan | WaitKind::Tanki => raw_fu += 2,
             WaitKind::Ryanmen | WaitKind::Shanpon => {}
         }
-        ceil_10(raw_fu)
+        let rounded = ceil_10(raw_fu);
+        // Standard Riichi kuipinfu floor: an open 0-fu hand (e.g. open Tanyao Ron on ryanmen) scores 30 fu.
+        if is_open && rounded < 30 {
+            30
+        } else {
+            rounded
+        }
     };
 
     let aka = if rules.akadora { ctx.akadora } else { 0 };
-    let ura = if ctx.is_riichi && rules.uradora {
+    let ura = if !is_open && ctx.is_riichi && rules.uradora {
         ctx.uradora
     } else {
         0
@@ -1303,38 +1466,61 @@ fn score_standard_decomp(
     })
 }
 
-/// Evaluates the highest-scoring legal interpretation of a closed winning hand (Tsumo or Ron),
-/// supporting `0..=4` locked closed kans (`ctx.ankans[..ctx.ankan_count]`).
-/// Returns `None` if the tiles are not a winning hand or have no valid yaku on Ron.
-pub fn score_hand(
-    counts: &[u8; NUM_TILES],
+/// Evaluates the highest-scoring legal interpretation of a winning hand (closed or open,
+/// Tsumo or Ron) given `closed_counts` (`14 - 3 * called_melds.len()` tiles including `win_tile`)
+/// and `called_melds` (`0..=4` open melds or closed Kans).
+///
+/// Returns `None` if the tiles are invalid, do not form a winning shape, or have no valid yaku.
+pub fn score_hand_with_melds(
+    closed_counts: &[u8; NUM_TILES],
+    called_melds: &[CalledMeld],
     ctx: &WinContext,
     rules: &Rules,
 ) -> Option<ScoreResult> {
     let win_tile = ctx.win_tile;
-    if (win_tile as usize) >= NUM_TILES || counts[win_tile as usize] == 0 {
+    if (win_tile as usize) >= NUM_TILES || closed_counts[win_tile as usize] == 0 {
         return None;
     }
-    let double_val: u8 = if rules.double_yakuman { 2 } else { 1 };
-    let ankans = ctx.locked_ankans();
-    // Reject out-of-range, duplicate, or hand-overlapping locked Ankan kinds before decomposing
-    let mut ankan_mask = 0u64;
-    for &ak in ankans {
-        let ku = ak as usize;
-        if ku >= NUM_TILES || counts[ku] > 0 || (ankan_mask & (1u64 << ku)) != 0 {
-            return None;
-        }
-        ankan_mask |= 1u64 << ku;
+    if called_melds.len() > 4 {
+        return None;
     }
 
-    // 1. Kokushi Musou & Chiitoitsu (only legal with 0 Kans)
-    let mut best: Option<ScoreResult> = if ankans.is_empty() {
-        if let Some(is_13_wait) = check_kokushi(counts, win_tile as usize) {
+    // Validate melds and build full tile counts (closed hand + all tiles in called melds)
+    let mut full_counts = *closed_counts;
+    let mut locked = [Meld::Ankan(0); 4];
+    let mut is_open = false;
+    for (idx, &cm) in called_melds.iter().enumerate() {
+        if !cm.is_valid() {
+            return None;
+        }
+        if cm.is_open() {
+            is_open = true;
+        }
+        cm.add_tile_counts(&mut full_counts);
+        locked[idx] = Meld::from_called(cm);
+    }
+    // Reject impossible hands exceeding 4 copies of any tile kind across closed + called melds
+    if full_counts.iter().any(|&c| c > 4) {
+        return None;
+    }
+
+    let double_val: u8 = if rules.double_yakuman { 2 } else { 1 };
+    let called_melds_empty = called_melds.is_empty();
+
+    // 1. Kokushi Musou & Chiitoitsu (only legal with 0 called melds / 0 Kans)
+    let mut best: Option<ScoreResult> = if called_melds_empty {
+        if let Some(is_13_wait) = check_kokushi(closed_counts, win_tile as usize) {
             let mut yaku = Vec::new();
             let mut mult = 0u8;
-            if is_valid_tenhou(ctx, rules) {
+            if is_valid_tenhou(ctx, rules, true) {
                 yaku.push(YakuEntry {
                     yaku: Yaku::Tenhou,
+                    han: 13,
+                });
+                mult += 1;
+            } else if is_valid_chiihou(ctx, rules, true) {
+                yaku.push(YakuEntry {
+                    yaku: Yaku::Chiihou,
                     han: 13,
                 });
                 mult += 1;
@@ -1366,27 +1552,26 @@ pub fn score_hand(
                 kita_dora: 0,
             });
         }
-        score_chiitoitsu(counts, ctx, rules)
+        score_chiitoitsu(closed_counts, ctx, rules)
     } else {
         None
     };
 
-    // Build full tile counts (active closed hand + 4 copies per locked Ankan) for suit/class yaku
-    let mut full_counts = *counts;
-    for &ak in ankans {
-        if (ak as usize) < NUM_TILES {
-            full_counts[ak as usize] = full_counts[ak as usize].saturating_add(4);
-        }
-    }
-
     // 2. Standard 4-meld + 1-pair decompositions
-    let decomps = decompose_standard_with_ankans(counts, ankans);
+    let decomps = decompose_standard_with_locked(closed_counts, &locked[..called_melds.len()]);
     for (melds, pair) in decomps {
-        // Test every possible wait assignment where `win_tile` completes a non-locked meld or the pair
+        // Test every possible wait assignment where `win_tile` completes a closed meld or the pair
         if pair == win_tile {
-            if let Some(cand) =
-                score_standard_decomp(&full_counts, &melds, pair, WaitKind::Tanki, ctx, rules)
-            {
+            if let Some(cand) = score_standard_decomp(
+                &full_counts,
+                &melds,
+                pair,
+                WaitKind::Tanki,
+                is_open,
+                called_melds_empty,
+                ctx,
+                rules,
+            ) {
                 if best.as_ref().is_none_or(|b| {
                     (cand.points, cand.yakuman_mult, cand.han, cand.fu)
                         > (b.points, b.yakuman_mult, b.han, b.fu)
@@ -1409,11 +1594,21 @@ pub fn score_hand(
                         Some(WaitKind::Ryanmen)
                     }
                 }
+                // Already-called open melds and locked Ankans cannot be completed by `win_tile`
+                Meld::OpenSeq(_) | Meld::OpenTrip(_) | Meld::Ankan(_) | Meld::OpenKan(_) => None,
                 _ => None,
             };
             if let Some(w) = wait {
-                if let Some(cand) = score_standard_decomp(&full_counts, &melds, pair, w, ctx, rules)
-                {
+                if let Some(cand) = score_standard_decomp(
+                    &full_counts,
+                    &melds,
+                    pair,
+                    w,
+                    is_open,
+                    called_melds_empty,
+                    ctx,
+                    rules,
+                ) {
                     if best.as_ref().is_none_or(|b| {
                         (cand.points, cand.yakuman_mult, cand.han, cand.fu)
                             > (b.points, b.yakuman_mult, b.han, b.fu)
@@ -1426,6 +1621,34 @@ pub fn score_hand(
     }
 
     best
+}
+
+/// Evaluates the highest-scoring legal interpretation of a closed winning hand (Tsumo or Ron),
+/// supporting `0..=4` locked closed kans (`ctx.ankans[..ctx.ankan_count]`).
+/// Returns `None` if the tiles are not a winning hand or have no valid yaku on Ron.
+pub fn score_hand(
+    counts: &[u8; NUM_TILES],
+    ctx: &WinContext,
+    rules: &Rules,
+) -> Option<ScoreResult> {
+    let ankans = ctx.locked_ankans();
+    if ankans.is_empty() {
+        return score_hand_with_melds(counts, &[], ctx, rules);
+    }
+    let mut called = [CalledMeld::Ankan {
+        tile: 0,
+        red_count: 0,
+    }; 4];
+    for (idx, &ak) in ankans.iter().enumerate() {
+        if (ak as usize) >= NUM_TILES {
+            return None;
+        }
+        called[idx] = CalledMeld::Ankan {
+            tile: ak,
+            red_count: 0,
+        };
+    }
+    score_hand_with_melds(counts, &called[..ankans.len()], ctx, rules)
 }
 
 /// Fast binomial coefficient C(n, k) for small k <= 5.
@@ -1444,15 +1667,11 @@ fn comb_small(n: u32, k: u32) -> f64 {
 }
 
 /// Exact 5-bucket multivariate hypergeometric expected score over `num_unknown_indicators`
-/// (`0..=6`) unseen bonus indicators (unflipped Kandora and/or Uradora indicators).
-///
-/// Works for BOTH Riichi and Dama wins:
-/// - Standard post-flip Riichi: pass `num_unknown_indicators = dora_indicators.len()` (when `rules.uradora`).
-/// - Pre-flip Ankan evaluation: pass `1` for Dama (1 unflipped Kandora) or `1 + (D + 1) = D + 2`
-///   for Riichi (1 unflipped Kandora + `D + 1` Uradora).
-/// - All 4 copies of every locked Ankan in `ctx.locked_ankans()` are included in the tile buckets.
-pub fn expected_score_with_unknown_indicators(
+/// (`0..=6`) unseen bonus indicators (unflipped Kandora and/or Uradora indicators), supporting
+/// arbitrary open and closed `called_melds`.
+pub fn expected_score_with_unknown_indicators_and_melds(
     winning_counts: &[u8; NUM_TILES],
+    called_melds: &[CalledMeld],
     wall_remaining: &[u8; NUM_TILES],
     ctx: &WinContext,
     rules: &Rules,
@@ -1460,13 +1679,12 @@ pub fn expected_score_with_unknown_indicators(
 ) -> Option<f64> {
     let mut base_ctx = *ctx;
     base_ctx.uradora = 0;
-    let base = score_hand(winning_counts, &base_ctx, rules)?;
+    let base = score_hand_with_melds(winning_counts, called_melds, &base_ctx, rules)?;
 
     if base.yakuman_mult > 0 || num_unknown_indicators == 0 {
         return Some(base.points as f64);
     }
 
-    let ankans = ctx.locked_ankans();
     // Partition unseen wall tiles into 5 buckets by how many matching dora tiles exist in the winning hand
     let mut buckets = [0u32; 5];
     let mut total_unseen = 0u32;
@@ -1481,14 +1699,12 @@ pub fn expected_score_with_unknown_indicators(
         } else {
             0
         };
-        let extra_ankan: u8 = if ankans.iter().any(|&ak| (ak as usize) == dora_kind) {
-            4
-        } else {
-            0
-        };
+        let extra_melds: u8 = called_melds
+            .iter()
+            .fold(0u8, |acc, m| acc.saturating_add(m.count_of(dora_kind)));
         let mult = winning_counts[dora_kind]
             .saturating_add(extra_kita)
-            .saturating_add(extra_ankan)
+            .saturating_add(extra_melds)
             .min(4) as usize;
         buckets[mult] += w;
         total_unseen += w;
@@ -1558,6 +1774,49 @@ pub fn expected_score_with_unknown_indicators(
     Some(ev)
 }
 
+/// Exact 5-bucket multivariate hypergeometric expected score over `num_unknown_indicators`
+/// (`0..=6`) unseen bonus indicators (unflipped Kandora and/or Uradora indicators).
+pub fn expected_score_with_unknown_indicators(
+    winning_counts: &[u8; NUM_TILES],
+    wall_remaining: &[u8; NUM_TILES],
+    ctx: &WinContext,
+    rules: &Rules,
+    num_unknown_indicators: u8,
+) -> Option<f64> {
+    let ankans = ctx.locked_ankans();
+    if ankans.is_empty() {
+        return expected_score_with_unknown_indicators_and_melds(
+            winning_counts,
+            &[],
+            wall_remaining,
+            ctx,
+            rules,
+            num_unknown_indicators,
+        );
+    }
+    let mut called = [CalledMeld::Ankan {
+        tile: 0,
+        red_count: 0,
+    }; 4];
+    for (idx, &ak) in ankans.iter().enumerate() {
+        if (ak as usize) >= NUM_TILES {
+            return None;
+        }
+        called[idx] = CalledMeld::Ankan {
+            tile: ak,
+            red_count: 0,
+        };
+    }
+    expected_score_with_unknown_indicators_and_melds(
+        winning_counts,
+        &called[..ankans.len()],
+        wall_remaining,
+        ctx,
+        rules,
+        num_unknown_indicators,
+    )
+}
+
 /// Exact 5-bucket hypergeometric uradora expected score for Riichi wins.
 pub fn expected_score_with_uradora(
     winning_counts: &[u8; NUM_TILES],
@@ -1572,6 +1831,22 @@ pub fn expected_score_with_uradora(
         0
     };
     expected_score_with_unknown_indicators(winning_counts, wall_remaining, ctx, rules, eff)
+}
+
+/// Convenience helper for scoring a `HandCounts` with called melds (automatically summing
+/// closed + called akadora counts).
+pub fn score_hand_counts_with_melds(
+    closed_hand: &HandCounts,
+    called_melds: &[CalledMeld],
+    ctx: &WinContext,
+    rules: &Rules,
+) -> Option<ScoreResult> {
+    let mut c = *ctx;
+    let meld_aka: u8 = called_melds
+        .iter()
+        .fold(0u8, |acc, m| acc.saturating_add(m.akadora_count()));
+    c.akadora = closed_hand.akadora_count().saturating_add(meld_aka);
+    score_hand_with_melds(&closed_hand.counts, called_melds, &c, rules)
 }
 
 /// Convenience helper for scoring a `HandCounts`.
@@ -1600,7 +1875,9 @@ mod tests {
             is_ippatsu: false,
             is_haitei: false,
             is_rinshan: false,
+            is_chankan: false,
             is_tenhou: false,
+            is_chiihou: false,
             dora: 0,
             akadora: 0,
             uradora: 0,
@@ -1945,5 +2222,190 @@ mod tests {
         // 6. is_honor must reject out-of-range kinds >= 34
         assert!(!crate::tile::is_honor(34));
         assert!(!crate::tile::is_honor(999));
+    }
+
+    #[test]
+    fn test_open_meld_scoring_kuisagari_kuitan_and_fu_floor() {
+        use crate::meld::{CallFrom, CalledMeld};
+        use crate::tile::Tile;
+
+        let mut rules = Rules::mahjong_soul();
+        rules.seat_wind = Wind::South; // Non-dealer
+
+        // 1. Open Tanyao (Kuitan ON) with 0 extra fu on Ron -> 30 fu floor (1 han 30 fu = 1000 pts)
+        // Closed: 234m 567p 34s 55s (11 tiles, win on 2s -> ryanmen) + Open Chi 678s
+        let open_tanyao = HandCounts::from_mpsz("234m567p23455s").unwrap();
+        let chi_678s = CalledMeld::Chi {
+            start: 23, // 6s
+            called_tile: Tile::normal(23),
+            red_mask: 0,
+        };
+        let mut ctx_ron = base_ctx(19); // 2s
+        ctx_ron.is_tsumo = false;
+        let res_ron = score_hand_with_melds(&open_tanyao.counts, &[chi_678s], &ctx_ron, &rules)
+            .expect("open tanyao with kuitan ON must score");
+        assert_eq!(res_ron.han, 1);
+        assert_eq!(
+            res_ron.fu, 30,
+            "open 0-fu Ron must hit 30-fu kuipinfu floor"
+        );
+        assert_eq!(res_ron.points, 1000);
+        assert!(!res_ron.yaku.iter().any(|y| y.yaku == Yaku::Pinfu));
+
+        // Same hand with Kuitan OFF -> yakunashi -> None!
+        let mut no_kuitan = rules;
+        no_kuitan.kuitan = false;
+        assert!(
+            score_hand_with_melds(&open_tanyao.counts, &[chi_678s], &ctx_ron, &no_kuitan).is_none()
+        );
+
+        // Same open Tanyao on Tsumo -> NO MenzenTsumo, +2 Tsumo fu => 22 -> 30 fu (1 han 30 fu = 1100 pts)
+        let mut ctx_tsumo = base_ctx(19);
+        ctx_tsumo.is_tsumo = true;
+        let res_tsumo =
+            score_hand_with_melds(&open_tanyao.counts, &[chi_678s], &ctx_tsumo, &rules).unwrap();
+        assert_eq!(res_tsumo.han, 1);
+        assert_eq!(res_tsumo.fu, 30);
+        assert!(!res_tsumo.yaku.iter().any(|y| y.yaku == Yaku::MenzenTsumo));
+
+        // 2. Kuisagari (-1 han): Open Honitsu (2 han) + Yakuhai Haku (1 han) = 3 han
+        // Closed: 123m 456m 789m 11z (win 7m) + Open Pon 5z (Haku)
+        let open_hon = HandCounts::from_mpsz("123456789m11z").unwrap();
+        let pon_haku = CalledMeld::Pon {
+            tile: 31, // Haku
+            from: CallFrom::Toimen,
+            red_count: 0,
+        };
+        let mut hon_ctx = base_ctx(6); // 7m (penchan)
+        hon_ctx.is_tsumo = false;
+        let hon_res =
+            score_hand_with_melds(&open_hon.counts, &[pon_haku], &hon_ctx, &rules).unwrap();
+        // Open Honitsu (2) + Haku (1) + Open Ittsu (1) = 4 han!
+        assert_eq!(
+            hon_res
+                .yaku
+                .iter()
+                .find(|y| y.yaku == Yaku::Honitsu)
+                .unwrap()
+                .han,
+            2
+        );
+        assert_eq!(
+            hon_res
+                .yaku
+                .iter()
+                .find(|y| y.yaku == Yaku::Ittsu)
+                .unwrap()
+                .han,
+            1
+        );
+        assert_eq!(hon_res.han, 4);
+        // Fu: 20 base + 4 open honor pon + 2 East round-wind pair + 2 penchan wait = 28 -> 30 fu
+        assert_eq!(hon_res.fu, 30);
+
+        // 3. Open Chinitsu (5 han kuisagari) + Iipeikou suppressed when open
+        // Closed: 123m 123m 789m 55m + Open Chi 456m
+        let open_chin = HandCounts::from_mpsz("11223378955m").unwrap();
+        let chi_456m = CalledMeld::Chi {
+            start: 3, // 4m
+            called_tile: Tile::normal(3),
+            red_mask: 0,
+        };
+        let chin_ctx = base_ctx(6); // 7m
+        let chin_res =
+            score_hand_with_melds(&open_chin.counts, &[chi_456m], &chin_ctx, &rules).unwrap();
+        assert!(!chin_res.yaku.iter().any(|y| y.yaku == Yaku::Iipeikou));
+        assert_eq!(
+            chin_res
+                .yaku
+                .iter()
+                .find(|y| y.yaku == Yaku::Chinitsu)
+                .unwrap()
+                .han,
+            5
+        );
+
+        // 4. Open hand with 3 closed triplets + 1 Open Chi scores Sanankou (2 han), NOT Suuankou
+        // Closed: 222m 444p 666s 88s (win on 8s tanki) + Open Chi 234s
+        let sanankou_open = HandCounts::from_mpsz("222m444p66688s").unwrap();
+        let chi_234s = CalledMeld::Chi {
+            start: 19, // 2s
+            called_tile: Tile::normal(19),
+            red_mask: 0,
+        };
+        let sa_res =
+            score_hand_with_melds(&sanankou_open.counts, &[chi_234s], &base_ctx(25), &rules)
+                .unwrap();
+        assert!(sa_res.yaku.iter().any(|y| y.yaku == Yaku::Sanankou));
+        assert!(!sa_res.yaku.iter().any(|y| y.yaku == Yaku::Suuankou));
+        // Fu: 20 base + 2 tsumo + 3*4 closed simple trips + 2 tanki = 36 -> 40 fu
+        assert_eq!(sa_res.fu, 40);
+
+        // 5. Open Toitoi (3 closed trips + 1 open Pon) cannot score Suuankou even on Tanki
+        let toitoi_open = HandCounts::from_mpsz("222m444p66688s").unwrap();
+        let pon_2s = CalledMeld::Pon {
+            tile: 19,
+            from: CallFrom::Shimocha,
+            red_count: 0,
+        };
+        let tt_res =
+            score_hand_with_melds(&toitoi_open.counts, &[pon_2s], &base_ctx(25), &rules).unwrap();
+        assert_eq!(tt_res.yakuman_mult, 0);
+        assert!(tt_res.yaku.iter().any(|y| y.yaku == Yaku::Toitoi));
+        assert!(tt_res.yaku.iter().any(|y| y.yaku == Yaku::Sanankou));
+
+        // 6. Chankan (1 han on Ron) + Chiihou (Yakuman for non-dealer first-draw Tsumo)
+        let yakunashi_open = HandCounts::from_mpsz("123m456p78999s").unwrap();
+        let mut chankan_ctx = base_ctx(24); // 7s
+        chankan_ctx.is_tsumo = false;
+        chankan_ctx.is_chankan = true;
+        let ck_res =
+            score_hand_with_melds(&yakunashi_open.counts, &[chi_456m], &chankan_ctx, &rules)
+                .expect("Chankan provides 1 han yaku on otherwise yakunashi open hand");
+        assert!(ck_res.yaku.iter().any(|y| y.yaku == Yaku::Chankan));
+        assert_eq!(ck_res.han, 1);
+
+        let closed_hand = HandCounts::from_mpsz("123m456p789s234m88p").unwrap();
+        let mut chiihou_ctx = base_ctx(1);
+        chiihou_ctx.is_tsumo = true;
+        chiihou_ctx.is_chiihou = true;
+        let ch_res = score_hand_with_melds(&closed_hand.counts, &[], &chiihou_ctx, &rules).unwrap();
+        assert_eq!(ch_res.yakuman_mult, 1);
+        assert!(ch_res.yaku.iter().any(|y| y.yaku == Yaku::Chiihou));
+        // Dealer cannot score Chiihou
+        let mut dealer_rules = rules;
+        dealer_rules.seat_wind = Wind::East;
+        let ch_dealer =
+            score_hand_with_melds(&closed_hand.counts, &[], &chiihou_ctx, &dealer_rules).unwrap();
+        assert_eq!(ch_dealer.yakuman_mult, 0);
+
+        // 7. Open Daiminkan + Kakan fu (16 terminal/honor, 8 simple) & Suukantsu (4 mixed Kans)
+        let four_kans_closed = HandCounts::from_mpsz("55p").unwrap();
+        let four_kans = [
+            CalledMeld::Ankan {
+                tile: 0, // 1m
+                red_count: 0,
+            },
+            CalledMeld::Daiminkan {
+                tile: 8, // 9m
+                from: CallFrom::Kamicha,
+                red_count: 0,
+            },
+            CalledMeld::Kakan {
+                tile: 9, // 1p
+                from: CallFrom::Toimen,
+                red_count: 0,
+            },
+            CalledMeld::Daiminkan {
+                tile: 17, // 9p
+                from: CallFrom::Shimocha,
+                red_count: 0,
+            },
+        ];
+        let sk_res =
+            score_hand_with_melds(&four_kans_closed.counts, &four_kans, &base_ctx(13), &rules)
+                .unwrap();
+        assert_eq!(sk_res.yakuman_mult, 1);
+        assert!(sk_res.yaku.iter().any(|y| y.yaku == Yaku::Suukantsu));
     }
 }

@@ -8,6 +8,7 @@
 //! - [`solver`]: Core `EvSolver` DP engine, tenpai closed-form/hazard solver, and cache management.
 //! - [`analyze`]: Root discard, Kita, and Ankan evaluation (`analyze_discards*`).
 //! - [`dama_dp`]: Dynamic Dama / Pure Dama tenpai DP and Riichi / Riichi-Ankan judgment APIs.
+//! - [`open`]: Open-hand DP EV solver (`evaluate_open_hand`) and call judgment (`evaluate_call_decision`).
 //! - [`explain`]: Exact DP-propagated yaku and wait breakdown (`explain_discard_yaku*`).
 //! - `tests`: Comprehensive unit and mathematical-invariant regression test suite.
 //!
@@ -21,6 +22,7 @@ mod calibration;
 mod dama_dp;
 mod explain;
 mod furiten;
+mod open;
 mod solver;
 #[cfg(test)]
 mod tests;
@@ -42,6 +44,13 @@ pub use explain::{
     ExplainActionKind, WaitBreakdownItem, YakuBreakdownItem,
 };
 pub use furiten::{is_tenpai_furiten, is_tenpai_furiten_with_melds};
+pub use open::{
+    effective_k_open, enumerate_legal_calls, evaluate_call_decision, evaluate_open_hand,
+    marginal_call_defense_penalty, CallDecisionResult, CallEvalOptions, CallOptionAnalysis,
+    OpenEvalSummary, DEFAULT_MAX_OPEN_SHANTEN, DEFAULT_MAX_OPEN_STATES,
+    DEFAULT_OPEN_CALL_SHRINKAGE_PENALTY, HOUOU_OPEN_TENPAI_PROB_T8,
+    HOUOU_OPEN_TO_RIICHI_VALUE_RATIO,
+};
 
 use crate::tile::Tile;
 use rustc_hash::FxHashMap;
@@ -200,6 +209,10 @@ pub struct EvOptions {
     /// Realistic 4P mode: apply Houou Oya vs. Ko `k_riichi` and opponent-cutoff seat calibration.
     #[serde(default = "default_true")]
     pub realistic_seat_adjustments: bool,
+    /// Realistic mode: also compute call-enabled open-hand EV stats (`open_*` fields) alongside
+    /// closed-hand EV on every discard candidate (never enabled in Classic Solo mode).
+    #[serde(default)]
+    pub compute_open_ev: bool,
     /// Crate-internal override allowing the Solo COM batch simulator (`sim.rs`) to evaluate
     /// Ankan under Mahjong Soul / Tenhou presets without incurring Realistic Riichi-stick penalties.
     /// Never exposed to serde/WASM callers so player Classic Solo remains strictly HMR-faithful.
@@ -226,6 +239,7 @@ impl Default for EvOptions {
             realistic_ippatsu_keep: DEFAULT_REALISTIC_IPPATSU_KEEP,
             realistic_wait_weights: true,
             realistic_seat_adjustments: true,
+            compute_open_ev: false,
             com_solo_ankan: false,
         }
     }
@@ -286,6 +300,18 @@ pub struct DiscardAnalysis {
     pub avg_win_score: f64,
     pub ev_loss: f64,
     pub grade: AssistGrade,
+    /// Optional call-enabled open-hand EV metrics (computed when `options.compute_open_ev` is
+    /// enabled in Realistic mode and `shanten <= DEFAULT_MAX_OPEN_SHANTEN`).
+    #[serde(default)]
+    pub open_ev_computed: bool,
+    #[serde(default)]
+    pub open_expected_score: f64,
+    #[serde(default)]
+    pub open_win_prob: f64,
+    #[serde(default)]
+    pub open_tenpai_prob: f64,
+    #[serde(default)]
+    pub open_avg_win_score: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

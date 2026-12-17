@@ -128,6 +128,21 @@ pub struct Rules {
     pub double_wind_pair_4fu: bool,
     /// Use exact without-replacement draw probability at Tenpai (true = exact, false = constant wall)
     pub tenpai_exact_without_replacement: bool,
+    /// Open Tanyao (Kuitan / 喰いタン): allow Tanyao on open hands (ON in Mahjong Soul & Tenhou)
+    #[serde(default = "default_true")]
+    pub kuitan: bool,
+    /// Allow Double Ron (2 simultaneous Ron winners; ON in Mahjong Soul & Tenhou)
+    #[serde(default = "default_true")]
+    pub double_ron: bool,
+    /// Allow swap-calling (`kuikae` / 喰い替え; OFF in Mahjong Soul & Tenhou)
+    #[serde(default)]
+    pub kuikae_allowed: bool,
+    /// Enable the 5 standard abortive draws (Kyuushu Kyuuhai, Suufon Renda, Suukaikan, Suucha Riichi, Sanchahou)
+    #[serde(default = "default_true")]
+    pub abortive_draws: bool,
+    /// Enable Nagashi Mangan (ON in Mahjong Soul, OFF in Tenhou)
+    #[serde(default)]
+    pub nagashi_mangan: bool,
 }
 
 impl Default for Rules {
@@ -158,6 +173,11 @@ impl Rules {
             uradora: true,
             double_wind_pair_4fu: true,
             tenpai_exact_without_replacement: true,
+            kuitan: true,
+            double_ron: true,
+            kuikae_allowed: false,
+            abortive_draws: true,
+            nagashi_mangan: true,
         }
     }
 
@@ -182,6 +202,11 @@ impl Rules {
             uradora: true,
             double_wind_pair_4fu: true,
             tenpai_exact_without_replacement: true,
+            kuitan: true,
+            double_ron: true,
+            kuikae_allowed: false,
+            abortive_draws: true,
+            nagashi_mangan: false,
         }
     }
 
@@ -206,6 +231,11 @@ impl Rules {
             uradora: true,
             double_wind_pair_4fu: false,
             tenpai_exact_without_replacement: true,
+            kuitan: true,
+            double_ron: true,
+            kuikae_allowed: false,
+            abortive_draws: true,
+            nagashi_mangan: false,
         }
     }
 

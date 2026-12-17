@@ -1801,6 +1801,7 @@ fn test_classic_solo_bit_for_bit_isolation_from_realistic_options_and_ankan() {
         realistic_ippatsu_keep: 0.1,
         realistic_wait_weights: true,
         realistic_seat_adjustments: true,
+        compute_open_ev: true,
         ..EvOptions::default()
     };
     let opts_b = EvOptions {
@@ -1815,6 +1816,7 @@ fn test_classic_solo_bit_for_bit_isolation_from_realistic_options_and_ankan() {
         realistic_ippatsu_keep: 1.0,
         realistic_wait_weights: false,
         realistic_seat_adjustments: false,
+        compute_open_ev: false,
         ..EvOptions::default()
     };
 
@@ -1827,6 +1829,7 @@ fn test_classic_solo_bit_for_bit_isolation_from_realistic_options_and_ankan() {
     assert_eq!(ra.candidates.len(), rb.candidates.len());
     for (a, b) in ra.candidates.iter().zip(rb.candidates.iter()) {
         assert_eq!(a.discard, b.discard);
+        assert!(!a.open_ev_computed && !b.open_ev_computed);
         assert_eq!(a.expected_score.to_bits(), b.expected_score.to_bits());
         assert_eq!(a.win_prob.to_bits(), b.win_prob.to_bits());
     }

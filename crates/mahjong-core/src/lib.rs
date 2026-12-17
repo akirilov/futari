@@ -7,6 +7,7 @@
 //!
 //! Module layout:
 //! - `tile`: 34-kind tile coordinates, MPSZ notation, bit-packed hand keys, scenario parser.
+//! - `meld`: Canonical open/closed meld structures (`CallFrom`, `CalledMeld`), fu/dora/kuikae helpers.
 //! - `rules`: 4P/3P rule presets (`MahjongSoul`, `Tenhou`, `ClassicHmr`), deck modes, winds.
 //! - `shanten`: MPHF exact shanten & ukeire lookup tables (standard, Chiitoitsu, Kokushi).
 //! - `scoring`: Exact Han/Fu/Yaku/Yakuman scoring and unknown-indicator (uradora/kandora) EV.
@@ -15,6 +16,7 @@
 //! - `sim`: Wall dealing, continuation walls, COM batch simulation, and detailed analytics.
 
 pub mod ev;
+pub mod meld;
 pub mod rules;
 pub mod scoring;
 pub mod shanten;
@@ -24,23 +26,29 @@ pub mod yaku_odds;
 
 pub use ev::{
     analyze_discards, analyze_discards_full, analyze_discards_with_kita, effective_cutoff_hazard,
-    effective_realistic_k_riichi, evaluate_riichi_ankan_decision, evaluate_riichi_decision,
+    effective_k_open, effective_realistic_k_riichi, enumerate_legal_calls, evaluate_call_decision,
+    evaluate_open_hand, evaluate_riichi_ankan_decision, evaluate_riichi_decision,
     evaluate_riichi_decision_full, evaluate_riichi_decision_with_kita, explain_discard_yaku,
     explain_discard_yaku_with_pure_dama, furiten_penalty_ratio, houou_opponent_cutoff_hazard,
     houou_sanma_opponent_cutoff_hazard, is_tenpai_furiten, is_tenpai_furiten_with_melds,
-    wait_ron_weight, AnkanAnalysis, AssistGrade, DiscardAnalysis, DiscardYakuBreakdown, EvModel,
-    EvOptions, ExplainActionKind, FuritenMode, HandAnalysisResult, KitaAnalysis,
+    marginal_call_defense_penalty, wait_ron_weight, AnkanAnalysis, AssistGrade, CallDecisionResult,
+    CallEvalOptions, CallOptionAnalysis, DiscardAnalysis, DiscardYakuBreakdown, EvModel, EvOptions,
+    ExplainActionKind, FuritenMode, HandAnalysisResult, KitaAnalysis, OpenEvalSummary,
     RiichiAnkanDecisionResult, RiichiDecisionResult, WaitBreakdownItem, YakuBreakdownItem,
-    DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA,
-    DEFAULT_REALISTIC_K_RIICHI, KO_CUTOFF_SCALE, KO_K_RIICHI_OPP_SCALE, OYA_CUTOFF_SCALE,
-    OYA_K_RIICHI_OPP_SCALE, RIICHI_STICK_COST,
+    DEFAULT_FURITEN_K, DEFAULT_MAX_OPEN_SHANTEN, DEFAULT_MAX_OPEN_STATES,
+    DEFAULT_OPEN_CALL_SHRINKAGE_PENALTY, DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA,
+    DEFAULT_REALISTIC_K_RIICHI, HOUOU_OPEN_TENPAI_PROB_T8, HOUOU_OPEN_TO_RIICHI_VALUE_RATIO,
+    KO_CUTOFF_SCALE, KO_K_RIICHI_OPP_SCALE, OYA_CUTOFF_SCALE, OYA_K_RIICHI_OPP_SCALE,
+    RIICHI_STICK_COST,
 };
+pub use meld::{pack_melds_dp_key, CallFrom, CalledMeld};
 pub use rules::{PracticeMode, RulePreset, Rules, Wind};
 pub use scoring::{
-    count_dora, count_dora_for, count_dora_for_with_ankans, expected_score_with_unknown_indicators,
+    count_dora, count_dora_for, count_dora_for_with_ankans, count_dora_for_with_melds,
+    expected_score_with_unknown_indicators, expected_score_with_unknown_indicators_and_melds,
     expected_score_with_uradora, is_valid_riichi_ankan, pack_ankans, points_from_han_fu,
-    score_hand, score_hand_counts, tsumo_total_from_base_for, LimitTier, ScoreResult, WinContext,
-    Yaku, YakuEntry,
+    score_hand, score_hand_counts, score_hand_counts_with_melds, score_hand_with_melds,
+    tsumo_total_from_base_for, LimitTier, ScoreResult, WinContext, Yaku, YakuEntry,
 };
 pub use shanten::{
     chiitoitsu_shanten, init_tables, kokushi_shanten, shanten, shanten_with_melds,

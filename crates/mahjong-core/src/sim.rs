@@ -770,11 +770,13 @@ pub fn simulate_single_hand(
                     is_ippatsu,
                     is_haitei: turn == max_turns && !is_rinshan_draw,
                     is_rinshan: is_rinshan_draw,
+                    is_chankan: false,
                     is_tenhou: turn == 1
                         && rules.is_dealer()
                         && !is_rinshan_draw
                         && kita_count == 0
                         && locked_ankans.is_empty(),
+                    is_chiihou: false,
                     dora,
                     akadora: hand.akadora_count(),
                     uradora,

@@ -876,5 +876,20 @@ mod tests {
 
         let h4_win = HandCounts::from_mpsz("88p").unwrap();
         assert_eq!(shanten_with_melds(&h4_win.counts, 4), -1);
+
+        // 2 called melds (7 closed tiles = 1-shanten): 23m 56p 78s 9s
+        let h2 = HandCounts::from_mpsz("23m56p789s").unwrap();
+        assert_eq!(shanten_with_melds(&h2.counts, 2), 1);
+
+        // 3 called melds (4 closed tiles = tenpai on 5p/8p): 67p 99s
+        let h3 = HandCounts::from_mpsz("67p99s").unwrap();
+        assert_eq!(shanten_with_melds(&h3.counts, 3), 0);
+        let uk3 = ukeire_from_hand_with_melds(&h3, &[0u8; NUM_TILES], 3);
+        let kinds3: Vec<u8> = uk3.tiles.iter().map(|t| t.kind).collect();
+        assert_eq!(kinds3, vec![13, 16]); // 5p, 8p
+
+        // Open hand with 1 called meld CANNOT use Chiitoitsu: 5 pairs (10 tiles) = 2-shanten standard, not 1-shanten chiitoi
+        let five_pairs = HandCounts::from_mpsz("1199m2288p11z").unwrap();
+        assert_eq!(shanten_with_melds(&five_pairs.counts, 1), 2);
     }
 }
