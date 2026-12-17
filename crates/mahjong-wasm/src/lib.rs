@@ -8,15 +8,22 @@
 //!   correspond only to locked 5-tile Ankans (`5m`/`5p`/`5s`).
 
 use mahjong_core::{
-    analyze_discards_full, compute_detailed_analysis, count_dora_for_with_ankans,
-    deal_continuation_wall, deal_hand, estimate_yaku_odds, evaluate_riichi_ankan_decision,
+    analyze_discards_full, branch_from_snapshot, build_safety_context, compute_detailed_analysis,
+    count_dora_for_with_ankans, deal_continuation_wall, deal_hand, estimate_yaku_odds,
+    evaluate_call_decision, evaluate_open_hand, evaluate_push_fold, evaluate_riichi_ankan_decision,
     evaluate_riichi_decision_full, explain_discard_yaku_with_pure_dama,
-    find_isolated_non_dora_honor_for, init_tables, is_valid_riichi_ankan, pack_ankans,
-    parse_mpsz_tiles, parse_scenario_text, run_batch_simulation, score_hand, shanten_with_melds,
-    simulate_single_hand, ukeire_from_hand_with_melds, AnalysisFilter, EvOptions,
-    ExplainActionKind, HandCounts, HandRecord, Rules, SimulationConfig, Tile, WinContext,
-    YakuOddsRequest, AKA_MAN, AKA_PIN, AKA_SOU, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP,
-    DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI, NUM_TILES,
+    find_isolated_non_dora_honor_for, init_tables, is_valid_riichi_ankan, make_bot, pack_ankans,
+    parse_game_log, parse_mpsz_tiles, parse_scenario_text, play_round_recording_mjai,
+    replay_kyoku_snapshots, rollout_log_branch, run_batch_simulation, score_hand,
+    shanten_with_melds, simulate_4p_matches, simulate_4p_rounds, simulate_single_hand,
+    ukeire_from_hand_with_melds, AnalysisFilter, BotConfig, BotKind, BotPolicy, CallAction,
+    CallDecisionResult, CallEvalOptions, CallFrom, EvModel, EvOptions, ExplainActionKind,
+    HandAnalysisResult, HandCounts, HandRecord, HououBayesianSafetyModel, MatchLength, MatchState,
+    OpponentThreat, ParsedKyoku, PushCandidateInput, PushFoldResult, RiichiDecisionResult,
+    RoundPhase, RoundState, Rules, SafetyModel, Sim4pReport, SimulationConfig, Tile, TileSafety,
+    TurnAction, TurnSnapshot, Wall136, WinContext, Wind, YakuOddsRequest, AKA_MAN, AKA_PIN,
+    AKA_SOU, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA,
+    DEFAULT_REALISTIC_K_RIICHI, NUM_TILES, STARTING_SCORE_4P,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -719,6 +726,626 @@ pub fn explain_discard_yaku_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         &req.options,
     );
     to_js(&res)
+}
+
+// ============================================================================
+// Phase 5: 4-Player Table, Bots, Coach, Self-Play, and Log Review / Branching
+// ============================================================================
+
+#[derive(Deserialize)]
+pub struct Start4pMatchRequest {
+    pub length: MatchLength,
+    pub rules: Rules,
+    pub seed: f64,
+    #[serde(default)]
+    pub human_seat: u8,
+}
+
+#[derive(Serialize)]
+struct Match4pStepOutput {
+    match_state: MatchState,
+    legal_turn_actions: Vec<TurnAction>,
+    legal_call_actions: Vec<CallAction>,
+    acted_seat: Option<u8>,
+    acted_summary: Option<String>,
+}
+
+fn build_match_step_output(
+    match_state: MatchState,
+    human_seat: u8,
+    acted_seat: Option<u8>,
+    acted_summary: Option<String>,
+) -> Match4pStepOutput {
+    let hs = human_seat % 4;
+    let legal_turn_actions = match_state.round.legal_turn_actions(hs);
+    let legal_call_actions = match_state.round.legal_call_actions(hs);
+    Match4pStepOutput {
+        match_state,
+        legal_turn_actions,
+        legal_call_actions,
+        acted_seat,
+        acted_summary,
+    }
+}
+
+/// Starts a new deterministic 4-player match (`EastOnly` or `Hanchan`) and returns the initial
+/// `MatchState` plus legal actions for `human_seat`.
+#[wasm_bindgen]
+pub fn start_4p_match_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: Start4pMatchRequest = from_js(req_js)?;
+    req.rules.sanma = false;
+    req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
+    let ms = MatchState::new(req.length, req.rules, sanitize_seed(req.seed));
+    to_js(&build_match_step_output(ms, req.human_seat, None, None))
+}
+
+#[derive(Deserialize)]
+pub struct Apply4pTurnActionRequest {
+    pub match_state: MatchState,
+    pub seat: u8,
+    pub action: TurnAction,
+    #[serde(default)]
+    pub human_seat: u8,
+}
+
+/// Applies `action` for `seat` on `match_state.round` (validated against exact 4P legality).
+#[wasm_bindgen]
+pub fn apply_4p_turn_action_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: Apply4pTurnActionRequest = from_js(req_js)?;
+    req.match_state
+        .round
+        .apply_turn_action(req.seat % 4, req.action)
+        .map_err(|e| JsValue::from_str(&e))?;
+    to_js(&build_match_step_output(
+        req.match_state,
+        req.human_seat,
+        Some(req.seat % 4),
+        None,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct Resolve4pCallsRequest {
+    pub match_state: MatchState,
+    pub human_seat: u8,
+    pub human_action: CallAction,
+    pub bot_kind: BotKind,
+}
+
+/// Resolves an `AwaitingCalls` window using `human_action` for `human_seat` and `bot_kind` for
+/// the other 3 seats (enforcing exact `Ron > Pon/Daiminkan > Chi > Next Draw` priority).
+#[wasm_bindgen]
+pub fn resolve_4p_calls_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: Resolve4pCallsRequest = from_js(req_js)?;
+    let hs = req.human_seat % 4;
+    let discarder = match req.match_state.round.phase {
+        RoundPhase::AwaitingCalls { discarder, .. } => discarder,
+        _ => return Err(JsValue::from_str("Round is not awaiting calls")),
+    };
+    let mut actions = [CallAction::Pass; 4];
+    let mut bot = make_bot(req.bot_kind, BotConfig::default());
+    for s in 0..4u8 {
+        if s == discarder {
+            continue;
+        }
+        if s == hs {
+            actions[s as usize] = req.human_action;
+        } else if req.match_state.round.legal_call_actions(s).len() > 1 {
+            actions[s as usize] = bot.choose_call_action(&req.match_state.round, s);
+        }
+    }
+    req.match_state
+        .round
+        .resolve_calls(actions)
+        .map_err(|e| JsValue::from_str(&e))?;
+    to_js(&build_match_step_output(req.match_state, hs, None, None))
+}
+
+#[derive(Deserialize)]
+pub struct Step4pBotRequest {
+    pub match_state: MatchState,
+    pub human_seat: u8,
+    pub bot_kind: BotKind,
+}
+
+/// Advances a single bot turn or bot-only call window (returns immediately without acting if it is
+/// `human_seat`'s turn or `human_seat` has a non-`Pass` call decision).
+#[wasm_bindgen]
+pub fn step_4p_bot_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: Step4pBotRequest = from_js(req_js)?;
+    let hs = req.human_seat % 4;
+    let mut bot = make_bot(req.bot_kind, BotConfig::default());
+
+    match req.match_state.round.phase {
+        RoundPhase::RoundOver(_) => {
+            to_js(&build_match_step_output(req.match_state, hs, None, None))
+        }
+        RoundPhase::AwaitingTurnAction { seat, .. } => {
+            if seat == hs {
+                return to_js(&build_match_step_output(req.match_state, hs, None, None));
+            }
+            let act = bot.choose_turn_action(&req.match_state.round, seat);
+            let summary = format!("{act:?}");
+            req.match_state
+                .round
+                .apply_turn_action(seat, act)
+                .map_err(|e| JsValue::from_str(&e))?;
+            to_js(&build_match_step_output(
+                req.match_state,
+                hs,
+                Some(seat),
+                Some(summary),
+            ))
+        }
+        RoundPhase::AwaitingCalls { discarder, .. } => {
+            if hs != discarder && req.match_state.round.legal_call_actions(hs).len() > 1 {
+                return to_js(&build_match_step_output(req.match_state, hs, None, None));
+            }
+            let mut actions = [CallAction::Pass; 4];
+            for s in 0..4u8 {
+                if s != discarder && req.match_state.round.legal_call_actions(s).len() > 1 {
+                    actions[s as usize] = bot.choose_call_action(&req.match_state.round, s);
+                }
+            }
+            req.match_state
+                .round
+                .resolve_calls(actions)
+                .map_err(|e| JsValue::from_str(&e))?;
+            to_js(&build_match_step_output(req.match_state, hs, None, None))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Advance4pMatchRequest {
+    pub match_state: MatchState,
+    #[serde(default)]
+    pub human_seat: u8,
+}
+
+/// Advances `match_state` to the next round (handling `renchan`, `honba`, `tobi`, `Shaa-nyuu`,
+/// and All-Last `agari-yame`), returning `{ continued, match_state, legal_turn_actions, legal_call_actions }`.
+#[wasm_bindgen]
+pub fn advance_4p_match_round_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: Advance4pMatchRequest = from_js(req_js)?;
+    let continued = req
+        .match_state
+        .advance_after_round()
+        .map_err(|e| JsValue::from_str(&e))?;
+    let hs = req.human_seat % 4;
+    #[derive(Serialize)]
+    struct AdvanceOut {
+        continued: bool,
+        match_state: MatchState,
+        legal_turn_actions: Vec<TurnAction>,
+        legal_call_actions: Vec<CallAction>,
+    }
+    let legal_turn_actions = req.match_state.round.legal_turn_actions(hs);
+    let legal_call_actions = req.match_state.round.legal_call_actions(hs);
+    to_js(&AdvanceOut {
+        continued,
+        match_state: req.match_state,
+        legal_turn_actions,
+        legal_call_actions,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Coach4pRequest {
+    pub round: RoundState,
+    pub seat: u8,
+    #[serde(default)]
+    pub max_cache_states: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct OpenDiscardCoachRow {
+    discard: Tile,
+    shanten: i8,
+    ev_computed: bool,
+    expected_score: f64,
+    win_prob: f64,
+    tenpai_prob: f64,
+    avg_win_score: f64,
+}
+
+#[derive(Serialize)]
+struct Coach4pAnalysis {
+    seat: u8,
+    shanten: i8,
+    is_open: bool,
+    threats: Vec<OpponentThreat>,
+    tile_safeties: Vec<TileSafety>,
+    push_fold: Option<PushFoldResult>,
+    discard_analysis: Option<HandAnalysisResult>,
+    open_discards: Vec<OpenDiscardCoachRow>,
+    call_decision: Option<CallDecisionResult>,
+    riichi_decision: Option<RiichiDecisionResult>,
+}
+
+/// Runs the combined 4P Coach (offensive EV + Open EV + Bayesian discard safety + Push/Fold +
+/// Call Judgment + Riichi Judgment) for `seat` at the exact `round` state.
+#[wasm_bindgen]
+pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let req: Coach4pRequest = from_js(req_js)?;
+    let round = &req.round;
+    let seat = req.seat % 4;
+    let st = &round.seats[seat as usize];
+    let locked = st.melds.len() as u8;
+    let shanten = shanten_with_melds(&st.hand.counts, locked);
+    let rules = round.rules_for_seat(seat);
+    let dora_inds = round.wall.dora_indicators();
+    let opps = round.opponent_public_states(seat);
+    let safety_model = HououBayesianSafetyModel;
+    let safety_ctx = build_safety_context(round, seat, &opps, &dora_inds, &rules);
+
+    let threats: Vec<OpponentThreat> = opps
+        .iter()
+        .map(|o| safety_model.assess_opponent_threat(o, &safety_ctx))
+        .collect();
+
+    let mut tile_safeties = Vec::new();
+    for (k, &cnt) in st.hand.counts.iter().enumerate() {
+        if cnt > 0 {
+            tile_safeties.push(safety_model.evaluate_tile_safety(k as u8, &safety_ctx));
+        }
+    }
+
+    let cache_cap = req
+        .max_cache_states
+        .unwrap_or(15_000)
+        .min(MAX_CACHE_STATES_CAP);
+    let mut ev_opts = EvOptions::default();
+    ev_opts.ev_model = EvModel::Realistic4p;
+    ev_opts.max_ev_shanten = 2;
+    ev_opts.max_cache_states = cache_cap;
+    ev_opts.compute_open_ev = !st.is_open();
+    let call_opts = CallEvalOptions {
+        max_open_shanten: 2,
+        max_open_states: cache_cap.min(12_000),
+        defense_penalty_override: None,
+    };
+    let (vis_outside, vis_aka) = round.visible_outside_own_hand_and_melds(seat);
+    let discarded_mask = st.discarded_mask();
+    let turn = round.current_turn();
+
+    let mut discard_analysis: Option<HandAnalysisResult> = None;
+    let mut open_discards: Vec<OpenDiscardCoachRow> = Vec::new();
+    let mut push_fold: Option<PushFoldResult> = None;
+    let mut call_decision: Option<CallDecisionResult> = None;
+    let mut riichi_decision: Option<RiichiDecisionResult> = None;
+
+    match round.phase {
+        RoundPhase::AwaitingTurnAction {
+            seat: active_seat, ..
+        } if active_seat == seat => {
+            if !st.is_open() {
+                let ankans: Vec<u8> = st
+                    .melds
+                    .iter()
+                    .filter_map(|m| match *m {
+                        mahjong_core::CalledMeld::Ankan { tile, .. } => Some(tile),
+                        _ => None,
+                    })
+                    .collect();
+                let res = analyze_discards_full(
+                    &st.hand,
+                    &dora_inds,
+                    &vis_outside,
+                    vis_aka,
+                    discarded_mask,
+                    turn,
+                    0,
+                    &ankans,
+                    &rules,
+                    &ev_opts,
+                    None,
+                );
+                let push_inputs: Vec<PushCandidateInput> = res
+                    .candidates
+                    .iter()
+                    .map(|c| PushCandidateInput {
+                        discard_kind: c.discard.kind,
+                        shanten_after: c.shanten,
+                        offense_ev: if c.ev_computed { c.expected_score } else { 0.0 },
+                        win_prob: if c.ev_computed { c.win_prob } else { 0.0 },
+                    })
+                    .collect();
+                if !push_inputs.is_empty() {
+                    push_fold = Some(evaluate_push_fold(&safety_model, &push_inputs, &safety_ctx));
+                }
+                if let Some(best) = res.candidates.first() {
+                    if best.shanten == 0 && !st.is_riichi() {
+                        let mut h13 = st.hand;
+                        let _ = h13.remove_tile(best.discard);
+                        riichi_decision = Some(evaluate_riichi_decision_full(
+                            &h13,
+                            &dora_inds,
+                            &vis_outside,
+                            vis_aka,
+                            discarded_mask | (1u64 << best.discard.kind),
+                            turn,
+                            0,
+                            &ankans,
+                            &rules,
+                            &ev_opts,
+                        ));
+                    }
+                }
+                discard_analysis = Some(res);
+            } else {
+                let legal = round.legal_turn_actions(seat);
+                let mut push_inputs: Vec<PushCandidateInput> = Vec::new();
+                for act in legal {
+                    let TurnAction::Discard {
+                        tile,
+                        declare_riichi: false,
+                    } = act
+                    else {
+                        continue;
+                    };
+                    let mut h_after = st.hand;
+                    let _ = h_after.remove_tile(tile);
+                    let sum = evaluate_open_hand(
+                        &h_after,
+                        &st.melds,
+                        &dora_inds,
+                        &vis_outside,
+                        vis_aka,
+                        discarded_mask | (1u64 << tile.kind),
+                        turn,
+                        0,
+                        &rules,
+                        &ev_opts,
+                        &call_opts,
+                        None,
+                    );
+                    push_inputs.push(PushCandidateInput {
+                        discard_kind: tile.kind,
+                        shanten_after: sum.shanten,
+                        offense_ev: if sum.ev_computed {
+                            sum.expected_score
+                        } else {
+                            0.0
+                        },
+                        win_prob: if sum.ev_computed { sum.win_prob } else { 0.0 },
+                    });
+                    open_discards.push(OpenDiscardCoachRow {
+                        discard: tile,
+                        shanten: sum.shanten,
+                        ev_computed: sum.ev_computed,
+                        expected_score: sum.expected_score,
+                        win_prob: sum.win_prob,
+                        tenpai_prob: sum.tenpai_prob,
+                        avg_win_score: sum.avg_win_score,
+                    });
+                }
+                open_discards.sort_by(|a, b| {
+                    b.ev_computed
+                        .cmp(&a.ev_computed)
+                        .then_with(|| {
+                            b.expected_score
+                                .partial_cmp(&a.expected_score)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .then_with(|| a.shanten.cmp(&b.shanten))
+                });
+                if !push_inputs.is_empty() {
+                    push_fold = Some(evaluate_push_fold(&safety_model, &push_inputs, &safety_ctx));
+                }
+            }
+        }
+        RoundPhase::AwaitingCalls {
+            discarder,
+            tile,
+            is_chankan: false,
+            ..
+        } if discarder != seat && round.legal_call_actions(seat).len() > 1 => {
+            let mut vo = vis_outside;
+            let mut va = vis_aka;
+            if (tile.kind as usize) < NUM_TILES {
+                vo[tile.kind as usize] = vo[tile.kind as usize].saturating_sub(1);
+            }
+            if tile.is_red {
+                va &= !tile.akadora_bit();
+            }
+            let from_seat = CallFrom::from_relative_4p((discarder + 4 - seat) % 4);
+            call_decision = Some(evaluate_call_decision(
+                &st.hand,
+                &st.melds,
+                tile,
+                from_seat,
+                &dora_inds,
+                &vo,
+                va,
+                discarded_mask,
+                turn,
+                0,
+                &rules,
+                &ev_opts,
+                &call_opts,
+                None,
+            ));
+        }
+        _ => {}
+    }
+
+    to_js(&Coach4pAnalysis {
+        seat,
+        shanten,
+        is_open: st.is_open(),
+        threats,
+        tile_safeties,
+        push_fold,
+        discard_analysis,
+        open_discards,
+        call_decision,
+        riichi_decision,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Simulate4pChunkRequest {
+    pub rules: Rules,
+    pub mode: String, // "rounds" | "east_only" | "hanchan"
+    pub count: u32,
+    pub bot_kind: BotKind,
+    pub base_seed: f64,
+    #[serde(default)]
+    pub record_samples: u32,
+}
+
+/// Runs a deterministic chunk of 4-player self-play rounds or full matches, returning aggregate
+/// Houou-comparable metrics (`Sim4pReport`) plus optional recorded `ParsedKyoku` sample logs.
+#[wasm_bindgen]
+pub fn simulate_4p_chunk_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: Simulate4pChunkRequest = from_js(req_js)?;
+    req.rules.sanma = false;
+    req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
+    let seed = sanitize_seed(req.base_seed);
+    let cfg = BotConfig::default();
+
+    let report: Sim4pReport = match req.mode.as_str() {
+        "east_only" => simulate_4p_matches(
+            req.count.clamp(1, 20),
+            MatchLength::EastOnly,
+            req.rules,
+            seed,
+            req.bot_kind,
+            cfg,
+        ),
+        "hanchan" => simulate_4p_matches(
+            req.count.clamp(1, 10),
+            MatchLength::Hanchan,
+            req.rules,
+            seed,
+            req.bot_kind,
+            cfg,
+        ),
+        _ => simulate_4p_rounds(req.count.clamp(1, 100), req.rules, seed, req.bot_kind, cfg),
+    }
+    .map_err(|e| JsValue::from_str(&e))?;
+
+    let sample_n = req.record_samples.min(6);
+    let mut sample_kyokus: Vec<ParsedKyoku> = Vec::with_capacity(sample_n as usize);
+    if sample_n > 0 {
+        let mut b0 = make_bot(req.bot_kind, cfg);
+        let mut b1 = make_bot(req.bot_kind, cfg);
+        let mut b2 = make_bot(req.bot_kind, cfg);
+        let mut b3 = make_bot(req.bot_kind, cfg);
+        for i in 0..sample_n {
+            let s = seed.wrapping_add((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let wall = Wall136::from_seed(s, req.rules.akadora);
+            let dealer = (i % 4) as u8;
+            let mut round = RoundState::new(
+                Wind::East,
+                dealer,
+                dealer,
+                0,
+                0,
+                [STARTING_SCORE_4P; 4],
+                req.rules,
+                wall,
+            );
+            let mut refs: [&mut dyn BotPolicy; 4] =
+                [b0.as_mut(), b1.as_mut(), b2.as_mut(), b3.as_mut()];
+            if let Ok((_, kyoku)) = play_round_recording_mjai(&mut round, &mut refs, i as usize) {
+                sample_kyokus.push(kyoku);
+            }
+        }
+    }
+
+    #[derive(Serialize)]
+    struct Sim4pOut {
+        report: Sim4pReport,
+        sample_kyokus: Vec<ParsedKyoku>,
+    }
+    to_js(&Sim4pOut {
+        report,
+        sample_kyokus,
+    })
+}
+
+/// Auto-detects and parses MJAI JSONL, Tenhou JSON (`tenhou.net/6`), or Tenhou `.mjlog` XML
+/// into a canonical [`ParsedGameLog`].
+#[wasm_bindgen]
+pub fn parse_game_log_js(raw_text: String) -> Result<JsValue, JsValue> {
+    let parsed = parse_game_log(&raw_text).map_err(|e| JsValue::from_str(&e))?;
+    to_js(&parsed)
+}
+
+/// Deterministically replays a [`ParsedKyoku`] into turn-by-turn [`TurnSnapshot`]s.
+#[wasm_bindgen]
+pub fn replay_kyoku_snapshots_js(kyoku_js: JsValue, rules_js: JsValue) -> Result<JsValue, JsValue> {
+    let kyoku: ParsedKyoku = from_js(kyoku_js)?;
+    let mut rules: Rules = from_js(rules_js)?;
+    rules.sanma = false;
+    rules.max_turns = rules.max_turns.clamp(1, 24);
+    let snaps = replay_kyoku_snapshots(&kyoku, rules).map_err(|e| JsValue::from_str(&e))?;
+    to_js(&snaps)
+}
+
+#[derive(Deserialize)]
+pub struct BranchLogRequest {
+    pub snapshot: TurnSnapshot,
+    #[serde(default)]
+    pub override_turn: Option<TurnAction>,
+    #[serde(default)]
+    pub override_call: Option<(u8, CallAction)>,
+    #[serde(default = "default_true")]
+    pub reshuffle_unseen: bool,
+    pub seed: f64,
+}
+
+/// Branches a [`TurnSnapshot`] into a playable [`RoundState`] (optionally reshuffling unseen
+/// tiles and applying an alternative turn or call action).
+#[wasm_bindgen]
+pub fn branch_log_snapshot_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let req: BranchLogRequest = from_js(req_js)?;
+    let round = branch_from_snapshot(
+        &req.snapshot,
+        req.override_turn,
+        req.override_call,
+        req.reshuffle_unseen,
+        sanitize_seed(req.seed),
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+    to_js(&round)
+}
+
+#[derive(Deserialize)]
+pub struct RolloutLogBranchRequest {
+    pub snapshot: TurnSnapshot,
+    pub actor: u8,
+    #[serde(default)]
+    pub override_turn: Option<TurnAction>,
+    #[serde(default)]
+    pub override_call: Option<(u8, CallAction)>,
+    pub num_trials: u32,
+    #[serde(default = "default_true")]
+    pub reshuffle_unseen: bool,
+    pub bot_kind: BotKind,
+    pub base_seed: f64,
+}
+
+/// Runs `num_trials` (clamped `<= 200`) Monte Carlo bot rollouts from a [`TurnSnapshot`] to
+/// compare alternative discards or calls empirically.
+#[wasm_bindgen]
+pub fn rollout_log_branch_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let req: RolloutLogBranchRequest = from_js(req_js)?;
+    let report = rollout_log_branch(
+        &req.snapshot,
+        req.actor % 4,
+        req.override_turn,
+        req.override_call,
+        req.num_trials.clamp(1, 200),
+        req.reshuffle_unseen,
+        req.bot_kind,
+        BotConfig::default(),
+        sanitize_seed(req.base_seed),
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+    to_js(&report)
 }
 
 #[cfg(test)]

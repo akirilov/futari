@@ -12,6 +12,7 @@ import {
   BarChart3,
   Cpu,
   Edit3,
+  FileText,
   Gamepad2,
   Globe,
   Info,
@@ -19,6 +20,7 @@ import {
   MessageSquarePlus,
   RefreshCw,
   Settings,
+  Swords,
 } from 'lucide-react';
 import { initSwUpdater, type SwUpdaterController } from './pwa/swUpdate';
 import { getEngine } from './engine/adapter';
@@ -32,6 +34,7 @@ import {
   RULES_PRESETS,
   type CustomScenario,
   type HandRecord,
+  type ParsedGameLog,
 } from './engine/types';
 import {
   DEFAULT_SETTINGS,
@@ -43,6 +46,8 @@ import {
 } from './storage/db';
 import { applyLanguageAndTerminology, initI18n } from './i18n/i18n';
 import { PlayView } from './features/PlayView';
+import { Table4pView, type BranchedRoundLaunch } from './features/Table4pView';
+import { LogReviewView } from './features/LogReviewView';
 import { HandEditorView } from './features/HandEditorView';
 import { DetailedAnalysisView } from './features/DetailedAnalysisView';
 import { SimulationView } from './features/SimulationView';
@@ -60,7 +65,8 @@ import {
   type ChangelogRelease,
 } from './data/changelog';
 
-type ActiveRoute = 'play' | 'editor' | 'analysis' | 'simulation' | 'settings' | 'contact';
+type ActiveRoute =
+  'play' | 'table4p' | 'log_review' | 'editor' | 'analysis' | 'simulation' | 'settings' | 'contact';
 
 export const App: React.FC = () => {
   const { t } = useTranslation(['common', 'mahjong']);
@@ -95,6 +101,11 @@ export const App: React.FC = () => {
   } | null>(null);
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
   const [pwaUpdating, setPwaUpdating] = useState(false);
+  const [branchedLaunch, setBranchedLaunch] = useState<BranchedRoundLaunch | null>(null);
+  const [externalGameLog, setExternalGameLog] = useState<{
+    log: ParsedGameLog;
+    nonce: number;
+  } | null>(null);
 
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
@@ -528,6 +539,8 @@ export const App: React.FC = () => {
 
   const navItems: { id: ActiveRoute; label: string; icon: React.ReactNode }[] = [
     { id: 'play', label: t('common:nav_play'), icon: <Gamepad2 className="h-4 w-4" /> },
+    { id: 'table4p', label: t('common:nav_table4p'), icon: <Swords className="h-4 w-4" /> },
+    { id: 'log_review', label: t('common:nav_log_review'), icon: <FileText className="h-4 w-4" /> },
     { id: 'editor', label: t('common:nav_editor'), icon: <Edit3 className="h-4 w-4" /> },
     { id: 'analysis', label: t('common:nav_analysis'), icon: <BarChart3 className="h-4 w-4" /> },
     { id: 'simulation', label: t('common:nav_simulation'), icon: <Cpu className="h-4 w-4" /> },
@@ -703,6 +716,32 @@ export const App: React.FC = () => {
           />
         </div>
         {/* Mount HandEditorView fresh on visit so it snapshots the live Play state and discards uncommitted edits on tab leave */}
+        {!reviewState && route === 'table4p' && (
+          <Table4pView
+            settings={settings}
+            isActive={noGlobalModalOpen}
+            branchedLaunch={branchedLaunch}
+            onClearBranchedLaunch={() => setBranchedLaunch(null)}
+            onNotify={notify}
+          />
+        )}
+        {!reviewState && route === 'log_review' && (
+          <LogReviewView
+            settings={settings}
+            isActive={noGlobalModalOpen}
+            externalLog={externalGameLog}
+            onBranchToTable={(round, humanSeat, label) => {
+              setBranchedLaunch({
+                round,
+                humanSeat,
+                label,
+                nonce: nextScenarioNonce(),
+              });
+              setRoute('table4p');
+            }}
+            onNotify={notify}
+          />
+        )}
         {!reviewState && route === 'editor' && (
           <HandEditorView
             isActive={noGlobalModalOpen}
@@ -754,6 +793,10 @@ export const App: React.FC = () => {
                 settings={settings}
                 onNotify={notify}
                 onBenchmarkSaved={() => setStatsRefreshToken((n) => n + 1)}
+                onInspectLog={(log) => {
+                  setExternalGameLog({ log, nonce: nextScenarioNonce() });
+                  setRoute('log_review');
+                }}
               />
             )}
             {route === 'settings' && (

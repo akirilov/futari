@@ -2,6 +2,8 @@
   "app_name": "Futari",
   "app_tagline": "一人麻雀トレーニングパートナー",
   "nav_play": "対局",
+  "nav_table4p": "4人対局",
+  "nav_log_review": "牌譜検討",
   "nav_editor": "牌姿エディタ",
   "nav_analysis": "詳細解析",
   "nav_simulation": "COMシミュレーション",
@@ -198,5 +200,8 @@
   "admin_delete_aria": "レポートを削除",
   "admin_context_label": "環境情報",
   "admin_load_screenshot": "画像を読み込む（{kb} KB）",
-  "admin_lightbox_alt": "スクリーンショット拡大表示"
+  "admin_lightbox_alt": "スクリーンショット拡大表示",
+  "loading": "読み込み中...",
+  "prev": "前へ",
+  "next": "次へ"
 }

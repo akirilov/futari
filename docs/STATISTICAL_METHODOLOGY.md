@@ -322,3 +322,24 @@ While Phase 1 (open-meld scoring & open-call EV) and Phase 2 (discard safety & p
 | `HOUOU_NON_RYANMEN_BASE_BY_RANK` | `2.6% / 4.3% / 5.2% / 3.0%` | `crates/mahjong-core/src/safety.rs` | Published Houou non-ryanmen deal-in baseline by rank (`1/9`, `2/8`, `3/7`, `4/5/6`) |
 | `HOUOU_KO_RIICHI_AVG_COST` / `HOUOU_OYA_RIICHI_AVG_COST` | `6,650` / `9,500` pts | `crates/mahjong-core/src/safety.rs` | Published Houou average Riichi deal-in payouts (non-dealer / dealer) |
 | `HOUOU_KO_OPEN_AVG_COST` / `HOUOU_OYA_OPEN_AVG_COST` | `3,788` / `5,682` pts | `crates/mahjong-core/src/safety.rs` | Published Houou average open-hand payouts (non-dealer / dealer) |
+
+---
+
+## 9. Multi-Player 4P Engine, Bots & Log Branching (Phases 3–5)
+
+### 9.1 4-Player State Machine & Conservation Invariants (`game4p.rs`)
+
+`RoundState` and `MatchState` implement deterministic, serializable 4-player Riichi Mahjong rules (Mahjong Soul & Tenhou presets) verified by 500-round fuzz tests:
+- **136-tile physical conservation:** `live_tiles_remaining() + 14 (dead wall) + sum(hands + melds + uncalled rivers) == 136` on every state transition (including Ankan, Kakan, Daiminkan, Rinshan draws, and Chankan windows).
+- **Zero-sum point conservation:** `sum(seat.score) + riichi_sticks * 1,000 == 100,000` across Tsumo, Single/Double Ron (`atamahane` when `double_ron == false`), Pao (Daisangen/Daisuushii full Tsumo liability & 50/50 Ron split), Noten Bappu, Nagashi Mangan, and Riichi declarations (cancelled if declaration tile is Ron'd).
+- **Complete 4P rules:** Exact `Ron > Pon/Daiminkan > Chi` priority, temporary & permanent Riichi furiten, `kuikae` swap-calling bans, Kandora timing (immediate on Ankan; post-discard on Daiminkan/Kakan), all 5 abortive draws (`Kyuushu Kyuuhai`, `Suufon Renda`, `Suukaikan`, `Suucha Riichi`, `Sanchahou`), `renchan`, `tobi`, `Shaa-nyuu`, and All-Last `agari-yame`/`tenpai-yame`.
+
+### 9.2 Analytical Bot Policy (`bot.rs`)
+
+- **`HououAnalyticalBot`** introduces no ad-hoc heuristic magic weights: it delegates offense, Riichi vs. Dama, Riichi Okuri-kan, open-hand continuation, and Chii/Pon/Daiminkan decisions directly to Phase 1's analytical EV solvers (`ev/analyze.rs`, `ev/dama_dp.rs`, `ev/open.rs`) and delegates defense/folding directly to Phase 2's `HououBayesianSafetyModel` and `evaluate_push_fold` (`safety.rs`) under strict information hiding (public table state + own closed hand only).
+- **`FastBot`** provides a sub-millisecond ukeire + Bayesian safety policy for rapid 500+ round fuzzing, empirical log branch rollouts, and casual opponents.
+
+### 9.3 Client-Side Log Replay & What-If Branching (`log.rs`)
+
+- Supports strictly local client-side parsing of **MJAI JSONL**, **Tenhou JSON (`tenhou.net/6` / Mahjong Soul converter format)**, and **Tenhou `.mjlog` XML** (no scraping or third-party archive redistribution).
+- Reconstructs exact 136-tile `Wall136` snapshots at every decision point (`replay_kyoku_snapshots`), supports interactive branching into `Table4pView` (preserving original wall OR deterministically reshuffling only unseen wall tiles while freezing all visible hands, rivers, melds, and dora indicators), and runs N-trial empirical Monte Carlo rollouts (`rollout_log_branch`) to compare alternative lines.

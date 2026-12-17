@@ -50,6 +50,7 @@ interface DiscardTablePanelProps {
     pureDama?: boolean,
   ) => Promise<DiscardYakuBreakdown>;
   onToggleShowEvPanel: () => void;
+  onToggleOpenEvStats?: () => void;
   onSelectDiscard: (tile: Tile) => void;
   onCallKita?: () => void;
   onCallAnkan?: (kind: number) => void;
@@ -68,6 +69,7 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   explainContextKey = '',
   onExplainYaku,
   onToggleShowEvPanel,
+  onToggleOpenEvStats,
   onSelectDiscard,
   onCallKita,
   onCallAnkan,
@@ -103,6 +105,12 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
   const displayAnalysis = displayEnriched?.analysis ?? null;
   const furitenBadgesEnabled = showFuritenBadges ?? getModeCapabilities(settings).showFuritenBadges;
   const isLight = settings.theme === 'light';
+  const isRealisticModel = effectiveEvModel(settings) === 'realistic_4p';
+  const anyOpenEv = Boolean(
+    isRealisticModel &&
+    settings.showOpenEvStats !== false &&
+    displayEnriched?.candidates.some((c) => c.cand.open_ev_computed),
+  );
   const riichiBadgeLabel = isDoubleRiichiEligible
     ? t('mahjong:ev_double_riichi_badge')
     : t('mahjong:ev_riichi_badge');
@@ -178,13 +186,32 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
               <Loader2 className="h-3 w-3 shrink-0 animate-spin opacity-65" aria-hidden="true" />
             )}
           </h2>
-          <button
-            type="button"
-            onClick={onToggleShowEvPanel}
-            className="futari-btn-secondary shrink-0 px-2 py-1 text-xs"
-          >
-            {showEvPanel ? t('mahjong:btn_hide_ev') : t('mahjong:btn_show_ev')}
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {isRealisticModel && onToggleOpenEvStats && showEvPanel && !quizLocked && (
+              <button
+                type="button"
+                aria-pressed={settings.showOpenEvStats !== false}
+                onClick={onToggleOpenEvStats}
+                title={t('mahjong:open_ev_toggle_tooltip')}
+                className={`rounded-lg border px-2 py-1 text-[11px] font-bold transition cursor-pointer ${
+                  settings.showOpenEvStats !== false
+                    ? isLight
+                      ? 'border-teal-600/50 bg-teal-100 text-teal-900'
+                      : 'border-teal-400/55 bg-teal-500/20 text-teal-200'
+                    : 'futari-btn-secondary opacity-75'
+                }`}
+              >
+                {t('mahjong:open_ev_toggle_label')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onToggleShowEvPanel}
+              className="futari-btn-secondary shrink-0 px-2 py-1 text-xs"
+            >
+              {showEvPanel ? t('mahjong:btn_hide_ev') : t('mahjong:btn_show_ev')}
+            </button>
+          </div>
         </div>
         <p
           className={`min-h-[2.25rem] text-[11px] leading-[1.125rem] transition-opacity ${
@@ -553,10 +580,18 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                 <tr className="border-b border-[var(--border-subtle)] text-[11px] opacity-70">
                   <th className="py-1.5 pe-2">{t('mahjong:col_discard')}</th>
                   <th className="py-1.5 pe-2">{t('mahjong:col_grade')}</th>
-                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_ev')}</th>
-                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_win_prob')}</th>
-                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_tenpai_prob')}</th>
-                  <th className="py-1.5 pe-2 text-right">{t('mahjong:col_avg_score')}</th>
+                  <th className="py-1.5 pe-2 text-right">
+                    {anyOpenEv ? t('mahjong:col_ev_open') : t('mahjong:col_ev')}
+                  </th>
+                  <th className="py-1.5 pe-2 text-right">
+                    {anyOpenEv ? t('mahjong:col_win_prob_open') : t('mahjong:col_win_prob')}
+                  </th>
+                  <th className="py-1.5 pe-2 text-right">
+                    {anyOpenEv ? t('mahjong:col_tenpai_prob_open') : t('mahjong:col_tenpai_prob')}
+                  </th>
+                  <th className="py-1.5 pe-2 text-right">
+                    {anyOpenEv ? t('mahjong:col_avg_score_open') : t('mahjong:col_avg_score')}
+                  </th>
                   <th className="py-1.5 pe-1">
                     <Term id="ukeire" showTooltip={settings.glossaryTooltips} />
                   </th>
@@ -883,6 +918,20 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                         {cand.ev_computed ? (
                           <div>
                             <div>{Math.round(item.effectiveEv).toLocaleString()}</div>
+                            {anyOpenEv && cand.open_ev_computed && (
+                              <div
+                                title={t('mahjong:open_ev_value_tooltip')}
+                                className={`text-[10px] font-bold ${
+                                  (cand.open_expected_score ?? 0) > item.effectiveEv + 50
+                                    ? isLight
+                                      ? 'text-teal-700'
+                                      : 'text-teal-300'
+                                    : 'opacity-65'
+                                }`}
+                              >
+                                ({Math.round(cand.open_expected_score ?? 0).toLocaleString()})
+                              </div>
+                            )}
                             {item.effectiveEvLoss >= 1 && (
                               <div
                                 className={`text-[10px] ${
@@ -898,111 +947,140 @@ export const DiscardTablePanel: React.FC<DiscardTablePanelProps> = ({
                         )}
                       </td>
                       <td className="py-1.5 pe-2 text-right">
-                        {cand.ev_computed ? `${(item.effectiveWinProb * 100).toFixed(1)}%` : '—'}
-                      </td>
-                      <td className="py-1.5 pe-2 text-right">
-                        {cand.ev_computed && cand.tenpai_prob > 0 ? (
-                          onExplainYaku ? (
-                            <TenpaiWaitPopover
-                              tenpaiProb={cand.tenpai_prob}
-                              action="discard"
-                              tile={cand.discard}
-                              cacheKey={`${explainContextKey}:discard:${tileKey(cand.discard)}:${
-                                rd ? (rd.recommend_riichi ? 'r' : 'd') : 'auto'
-                              }`}
-                              loadBreakdown={() =>
-                                onExplainYaku(
-                                  'discard',
-                                  cand.discard,
-                                  rd ? !rd.recommend_riichi : null,
-                                )
-                              }
-                              stanceComparison={
-                                rd
-                                  ? {
-                                      riichiLabel: riichiBadgeLabel,
-                                      riichiValue: rd.riichi_avg_win_score,
-                                      damaValue: rd.dama_avg_win_score,
-                                      riichiCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:r`,
-                                      damaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:d`,
-                                      loadRiichi: () =>
-                                        onExplainYaku('discard', cand.discard, false),
-                                      loadDama: () => onExplainYaku('discard', cand.discard, true),
-                                      ...(hasPureDamaDivergence(rd)
-                                        ? {
-                                            pureDamaValue: rd.pure_dama_avg_win_score ?? 0,
-                                            pureDamaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:pd`,
-                                            loadPureDama: () =>
-                                              onExplainYaku('discard', cand.discard, true, true),
-                                          }
-                                        : {}),
-                                    }
-                                  : undefined
-                              }
-                              theme={settings.theme}
-                              tileSet={settings.tileSet}
-                              indicesMode={settings.tileIndices}
-                              colorblindMarkers={settings.colorblindMarkers}
-                            />
-                          ) : (
-                            `${(cand.tenpai_prob * 100).toFixed(1)}%`
-                          )
-                        ) : cand.ev_computed ? (
-                          '0.0%'
+                        {cand.ev_computed ? (
+                          <div>
+                            <div>{`${(item.effectiveWinProb * 100).toFixed(1)}%`}</div>
+                            {anyOpenEv && cand.open_ev_computed && (
+                              <div className="text-[10px] opacity-65">
+                                ({((cand.open_win_prob ?? 0) * 100).toFixed(1)}%)
+                              </div>
+                            )}
+                          </div>
                         ) : (
                           '—'
                         )}
                       </td>
                       <td className="py-1.5 pe-2 text-right">
-                        {cand.ev_computed && item.effectiveAvgWinScore > 0 ? (
-                          onExplainYaku ? (
-                            <AvgWinPopover
-                              avgWinScore={item.effectiveAvgWinScore}
-                              action="discard"
-                              tile={cand.discard}
-                              cacheKey={`${explainContextKey}:discard:${tileKey(cand.discard)}:${
-                                rd ? (rd.recommend_riichi ? 'r' : 'd') : 'auto'
-                              }`}
-                              loadBreakdown={() =>
-                                onExplainYaku(
-                                  'discard',
-                                  cand.discard,
-                                  rd ? !rd.recommend_riichi : null,
-                                )
-                              }
-                              stanceComparison={
-                                rd
-                                  ? {
-                                      riichiLabel: riichiBadgeLabel,
-                                      riichiValue: rd.riichi_avg_win_score,
-                                      damaValue: rd.dama_avg_win_score,
-                                      riichiCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:r`,
-                                      damaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:d`,
-                                      loadRiichi: () =>
-                                        onExplainYaku('discard', cand.discard, false),
-                                      loadDama: () => onExplainYaku('discard', cand.discard, true),
-                                      ...(hasPureDamaDivergence(rd)
-                                        ? {
-                                            pureDamaValue: rd.pure_dama_avg_win_score ?? 0,
-                                            pureDamaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:pd`,
-                                            loadPureDama: () =>
-                                              onExplainYaku('discard', cand.discard, true, true),
-                                          }
-                                        : {}),
-                                    }
-                                  : undefined
-                              }
-                              theme={settings.theme}
-                              tileSet={settings.tileSet}
-                              indicesMode={settings.tileIndices}
-                              colorblindMarkers={settings.colorblindMarkers}
-                            />
+                        <div>
+                          {cand.ev_computed && cand.tenpai_prob > 0 ? (
+                            onExplainYaku ? (
+                              <TenpaiWaitPopover
+                                tenpaiProb={cand.tenpai_prob}
+                                action="discard"
+                                tile={cand.discard}
+                                cacheKey={`${explainContextKey}:discard:${tileKey(cand.discard)}:${
+                                  rd ? (rd.recommend_riichi ? 'r' : 'd') : 'auto'
+                                }`}
+                                loadBreakdown={() =>
+                                  onExplainYaku(
+                                    'discard',
+                                    cand.discard,
+                                    rd ? !rd.recommend_riichi : null,
+                                  )
+                                }
+                                stanceComparison={
+                                  rd
+                                    ? {
+                                        riichiLabel: riichiBadgeLabel,
+                                        riichiValue: rd.riichi_avg_win_score,
+                                        damaValue: rd.dama_avg_win_score,
+                                        riichiCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:r`,
+                                        damaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:d`,
+                                        loadRiichi: () =>
+                                          onExplainYaku('discard', cand.discard, false),
+                                        loadDama: () =>
+                                          onExplainYaku('discard', cand.discard, true),
+                                        ...(hasPureDamaDivergence(rd)
+                                          ? {
+                                              pureDamaValue: rd.pure_dama_avg_win_score ?? 0,
+                                              pureDamaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:pd`,
+                                              loadPureDama: () =>
+                                                onExplainYaku('discard', cand.discard, true, true),
+                                            }
+                                          : {}),
+                                      }
+                                    : undefined
+                                }
+                                theme={settings.theme}
+                                tileSet={settings.tileSet}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                            ) : (
+                              `${(cand.tenpai_prob * 100).toFixed(1)}%`
+                            )
+                          ) : cand.ev_computed ? (
+                            '0.0%'
                           ) : (
-                            Math.round(item.effectiveAvgWinScore).toLocaleString()
-                          )
-                        ) : (
-                          '—'
-                        )}
+                            '—'
+                          )}
+                          {anyOpenEv && cand.open_ev_computed && (
+                            <div className="text-[10px] opacity-65">
+                              ({((cand.open_tenpai_prob ?? 0) * 100).toFixed(1)}%)
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-1.5 pe-2 text-right">
+                        <div>
+                          {cand.ev_computed && item.effectiveAvgWinScore > 0 ? (
+                            onExplainYaku ? (
+                              <AvgWinPopover
+                                avgWinScore={item.effectiveAvgWinScore}
+                                action="discard"
+                                tile={cand.discard}
+                                cacheKey={`${explainContextKey}:discard:${tileKey(cand.discard)}:${
+                                  rd ? (rd.recommend_riichi ? 'r' : 'd') : 'auto'
+                                }`}
+                                loadBreakdown={() =>
+                                  onExplainYaku(
+                                    'discard',
+                                    cand.discard,
+                                    rd ? !rd.recommend_riichi : null,
+                                  )
+                                }
+                                stanceComparison={
+                                  rd
+                                    ? {
+                                        riichiLabel: riichiBadgeLabel,
+                                        riichiValue: rd.riichi_avg_win_score,
+                                        damaValue: rd.dama_avg_win_score,
+                                        riichiCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:r`,
+                                        damaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:d`,
+                                        loadRiichi: () =>
+                                          onExplainYaku('discard', cand.discard, false),
+                                        loadDama: () =>
+                                          onExplainYaku('discard', cand.discard, true),
+                                        ...(hasPureDamaDivergence(rd)
+                                          ? {
+                                              pureDamaValue: rd.pure_dama_avg_win_score ?? 0,
+                                              pureDamaCacheKey: `${explainContextKey}:discard:${tileKey(cand.discard)}:pd`,
+                                              loadPureDama: () =>
+                                                onExplainYaku('discard', cand.discard, true, true),
+                                            }
+                                          : {}),
+                                      }
+                                    : undefined
+                                }
+                                theme={settings.theme}
+                                tileSet={settings.tileSet}
+                                indicesMode={settings.tileIndices}
+                                colorblindMarkers={settings.colorblindMarkers}
+                              />
+                            ) : (
+                              Math.round(item.effectiveAvgWinScore).toLocaleString()
+                            )
+                          ) : (
+                            '—'
+                          )}
+                          {anyOpenEv &&
+                            cand.open_ev_computed &&
+                            (cand.open_avg_win_score ?? 0) > 0 && (
+                              <div className="text-[10px] opacity-65">
+                                ({Math.round(cand.open_avg_win_score ?? 0).toLocaleString()})
+                              </div>
+                            )}
+                        </div>
                       </td>
                       <td className="py-1.5 pe-1">
                         <UkeirePopover

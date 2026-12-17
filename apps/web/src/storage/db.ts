@@ -81,6 +81,7 @@ export interface AppSettings {
   realisticIppatsuKeep: number;
   realisticWaitWeights: boolean;
   realisticSeatAdjustments: boolean;
+  showOpenEvStats: boolean;
   realisticBannerDismissed: boolean;
   windMode: WindProgressionMode;
   windKyokuIndex: number;
@@ -119,6 +120,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   realisticIppatsuKeep: 0.85,
   realisticWaitWeights: true,
   realisticSeatAdjustments: true,
+  showOpenEvStats: true,
   realisticBannerDismissed: false,
   windMode: 'random',
   windKyokuIndex: 0,
@@ -163,6 +165,7 @@ export function buildEvOptions(
     realistic_ippatsu_keep: settings.realisticIppatsuKeep,
     realistic_wait_weights: settings.realisticWaitWeights,
     realistic_seat_adjustments: settings.realisticSeatAdjustments,
+    compute_open_ev: evModel === 'realistic_4p' && settings.showOpenEvStats !== false,
   };
 }
 

@@ -17,7 +17,7 @@ export interface ChangelogRelease {
   bugfixes: string[];
 }
 
-export const APP_VERSION = '0.6.20';
+export const APP_VERSION = '1.0.0';
 
 /** Fallback version assumed for returning users whose settings predate changelog tracking. */
 export const LEGACY_PREVIOUS_VERSION = '0.2.0';
@@ -27,6 +27,22 @@ export const LEGACY_PREVIOUS_VERSION = '0.2.0';
  * Bump `APP_VERSION` and prepend a new entry here whenever releasing updates.
  */
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '4-Player Riichi Engine, Open-Call EV, Discard Safety & Log Review Branching',
+    major: [
+      'Added full 4-Player vs. COM Riichi Mahjong Table (`Table4pView`) powered by a deterministic Rust/WASM 4-player state machine (`game4p.rs`) enforcing exact Mahjong Soul / Tenhou rules: Chii, Pon, Daiminkan, Ankan, Kakan, Chankan, Rinshan, kuikae restrictions, temporary & Riichi furiten, Double Ron / atamahane, Pao (Daisangen/Daisuushii), all 5 abortive draws, Nagashi Mangan, renchan, tobi, and Shaa-nyuu.',
+      'Added Open-Meld Scoring & Houou-Calibrated Open-Call EV Solver (`meld.rs`, `ev/open.rs`): evaluates open hands (1–4 called melds) and Chii/Pon/Daiminkan call vs. pass EV, and displays call-enabled Open EV, Win %, Tenpai %, and Avg Win in parentheses inside "What to Discard?" (Realistic mode, with an Open EV toggle; Classic Solo remains 100% isolated).',
+      'Added Houou-Calibrated Bayesian Discard Safety & Push/Fold Engine (`safety.rs`) plus `HououAnalyticalBot` & `FastBot` (`bot.rs`): live per-tile safety badges (`Genbutsu`, `Double Suji`, `One-Chance`, `4th-tile Kabe`, `Live Honor`, flush bias) and Push vs. Betaori Fold verdicts integrated directly into the 4P Coach.',
+      'Added 4-Player Log Review & What-If Branching (`LogReviewView`, `log.rs`): strictly client-side importer for MJAI JSONL, Tenhou JSON (`tenhou.net/6` / Mahjong Soul converters), and Tenhou `.mjlog` XML with turn-by-turn replay, Fog of War mode, 4P Coach overlay, one-click "Play Out From Here (vs. COM)" branching (Original Wall or Reshuffled Unseen Wall), and 40-trial empirical rollout comparisons.',
+      'Added 4-Player Realistic Self-Play Benchmark tab in COM Simulation reporting per-seat Win %, Deal-In %, Riichi %, Call %, Draw %, Avg Win Score, and Avg Win Turn, with one-click inspection of recorded MJAI sample rounds in Log Review.',
+    ],
+    minor: [
+      'Audited and documented all Phase 1–4 statistical parameters and published Tenhou Houou provenance in `docs/STATISTICAL_METHODOLOGY.md` and `docs/data/houou_reference_stats.json`, and added full EN/JA localization (951/951 keys).',
+    ],
+    bugfixes: [],
+  },
   {
     version: '0.6.20',
     date: '2026-12-16',

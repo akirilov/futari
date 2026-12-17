@@ -5,7 +5,10 @@
 
 import * as Comlink from 'comlink';
 import initWasm, {
+  advance_4p_match_round_js,
   analyze_discards_js,
+  apply_4p_turn_action_js,
+  branch_log_snapshot_js,
   check_riichi_ankan_js,
   compute_detailed_analysis_js,
   compute_shanten_js,
@@ -18,14 +21,26 @@ import initWasm, {
   explain_discard_yaku_js,
   find_isolated_honor_js,
   format_mpsz_js,
+  get_4p_coach_analysis_js,
   init_engine,
+  parse_game_log_js,
   parse_mpsz_js,
   parse_scenario_js,
+  replay_kyoku_snapshots_js,
+  resolve_4p_calls_js,
+  rollout_log_branch_js,
   score_hand_js,
+  simulate_4p_chunk_js,
   simulate_chunk_js,
+  start_4p_match_js,
+  step_4p_bot_js,
 } from '../wasm/mahjong_wasm.js';
 import type {
   AnalysisFilter,
+  BotKind,
+  BranchRolloutReport,
+  CallAction4p,
+  Coach4pAnalysis,
   CustomScenario,
   DealtHand,
   DetailedAnalysisReport,
@@ -34,11 +49,20 @@ import type {
   ExplainActionKind,
   HandAnalysisResult,
   HandRecord,
+  Match4pStepOutput,
+  MatchLength,
+  MatchState4p,
+  ParsedGameLog,
+  ParsedKyoku,
   RiichiAnkanDecisionResult,
   RiichiDecisionResult,
+  RoundState4p,
   Rules,
   ScoreResult,
+  Sim4pReport,
   Tile,
+  TurnAction4p,
+  TurnSnapshot,
   YakuOddsResult,
 } from './types';
 
@@ -282,6 +306,116 @@ const workerApi = {
   }): Promise<DiscardYakuBreakdown> {
     await ensureReady();
     return explain_discard_yaku_js(params) as DiscardYakuBreakdown;
+  },
+
+  async start4pMatch(params: {
+    length: MatchLength;
+    rules: Rules;
+    seed: number;
+    human_seat?: number;
+  }): Promise<Match4pStepOutput> {
+    await ensureReady();
+    return start_4p_match_js(params) as Match4pStepOutput;
+  },
+
+  async apply4pTurnAction(params: {
+    match_state: MatchState4p;
+    seat: number;
+    action: TurnAction4p;
+    human_seat?: number;
+  }): Promise<Match4pStepOutput> {
+    await ensureReady();
+    return apply_4p_turn_action_js(params) as Match4pStepOutput;
+  },
+
+  async resolve4pCalls(params: {
+    match_state: MatchState4p;
+    human_seat: number;
+    human_action: CallAction4p;
+    bot_kind: BotKind;
+  }): Promise<Match4pStepOutput> {
+    await ensureReady();
+    return resolve_4p_calls_js(params) as Match4pStepOutput;
+  },
+
+  async step4pBot(params: {
+    match_state: MatchState4p;
+    human_seat: number;
+    bot_kind: BotKind;
+  }): Promise<Match4pStepOutput> {
+    await ensureReady();
+    return step_4p_bot_js(params) as Match4pStepOutput;
+  },
+
+  async advance4pMatchRound(params: { match_state: MatchState4p; human_seat?: number }): Promise<{
+    continued: boolean;
+    match_state: MatchState4p;
+    legal_turn_actions: TurnAction4p[];
+    legal_call_actions: CallAction4p[];
+  }> {
+    await ensureReady();
+    return advance_4p_match_round_js(params) as {
+      continued: boolean;
+      match_state: MatchState4p;
+      legal_turn_actions: TurnAction4p[];
+      legal_call_actions: CallAction4p[];
+    };
+  },
+
+  async get4pCoachAnalysis(params: {
+    round: RoundState4p;
+    seat: number;
+    max_cache_states?: number;
+  }): Promise<Coach4pAnalysis> {
+    await ensureReady();
+    return get_4p_coach_analysis_js(params) as Coach4pAnalysis;
+  },
+
+  async simulate4pChunk(params: {
+    rules: Rules;
+    mode: 'rounds' | 'east_only' | 'hanchan';
+    count: number;
+    bot_kind: BotKind;
+    base_seed: number;
+    record_samples?: number;
+  }): Promise<{ report: Sim4pReport; sample_kyokus: ParsedKyoku[] }> {
+    await ensureReady();
+    return simulate_4p_chunk_js(params) as { report: Sim4pReport; sample_kyokus: ParsedKyoku[] };
+  },
+
+  async parseGameLog(rawText: string): Promise<ParsedGameLog> {
+    await ensureReady();
+    return parse_game_log_js(rawText) as ParsedGameLog;
+  },
+
+  async replayKyokuSnapshots(kyoku: ParsedKyoku, rules: Rules): Promise<TurnSnapshot[]> {
+    await ensureReady();
+    return replay_kyoku_snapshots_js(kyoku, rules) as TurnSnapshot[];
+  },
+
+  async branchLogSnapshot(params: {
+    snapshot: TurnSnapshot;
+    override_turn?: TurnAction4p | null;
+    override_call?: [number, CallAction4p] | null;
+    reshuffle_unseen?: boolean;
+    seed: number;
+  }): Promise<RoundState4p> {
+    await ensureReady();
+    return branch_log_snapshot_js(params) as RoundState4p;
+  },
+
+  async rolloutLogBranch(params: {
+    snapshot: TurnSnapshot;
+    actor: number;
+    override_turn?: TurnAction4p | null;
+    override_call?: [number, CallAction4p] | null;
+    num_trials: number;
+    reshuffle_unseen?: boolean;
+    bot_kind: BotKind;
+    base_seed: number;
+  }): Promise<BranchRolloutReport> {
+    await ensureReady();
+    return rollout_log_branch_js(params) as BranchRolloutReport;
   },
 };
 

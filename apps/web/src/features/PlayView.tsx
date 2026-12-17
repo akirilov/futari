@@ -2476,6 +2476,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
       explainContextKey={explainContextKey}
       onExplainYaku={handleExplainYaku}
       onToggleShowEvPanel={toggleShowHints}
+      onToggleOpenEvStats={() =>
+        onUpdateSettings({ showOpenEvStats: settings.showOpenEvStats === false })
+      }
       onCallKita={canCallKita ? () => void handleKita() : undefined}
       onCallAnkan={ankanQuadKinds.length > 0 ? (k) => void handleAnkan(k) : undefined}
       onSelectDiscard={(tile) => {

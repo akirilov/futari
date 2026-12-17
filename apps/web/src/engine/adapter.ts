@@ -188,6 +188,53 @@ export function getEngine(): EngineAdapter {
       return runTrackedAnalysis((proxy) => proxy.evaluateRiichiAnkan(params));
     },
 
+    start4pMatch(params) {
+      return interactive.proxy.start4pMatch(params);
+    },
+
+    apply4pTurnAction(params) {
+      return interactive.proxy.apply4pTurnAction(params);
+    },
+
+    resolve4pCalls(params) {
+      return interactive.proxy.resolve4pCalls(params);
+    },
+
+    step4pBot(params) {
+      return interactive.proxy.step4pBot(params);
+    },
+
+    advance4pMatchRound(params) {
+      return interactive.proxy.advance4pMatchRound(params);
+    },
+
+    get4pCoachAnalysis(params) {
+      if (pendingAnalysisCalls.size > 0) {
+        abortActiveAnalysis('Superseded by newer 4P coach request');
+      }
+      return runTrackedAnalysis((proxy) => proxy.get4pCoachAnalysis(params));
+    },
+
+    simulate4pChunk(params) {
+      return heavy.proxy.simulate4pChunk(params);
+    },
+
+    parseGameLog(rawText) {
+      return interactive.proxy.parseGameLog(rawText);
+    },
+
+    replayKyokuSnapshots(kyoku, rules) {
+      return interactive.proxy.replayKyokuSnapshots(kyoku, rules);
+    },
+
+    branchLogSnapshot(params) {
+      return interactive.proxy.branchLogSnapshot(params);
+    },
+
+    rolloutLogBranch(params) {
+      return heavy.proxy.rolloutLogBranch(params);
+    },
+
     cancelAnalysis,
   };
 

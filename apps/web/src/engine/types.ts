@@ -103,6 +103,11 @@ export interface Rules {
   uradora: boolean;
   double_wind_pair_4fu: boolean;
   tenpai_exact_without_replacement: boolean;
+  kuitan?: boolean;
+  double_ron?: boolean;
+  kuikae_allowed?: boolean;
+  abortive_draws?: boolean;
+  nagashi_mangan?: boolean;
 }
 
 export const RULES_PRESETS: Record<Exclude<RulePreset, 'custom'>, Rules> = {
@@ -199,6 +204,7 @@ export interface EvOptions {
   realistic_ippatsu_keep?: number;
   realistic_wait_weights?: boolean;
   realistic_seat_adjustments?: boolean;
+  compute_open_ev?: boolean;
 }
 
 export type FuritenRisk = 'guaranteed' | 'likely';
@@ -222,6 +228,11 @@ export interface DiscardAnalysis {
   avg_win_score: number;
   ev_loss: number;
   grade: AssistGrade;
+  open_ev_computed?: boolean;
+  open_expected_score?: number;
+  open_win_prob?: number;
+  open_tenpai_prob?: number;
+  open_avg_win_score?: number;
 }
 
 export function classifyFuritenRisk(cand?: DiscardAnalysis | null): FuritenRisk | undefined {
@@ -241,6 +252,11 @@ export interface KitaAnalysis {
   avg_win_score: number;
   ev_loss: number;
   grade: AssistGrade;
+  open_ev_computed?: boolean;
+  open_expected_score?: number;
+  open_win_prob?: number;
+  open_tenpai_prob?: number;
+  open_avg_win_score?: number;
 }
 
 export interface AnkanAnalysis {
@@ -253,6 +269,11 @@ export interface AnkanAnalysis {
   avg_win_score: number;
   ev_loss: number;
   grade: AssistGrade;
+  open_ev_computed?: boolean;
+  open_expected_score?: number;
+  open_win_prob?: number;
+  open_tenpai_prob?: number;
+  open_avg_win_score?: number;
 }
 
 export interface RiichiAnkanDecisionResult {
@@ -713,6 +734,8 @@ export const ALL_YAKU_KEYS = [
   'ryanpeikou',
   'chinitsu',
   'tenhou',
+  'chiihou',
+  'chankan',
   'kokushi_musou',
   'kokushi13_wait',
   'suuankou',
@@ -727,3 +750,391 @@ export const ALL_YAKU_KEYS = [
   'junsei_chuuren',
   'suukantsu',
 ] as const;
+
+// ============================================================================
+// Phase 5: 4-Player Engine, Safety, Open Call Judgment, and MJAI Log Types
+// ============================================================================
+
+export type CallFrom = 'self_seat' | 'kamicha' | 'toimen' | 'shimocha';
+
+export type CalledMeld =
+  | { kind: 'chi'; start: number; called_tile: Tile; red_mask: number }
+  | { kind: 'pon'; tile: number; from: CallFrom; red_count: number }
+  | { kind: 'daiminkan'; tile: number; from: CallFrom; red_count: number }
+  | { kind: 'ankan'; tile: number; red_count: number }
+  | { kind: 'kakan'; tile: number; from: CallFrom; red_count: number };
+
+export type SafetyCategory =
+  'genbutsu' | 'very_safe' | 'safe' | 'moderate' | 'dangerous' | 'very_dangerous';
+
+export interface FlushBias {
+  suit: number;
+  strength_pct: number;
+}
+
+export interface OpponentThreat {
+  seat: number;
+  is_dealer: boolean;
+  is_riichi: boolean;
+  open_melds_count: number;
+  tenpai_prob: number;
+  expected_win_cost: number;
+  live_suji_count: number;
+  total_suji_count: number;
+  flush_bias: FlushBias | null;
+}
+
+export interface TileSafety {
+  tile_kind: number;
+  deal_in_prob: number;
+  expected_loss: number;
+  category: SafetyCategory;
+  reasons: string[];
+  per_opponent_prob: [number, number][];
+}
+
+export type PushFoldVerdict = 'push' | 'fold' | 'borderline';
+
+export interface PushDiscardEval {
+  discard_kind: number;
+  shanten_after: number;
+  offense_ev: number;
+  immediate_loss: number;
+  future_push_loss: number;
+  net_push_ev: number;
+  safety: TileSafety;
+}
+
+export interface PushFoldResult {
+  verdict: PushFoldVerdict;
+  best_push_discard: number;
+  best_push_ev: number;
+  best_fold_discard: number;
+  best_fold_ev: number;
+  ev_diff: number;
+  passive_loss_on_fold: number;
+  threats: OpponentThreat[];
+  discards: PushDiscardEval[];
+}
+
+export interface CallOptionAnalysis {
+  meld: CalledMeld;
+  discard: Tile | null;
+  shanten_after: number;
+  raw_ev: number;
+  defense_penalty: number;
+  net_ev: number;
+  win_prob: number;
+  tenpai_prob: number;
+  avg_win_score: number;
+  ev_diff_vs_pass: number;
+}
+
+export interface CallDecisionResult {
+  pass_ev: number;
+  pass_win_prob: number;
+  pass_tenpai_prob: number;
+  pass_avg_win_score: number;
+  options: CallOptionAnalysis[];
+  recommend_call: boolean;
+  best_option_index: number | null;
+  ev_diff: number;
+}
+
+export type BotKind = 'fast' | 'houou_analytical';
+export type MatchLength = 'east_only' | 'hanchan';
+
+export interface HandCounts4p {
+  counts: number[];
+  akadora: number;
+}
+
+export interface RiverTile4p {
+  tile: Tile;
+  is_tedashi: boolean;
+  is_riichi: boolean;
+  was_called: boolean;
+}
+
+export interface SeatState4p {
+  seat: number;
+  hand: HandCounts4p;
+  last_draw: Tile | null;
+  melds: CalledMeld[];
+  river: RiverTile4p[];
+  riichi_turn: number | null;
+  is_double_riichi: boolean;
+  ippatsu_active: boolean;
+  temporary_furiten: boolean;
+  riichi_furiten: boolean;
+  kuikae_forbidden_mask: number;
+  post_riichi_passed_mask: number;
+  pao_daisangen: number | null;
+  pao_daisuushii: number | null;
+  nagashi_eligible: boolean;
+  score: number;
+}
+
+export interface Wall136 {
+  tiles: Tile[];
+  live_cursor: number;
+  dead_wall_draws: number;
+  dora_count: number;
+  seed: number;
+}
+
+export interface RonWinner4p {
+  seat: number;
+  score: ScoreResult;
+  pao_seat: number | null;
+}
+
+export type AbortiveDrawKind =
+  'kyuushu_kyuuhai' | 'suufon_renda' | 'suukaikan' | 'suucha_riichi' | 'sanchahou';
+
+export type RoundOutcome4p =
+  | {
+      kind: 'tsumo';
+      winner: number;
+      score: ScoreResult;
+      point_deltas: [number, number, number, number];
+      pao_seat: number | null;
+    }
+  | {
+      kind: 'ron';
+      loser: number;
+      winners: RonWinner4p[];
+      point_deltas: [number, number, number, number];
+    }
+  | {
+      kind: 'exhaustive_draw';
+      tenpai_seats: [boolean, boolean, boolean, boolean];
+      nagashi_seats: [boolean, boolean, boolean, boolean];
+      point_deltas: [number, number, number, number];
+    }
+  | {
+      kind: 'abortive_draw';
+      draw_kind: AbortiveDrawKind;
+    };
+
+export type RoundPhase4p =
+  | {
+      phase: 'awaiting_turn_action';
+      seat: number;
+      after_rinshan: boolean;
+      after_call: boolean;
+    }
+  | {
+      phase: 'awaiting_calls';
+      discarder: number;
+      tile: Tile;
+      pending_riichi: boolean;
+      is_chankan: boolean;
+      chankan_is_ankan: boolean;
+    }
+  | {
+      phase: 'round_over';
+      outcome: RoundOutcome4p;
+    };
+
+export type TurnAction4p =
+  | { action: 'discard'; tile: Tile; declare_riichi: boolean }
+  | { action: 'tsumo' }
+  | { action: 'ankan'; kind: number }
+  | { action: 'kakan'; kind: number }
+  | { action: 'kyuushu_kyuuhai' };
+
+export type CallAction4p =
+  | { action: 'pass' }
+  | { action: 'ron' }
+  | { action: 'chi'; meld: CalledMeld }
+  | { action: 'pon'; meld: CalledMeld }
+  | { action: 'daiminkan'; meld: CalledMeld };
+
+export interface RoundState4p {
+  round_wind: Wind;
+  kyoku: number;
+  dealer: number;
+  honba: number;
+  riichi_sticks: number;
+  rules: Rules;
+  wall: Wall136;
+  seats: [SeatState4p, SeatState4p, SeatState4p, SeatState4p];
+  phase: RoundPhase4p;
+  any_call_made: boolean;
+  kans_by_seat: [number, number, number, number];
+  pending_kandora: number;
+}
+
+export interface MatchState4p {
+  length: MatchLength;
+  rules: Rules;
+  round_wind: Wind;
+  kyoku: number;
+  dealer: number;
+  honba: number;
+  riichi_sticks: number;
+  scores: [number, number, number, number];
+  round_number: number;
+  base_seed: number;
+  match_over: boolean;
+  round: RoundState4p;
+}
+
+export interface Match4pStepOutput {
+  match_state: MatchState4p;
+  legal_turn_actions: TurnAction4p[];
+  legal_call_actions: CallAction4p[];
+  acted_seat: number | null;
+  acted_summary: string | null;
+}
+
+export interface OpenDiscardCoachRow {
+  discard: Tile;
+  shanten: number;
+  ev_computed: boolean;
+  expected_score: number;
+  win_prob: number;
+  tenpai_prob: number;
+  avg_win_score: number;
+}
+
+export interface Coach4pAnalysis {
+  seat: number;
+  shanten: number;
+  is_open: boolean;
+  threats: OpponentThreat[];
+  tile_safeties: TileSafety[];
+  push_fold: PushFoldResult | null;
+  discard_analysis: HandAnalysisResult | null;
+  open_discards: OpenDiscardCoachRow[];
+  call_decision: CallDecisionResult | null;
+  riichi_decision: RiichiDecisionResult | null;
+}
+
+export interface Sim4pReport {
+  rounds_played: number;
+  matches_played: number;
+  wins: number;
+  tsumo_wins: number;
+  ron_wins: number;
+  double_rons: number;
+  exhaustive_draws: number;
+  abortive_draws: number;
+  nagashi_mangan_count: number;
+  riichi_declarations: number;
+  open_call_seat_rounds: number;
+  deal_in_count: number;
+  total_win_points: number;
+  total_deal_in_points: number;
+  total_win_turns: number;
+  placement_counts: [number, number, number, number];
+  seat_score_totals: [number, number, number, number];
+}
+
+export type LogFormat = 'mjai_jsonl' | 'tenhou_json' | 'tenhou_mjlog_xml' | 'futari_recorded';
+
+export interface ParsedKyoku {
+  index: number;
+  round_wind: Wind;
+  kyoku_number: number;
+  dealer: number;
+  honba: number;
+  kyotaku: number;
+  start_scores: [number, number, number, number];
+  end_scores: [number, number, number, number];
+  dora_markers: Tile[];
+  events: unknown[];
+}
+
+export interface ParsedGameLog {
+  format: LogFormat;
+  player_names: [string, string, string, string];
+  rules: Rules;
+  kyokus: ParsedKyoku[];
+}
+
+export type SnapshotKind =
+  { kind: 'turn_decision' } | { kind: 'call_window'; discarder: number; tile: Tile };
+
+export interface TurnSnapshot {
+  turn_index: number;
+  actor: number;
+  kind: SnapshotKind;
+  actual_action_label: string;
+  actual_tile: Tile | null;
+  round_state: RoundState4p;
+}
+
+export interface BranchRolloutReport {
+  trials: number;
+  actor: number;
+  start_score: number;
+  avg_end_score: number;
+  avg_point_delta: number;
+  win_rate: number;
+  deal_in_rate: number;
+  draw_rate: number;
+  other_win_rate: number;
+  avg_win_score: number;
+}
+
+/** Converts a Rust `HandCounts` (`counts[34]` + `akadora` bitmask) into a sorted `Tile[]` list. */
+export function handCountsToTiles(hand: HandCounts4p, lastDraw?: Tile | null): Tile[] {
+  const tiles: Tile[] = [];
+  const akaBits: Record<number, number> = { 4: 1, 13: 2, 22: 4 };
+  let skippedLastDraw = false;
+
+  for (let k = 0; k < 34; k++) {
+    const cnt = hand.counts[k] ?? 0;
+    if (cnt <= 0) continue;
+    const akaBit = akaBits[k] ?? 0;
+    let redLeft = akaBit !== 0 && (hand.akadora & akaBit) !== 0 ? 1 : 0;
+    for (let i = 0; i < cnt; i++) {
+      const isRed = redLeft > 0;
+      if (isRed) redLeft -= 1;
+      const t: Tile = { kind: k, is_red: isRed };
+      if (
+        !skippedLastDraw &&
+        lastDraw &&
+        lastDraw.kind === t.kind &&
+        lastDraw.is_red === t.is_red
+      ) {
+        skippedLastDraw = true;
+        continue;
+      }
+      tiles.push(t);
+    }
+  }
+  if (skippedLastDraw && lastDraw) {
+    tiles.push(lastDraw);
+  }
+  return tiles;
+}
+
+/** Extracts the physical `Tile[]` sequence of a `CalledMeld` for UI rendering. */
+export function calledMeldToTiles(meld: CalledMeld): Tile[] {
+  if (meld.kind === 'chi') {
+    return [0, 1, 2].map((off) => ({
+      kind: meld.start + off,
+      is_red: (meld.red_mask & (1 << off)) !== 0,
+    }));
+  }
+  const len = meld.kind === 'pon' ? 3 : 4;
+  return Array.from({ length: len }, (_, i) => ({
+    kind: meld.tile,
+    is_red: i < meld.red_count,
+  }));
+}
+
+/** Computes remaining live wall tiles from a `Wall136` snapshot. */
+export function wall136LiveRemaining(wall: Wall136): number {
+  const liveEnd = Math.max(0, 122 - wall.dead_wall_draws);
+  return Math.max(0, liveEnd - wall.live_cursor);
+}
+
+/** Returns revealed Dora indicator tiles (`1..=5`) from a `Wall136` snapshot. */
+export function wall136DoraIndicators(wall: Wall136): Tile[] {
+  const n = Math.min(5, Math.max(1, wall.dora_count));
+  return wall.tiles.slice(126, 126 + n);
+}
