@@ -1136,22 +1136,31 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                   )}
 
                   {/* Human Closed Hand + Called Melds */}
-                  <div className="flex flex-wrap items-end justify-between gap-3">
-                    <div className="flex flex-nowrap items-end gap-0.5 overflow-x-auto pb-0.5">
+                  <div className="space-y-2.5 pt-2" dir="ltr">
+                    <div className="mx-auto flex w-full flex-nowrap items-end justify-center gap-0.5 sm:gap-1 max-[460px]:flex-wrap max-[460px]:gap-y-3">
                       {humanTiles.map((tile, idx) => {
                         const tk = tileKey(tile);
                         const isLastDrawn =
                           Boolean(humanSeatState.last_draw) && idx === humanTiles.length - 1;
                         const canClick =
                           isHumanTurn &&
+                          !busy &&
                           (riichiArmed
                             ? riichiLegalTileKeys.has(tk)
                             : normalDiscardTileKeys.has(tk));
                         const safety = safetyByKind.get(tile.kind);
+                        const riichiHighlight =
+                          isHumanTurn && riichiArmed && riichiLegalTileKeys.size > 0
+                            ? riichiLegalTileKeys.has(tk)
+                              ? 'valid'
+                              : 'dimmed'
+                            : undefined;
                         return (
                           <div
                             key={`${tk}-${idx}`}
-                            className={`flex shrink-0 flex-col items-center gap-0.5 ${isLastDrawn ? 'ms-2' : ''}`}
+                            className={`flex min-w-0 flex-1 max-w-[3.4rem] flex-col items-center gap-1 max-[460px]:w-[calc((100%-20px)/7)] max-[460px]:flex-none ${
+                              isLastDrawn ? 'ms-1.5 sm:ms-3 max-[460px]:ms-0' : ''
+                            }`}
                           >
                             {showCoach && hasActiveThreat && safety && (
                               <span
@@ -1166,31 +1175,28 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                                   : `${(safety.deal_in_prob * 100).toFixed(0)}%`}
                               </span>
                             )}
-                            <button
-                              type="button"
-                              disabled={!canClick || busy}
-                              onClick={() =>
-                                void handleTurnAction({
-                                  action: 'discard',
-                                  tile,
-                                  declare_riichi: riichiArmed,
-                                })
-                              }
-                              className={`transition ${
-                                canClick
-                                  ? 'cursor-pointer hover:-translate-y-1.5'
-                                  : 'cursor-default opacity-65'
-                              }`}
-                            >
+                            <div className="w-full">
                               <TileView
                                 tile={tile}
-                                size="hand"
+                                size="fill"
+                                interactive={canClick}
+                                riichiHighlight={riichiHighlight}
                                 theme={settings.theme}
                                 tileSet={settings.tileSet}
                                 indicesMode={settings.tileIndices}
                                 colorblindMarkers={settings.colorblindMarkers}
+                                onClick={
+                                  canClick
+                                    ? () =>
+                                        void handleTurnAction({
+                                          action: 'discard',
+                                          tile,
+                                          declare_riichi: riichiArmed,
+                                        })
+                                    : undefined
+                                }
                               />
-                            </button>
+                            </div>
                           </div>
                         );
                       })}
