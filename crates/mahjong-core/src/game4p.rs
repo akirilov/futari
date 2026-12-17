@@ -348,7 +348,7 @@ pub enum RoundPhase {
         chankan_is_ankan: bool,
     },
     /// Round has ended with `RoundOutcome`.
-    RoundOver(RoundOutcome),
+    RoundOver { outcome: RoundOutcome },
 }
 
 /// Legal action taken by the active seat during `AwaitingTurnAction`.
@@ -897,9 +897,11 @@ impl RoundState {
 
         match action {
             TurnAction::KyuushuKyuuhai => {
-                self.phase = RoundPhase::RoundOver(RoundOutcome::AbortiveDraw {
-                    kind: AbortiveDrawKind::KyuushuKyuuhai,
-                });
+                self.phase = RoundPhase::RoundOver {
+                    outcome: RoundOutcome::AbortiveDraw {
+                        kind: AbortiveDrawKind::KyuushuKyuuhai,
+                    },
+                };
                 Ok(())
             }
             TurnAction::Tsumo => {
@@ -912,12 +914,14 @@ impl RoundState {
                     .ok_or_else(|| "Hand does not score on Tsumo".to_string())?;
                 let pao = active_pao_seat(&self.seats[seat as usize], &score);
                 let deltas = self.settle_tsumo_payments(seat, &score, pao);
-                self.phase = RoundPhase::RoundOver(RoundOutcome::Tsumo {
-                    winner: seat,
-                    score,
-                    point_deltas: deltas,
-                    pao_seat: pao,
-                });
+                self.phase = RoundPhase::RoundOver {
+                    outcome: RoundOutcome::Tsumo {
+                        winner: seat,
+                        score,
+                        point_deltas: deltas,
+                        pao_seat: pao,
+                    },
+                };
                 Ok(())
             }
             TurnAction::Ankan { kind } => {
@@ -1126,9 +1130,11 @@ impl RoundState {
         // Priority 1: Ron (note: `ron_seats` is already ordered counter-clockwise from `discarder`)
         if !ron_seats.is_empty() {
             if ron_seats.len() == 3 && self.rules.abortive_draws {
-                self.phase = RoundPhase::RoundOver(RoundOutcome::AbortiveDraw {
-                    kind: AbortiveDrawKind::Sanchahou,
-                });
+                self.phase = RoundPhase::RoundOver {
+                    outcome: RoundOutcome::AbortiveDraw {
+                        kind: AbortiveDrawKind::Sanchahou,
+                    },
+                };
                 return Ok(());
             }
             if !self.rules.double_ron {
@@ -1149,11 +1155,13 @@ impl RoundState {
                 });
             }
             let deltas = self.settle_ron_payments(discarder, &winners);
-            self.phase = RoundPhase::RoundOver(RoundOutcome::Ron {
-                loser: discarder,
-                winners,
-                point_deltas: deltas,
-            });
+            self.phase = RoundPhase::RoundOver {
+                outcome: RoundOutcome::Ron {
+                    loser: discarder,
+                    winners,
+                    point_deltas: deltas,
+                },
+            };
             return Ok(());
         }
 
@@ -1199,18 +1207,22 @@ impl RoundState {
         // Check abortive draws triggered after discard passes Ron:
         // 1) Suucha Riichi (all 4 seats in Riichi)
         if self.rules.abortive_draws && self.seats.iter().all(|s| s.is_riichi()) {
-            self.phase = RoundPhase::RoundOver(RoundOutcome::AbortiveDraw {
-                kind: AbortiveDrawKind::SuuchaRiichi,
-            });
+            self.phase = RoundPhase::RoundOver {
+                outcome: RoundOutcome::AbortiveDraw {
+                    kind: AbortiveDrawKind::SuuchaRiichi,
+                },
+            };
             return Ok(());
         }
         // 2) Suukaikan (4 Kans declared by >= 2 distinct players)
         if self.rules.abortive_draws && self.total_kans() >= 4 {
             let kan_players = self.kans_by_seat.iter().filter(|&&c| c > 0).count();
             if kan_players >= 2 {
-                self.phase = RoundPhase::RoundOver(RoundOutcome::AbortiveDraw {
-                    kind: AbortiveDrawKind::Suukaikan,
-                });
+                self.phase = RoundPhase::RoundOver {
+                    outcome: RoundOutcome::AbortiveDraw {
+                        kind: AbortiveDrawKind::Suukaikan,
+                    },
+                };
                 return Ok(());
             }
         }
@@ -1286,9 +1298,11 @@ impl RoundState {
                     .iter()
                     .all(|s| s.river[0].tile.kind == first_kind)
             {
-                self.phase = RoundPhase::RoundOver(RoundOutcome::AbortiveDraw {
-                    kind: AbortiveDrawKind::SuufonRenda,
-                });
+                self.phase = RoundPhase::RoundOver {
+                    outcome: RoundOutcome::AbortiveDraw {
+                        kind: AbortiveDrawKind::SuufonRenda,
+                    },
+                };
                 return Ok(());
             }
         }
@@ -1296,7 +1310,7 @@ impl RoundState {
         // Check exhaustive draw
         if self.wall.live_tiles_remaining() == 0 {
             let outcome = self.settle_exhaustive_draw();
-            self.phase = RoundPhase::RoundOver(outcome);
+            self.phase = RoundPhase::RoundOver { outcome };
             return Ok(());
         }
 
@@ -1646,7 +1660,7 @@ impl MatchState {
     /// if a new round was started or `false` if the match has concluded.
     pub fn advance_after_round(&mut self) -> Result<bool, String> {
         let outcome = match &self.round.phase {
-            RoundPhase::RoundOver(o) => o.clone(),
+            RoundPhase::RoundOver { outcome } => outcome.clone(),
             _ => return Err("Cannot advance match before current round ends".to_string()),
         };
 
@@ -1785,7 +1799,8 @@ const fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^ (x >> 31)
+    // Keep within JS Number.MAX_SAFE_INTEGER (53 bits) for lossless WASM/JSON roundtrips
+    (x ^ (x >> 31)) & 0x001F_FFFF_FFFF_FFFF
 }
 
 /// Helper to build a [`TableSafetyContext`] for `seat` from a [`RoundState`] and pre-collected
@@ -1867,11 +1882,14 @@ mod tests {
             .unwrap();
 
         match &round.phase {
-            RoundPhase::RoundOver(RoundOutcome::Ron {
-                loser,
-                winners,
-                point_deltas,
-            }) => {
+            RoundPhase::RoundOver {
+                outcome:
+                    RoundOutcome::Ron {
+                        loser,
+                        winners,
+                        point_deltas,
+                    },
+            } => {
                 assert_eq!(*loser, 0);
                 assert_eq!(winners.len(), 1);
                 assert_eq!(winners[0].seat, 2);
@@ -1923,11 +1941,14 @@ mod tests {
             .unwrap();
 
         match &round.phase {
-            RoundPhase::RoundOver(RoundOutcome::Ron {
-                winners,
-                point_deltas,
-                ..
-            }) => {
+            RoundPhase::RoundOver {
+                outcome:
+                    RoundOutcome::Ron {
+                        winners,
+                        point_deltas,
+                        ..
+                    },
+            } => {
                 assert_eq!(winners.len(), 2);
                 assert_eq!(winners[0].seat, 1);
                 assert_eq!(winners[1].seat, 2);
@@ -1962,9 +1983,11 @@ mod tests {
         .unwrap();
         assert!(matches!(
             r3.phase,
-            RoundPhase::RoundOver(RoundOutcome::AbortiveDraw {
-                kind: AbortiveDrawKind::Sanchahou
-            })
+            RoundPhase::RoundOver {
+                outcome: RoundOutcome::AbortiveDraw {
+                    kind: AbortiveDrawKind::Sanchahou
+                }
+            }
         ));
     }
 
@@ -2005,12 +2028,15 @@ mod tests {
 
         round.apply_turn_action(1, TurnAction::Tsumo).unwrap();
         match &round.phase {
-            RoundPhase::RoundOver(RoundOutcome::Tsumo {
-                winner,
-                point_deltas,
-                pao_seat,
-                ..
-            }) => {
+            RoundPhase::RoundOver {
+                outcome:
+                    RoundOutcome::Tsumo {
+                        winner,
+                        point_deltas,
+                        pao_seat,
+                        ..
+                    },
+            } => {
                 assert_eq!(*winner, 1);
                 assert_eq!(*pao_seat, Some(3));
                 assert_eq!(*point_deltas, [0, 32_000, 0, -32_000]);
@@ -2018,5 +2044,30 @@ mod tests {
             }
             other => panic!("Expected Daisangen Pao Tsumo, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_round_over_serde_schema_matches_typescript_contract() {
+        let rules = Rules::mahjong_soul();
+        let mut ms = MatchState::new(MatchLength::EastOnly, rules, 12345);
+        // Set Seat 0 up for an immediate Tsumo (Menzen Tsumo Pinfu)
+        ms.round.seats[0].hand = HandCounts::from_mpsz("123m456p789s234m55p").unwrap();
+        ms.round.seats[0].last_draw = Some(Tile::normal(3)); // 4m
+        ms.round.apply_turn_action(0, TurnAction::Tsumo).unwrap();
+
+        let json_val = serde_json::to_value(&ms).expect("Serialize MatchState after Tsumo");
+        let phase = &json_val["round"]["phase"];
+        assert_eq!(phase["phase"], "round_over");
+        assert_eq!(phase["outcome"]["type"], "tsumo");
+        assert_eq!(phase["outcome"]["winner"], 0);
+        assert!(phase["outcome"]["score"]["points"].as_u64().unwrap() > 0);
+        assert!(phase["outcome"]["point_deltas"].is_array());
+
+        // Round-trip deserialize back into MatchState and advance to Round 2!
+        let mut decoded: MatchState =
+            serde_json::from_value(json_val).expect("Deserialize MatchState after Tsumo");
+        assert!(decoded.advance_after_round().unwrap());
+        assert_eq!(decoded.round_number, 2);
+        assert!(decoded.round.wall.seed <= 0x001F_FFFF_FFFF_FFFF);
     }
 }

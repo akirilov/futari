@@ -107,7 +107,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   onClearBranchedLaunch,
   onNotify,
 }) => {
-  const { t } = useTranslation(['mahjong', 'common']);
+  const { t } = useTranslation(['mahjong', 'common', 'yaku']);
   const engine = useMemo(() => getEngine(), []);
   const isLight = settings.theme === 'light';
 
@@ -696,7 +696,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
               </div>
 
               {/* Round Over Banner */}
-              {phase?.phase === 'round_over' && (
+              {phase?.phase === 'round_over' && phase.outcome && (
                 <div
                   className={`rounded-xl border p-3.5 ${
                     isLight
@@ -705,30 +705,67 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <div className="flex items-center gap-1.5 text-sm font-black">
-                        <Trophy className="h-4 w-4 text-amber-400" />
-                        {phase.outcome.kind === 'tsumo' &&
+                        <Trophy className="h-4 w-4 text-amber-500" />
+                        {phase.outcome.type === 'tsumo' &&
                           t('mahjong:table4p_outcome_tsumo', {
                             seat: t(WIND_KEYS[seatWindFor(phase.outcome.winner, round.dealer)]),
                             pts: phase.outcome.score.points.toLocaleString(),
                             han: phase.outcome.score.han,
                             fu: phase.outcome.score.fu,
                           })}
-                        {phase.outcome.kind === 'ron' &&
+                        {phase.outcome.type === 'ron' &&
                           t('mahjong:table4p_outcome_ron', {
                             count: phase.outcome.winners.length,
                             pts: phase.outcome.winners
                               .reduce((acc, w) => acc + w.score.points, 0)
                               .toLocaleString(),
                           })}
-                        {phase.outcome.kind === 'exhaustive_draw' &&
+                        {phase.outcome.type === 'exhaustive_draw' &&
                           t('mahjong:table4p_outcome_draw')}
-                        {phase.outcome.kind === 'abortive_draw' &&
+                        {phase.outcome.type === 'abortive_draw' &&
                           t('mahjong:table4p_outcome_abortive', {
-                            kind: phase.outcome.draw_kind,
+                            kind: phase.outcome.kind,
                           })}
                       </div>
+                      {phase.outcome.type === 'tsumo' && phase.outcome.score.yaku.length > 0 && (
+                        <div className="flex flex-wrap gap-1 text-[11px]">
+                          {phase.outcome.score.yaku.map((y, yi) => (
+                            <span
+                              key={yi}
+                              className={`rounded border px-1.5 py-0.5 font-semibold ${
+                                isLight
+                                  ? 'border-amber-600/35 bg-white text-slate-800'
+                                  : 'border-white/15 bg-black/25 text-slate-100'
+                              }`}
+                            >
+                              {t(`yaku:${y.yaku}`, { defaultValue: y.yaku })} ({y.han})
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {phase.outcome.type === 'ron' &&
+                        phase.outcome.winners.map((w, wi) => (
+                          <div key={wi} className="flex flex-wrap items-center gap-1 text-[11px]">
+                            <span className="font-bold">
+                              {t(WIND_KEYS[seatWindFor(w.seat, round.dealer)])} (
+                              {w.score.points.toLocaleString()}):
+                            </span>
+                            {w.score.yaku.map((y, yi) => (
+                              <span
+                                key={yi}
+                                className={`rounded border px-1.5 py-0.5 font-semibold ${
+                                  isLight
+                                    ? 'border-amber-600/35 bg-white text-slate-800'
+                                    : 'border-white/15 bg-black/25 text-slate-100'
+                                }`}
+                              >
+                                {t(`yaku:${y.yaku}`, { defaultValue: y.yaku })} ({y.han})
+                              </span>
+                            ))}
+                          </div>
+                        ))}
                       {'point_deltas' in phase.outcome && (
                         <div className="flex flex-wrap gap-3 text-xs font-mono">
                           {phase.outcome.point_deltas.map((d, sIdx) => (
@@ -736,9 +773,13 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                               key={sIdx}
                               className={
                                 d > 0
-                                  ? 'font-bold text-emerald-400'
+                                  ? isLight
+                                    ? 'font-bold text-emerald-700'
+                                    : 'font-bold text-emerald-400'
                                   : d < 0
-                                    ? 'font-bold text-rose-400'
+                                    ? isLight
+                                      ? 'font-bold text-rose-700'
+                                      : 'font-bold text-rose-400'
                                     : 'opacity-70'
                               }
                             >

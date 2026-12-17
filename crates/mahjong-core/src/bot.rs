@@ -800,7 +800,7 @@ pub fn step_round_with_bots(
         RoundPhase::AwaitingTurnAction { seat, .. } => {
             let act = bots[seat as usize].choose_turn_action(round, seat);
             round.apply_turn_action(seat, act)?;
-            Ok(!matches!(round.phase, RoundPhase::RoundOver(_)))
+            Ok(!matches!(round.phase, RoundPhase::RoundOver { .. }))
         }
         RoundPhase::AwaitingCalls { discarder, .. } => {
             let mut actions = [CallAction::Pass; 4];
@@ -810,9 +810,9 @@ pub fn step_round_with_bots(
                 }
             }
             round.resolve_calls(actions)?;
-            Ok(!matches!(round.phase, RoundPhase::RoundOver(_)))
+            Ok(!matches!(round.phase, RoundPhase::RoundOver { .. }))
         }
-        RoundPhase::RoundOver(_) => Ok(false),
+        RoundPhase::RoundOver { .. } => Ok(false),
     }
 }
 
@@ -823,7 +823,7 @@ pub fn play_round_to_completion(
 ) -> Result<RoundOutcome, String> {
     // Hard safety cap against any impossible infinite loop (max ~140 draws + calls => < 400 steps)
     for _ in 0..1_000 {
-        if let RoundPhase::RoundOver(ref outcome) = round.phase {
+        if let RoundPhase::RoundOver { ref outcome } = round.phase {
             return Ok(outcome.clone());
         }
         step_round_with_bots(round, bots)?;
@@ -1328,7 +1328,7 @@ mod tests {
             assert_eq!(round.total_table_points(), 100_000);
 
             let mut steps = 0u32;
-            while !matches!(round.phase, RoundPhase::RoundOver(_)) {
+            while !matches!(round.phase, RoundPhase::RoundOver { .. }) {
                 let mut refs: [&mut dyn BotPolicy; 4] = [&mut b0, &mut b1, &mut b2, &mut b3];
                 step_round_with_bots(&mut round, &mut refs)
                     .expect("FastBot must only take valid legal actions");
@@ -1346,7 +1346,7 @@ mod tests {
                 );
             }
 
-            if let RoundPhase::RoundOver(ref outcome) = round.phase {
+            if let RoundPhase::RoundOver { ref outcome } = round.phase {
                 report.record_round(&round, outcome);
             }
         }

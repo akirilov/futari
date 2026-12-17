@@ -859,18 +859,18 @@ export interface RiverTile4p {
 export interface SeatState4p {
   seat: number;
   hand: HandCounts4p;
-  last_draw: Tile | null;
+  last_draw?: Tile | null;
   melds: CalledMeld[];
   river: RiverTile4p[];
-  riichi_turn: number | null;
+  riichi_turn?: number | null;
   is_double_riichi: boolean;
   ippatsu_active: boolean;
   temporary_furiten: boolean;
   riichi_furiten: boolean;
   kuikae_forbidden_mask: number;
   post_riichi_passed_mask: number;
-  pao_daisangen: number | null;
-  pao_daisuushii: number | null;
+  pao_daisangen?: number | null;
+  pao_daisuushii?: number | null;
   nagashi_eligible: boolean;
   score: number;
 }
@@ -894,27 +894,27 @@ export type AbortiveDrawKind =
 
 export type RoundOutcome4p =
   | {
-      kind: 'tsumo';
+      type: 'tsumo';
       winner: number;
       score: ScoreResult;
       point_deltas: [number, number, number, number];
-      pao_seat: number | null;
+      pao_seat?: number | null;
     }
   | {
-      kind: 'ron';
+      type: 'ron';
       loser: number;
       winners: RonWinner4p[];
       point_deltas: [number, number, number, number];
     }
   | {
-      kind: 'exhaustive_draw';
+      type: 'exhaustive_draw';
       tenpai_seats: [boolean, boolean, boolean, boolean];
       nagashi_seats: [boolean, boolean, boolean, boolean];
       point_deltas: [number, number, number, number];
     }
   | {
-      kind: 'abortive_draw';
-      draw_kind: AbortiveDrawKind;
+      type: 'abortive_draw';
+      kind: AbortiveDrawKind;
     };
 
 export type RoundPhase4p =

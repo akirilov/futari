@@ -857,7 +857,7 @@ pub fn step_4p_bot_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let mut bot = make_bot(req.bot_kind, BotConfig::default());
 
     match req.match_state.round.phase {
-        RoundPhase::RoundOver(_) => {
+        RoundPhase::RoundOver { .. } => {
             to_js(&build_match_step_output(req.match_state, hs, None, None))
         }
         RoundPhase::AwaitingTurnAction { seat, .. } => {

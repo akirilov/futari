@@ -1704,7 +1704,7 @@ pub fn replay_kyoku_snapshots(
     let mut idx = 0usize;
 
     while idx < events.len() {
-        if matches!(round.phase, RoundPhase::RoundOver(_)) {
+        if matches!(round.phase, RoundPhase::RoundOver { .. }) {
             break;
         }
         match &events[idx] {
@@ -2215,7 +2215,7 @@ pub fn play_round_recording_mjai(
 
     for _ in 0..1_000 {
         match round.phase {
-            RoundPhase::RoundOver(ref outcome) => {
+            RoundPhase::RoundOver { ref outcome } => {
                 match outcome {
                     RoundOutcome::Tsumo {
                         winner,
@@ -2386,7 +2386,7 @@ pub fn play_round_recording_mjai(
                 }
                 round.resolve_calls(actions)?;
 
-                if matches!(round.phase, RoundPhase::RoundOver(_)) {
+                if matches!(round.phase, RoundPhase::RoundOver { .. }) {
                     continue;
                 }
                 if pending_riichi && !is_chankan {
