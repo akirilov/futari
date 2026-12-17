@@ -267,14 +267,32 @@ When evaluating `Pass` vs. `Call` in `evaluate_call_decision`, opening/shrinking
 $$\Delta\text{Loss}_{\text{Riichi},\,0\to 2} = 0.43 \times (0.147 - 0.083) \times 7481 \approx 206\text{ pts}$$
 Adding non-Riichi opponent open-hand threat (`~33%` call rate, `~4260` weighted payout, `~94 pts`) yields `~300 pts` cumulative at 2 calls. Reflecting Houou findings that 1 call preserves most defensive flexibility while 2–4 calls sharply deplete safe tiles, Futari uses the convex cumulative curve `[0, 120, 300, 520, 780]` pts (marginal `120 / 180 / 220 / 260`). The penalty is reported separately (`net_ev = raw_ev - defense_penalty`) and overridable via `CallEvalOptions::defense_penalty_override` so live table safety models (`safety.rs`) can substitute exact threat-based defense costs.
 
+### 6.5 Discard Safety & Push/Fold Engine (`safety.rs`)
+`safety.rs` exposes an extensible `SafetyModel` trait with a pure-Rust `<1 ms` default implementation (`HououBayesianSafetyModel`) combining exact deterministic checks with published Tenhou Houou deal-in and open-tenpai statistics:
+
+1. **Deterministic Rules (`0.0%` deal-in):**
+   - **Genbutsu:** Any tile in the opponent's river or discarded by any seat after their Riichi declaration (`0.0%`, Riichi furiten).
+   - **Dead Honor:** All 4 copies accounted for across table + player's hand (`0.0%`).
+   - **4th-tile Kabe (`No-Chance`):** Seeing all 4 copies of a connecting tile (`low + 1` or `low + 2`) sets that ryanmen suji weight to `0.0` and removes impossible kanchan/penchan slots.
+2. **Slot-Level Bayesian Suited-Tile Model (Published Houou Anchors):**
+   - `HOUOU_RIICHI_RYANMEN_SHARE = 0.59` (published Houou ~59% ryanmen/sanmenchan wait share) distributes across all remaining live weighted suji (`18` total in 4P, `12` in 3P Sanma; each suji has weight `1.0` live, `0.5` one-chance, `0.0` passed or kabe-blocked), automatically reproducing exponential danger scaling as live suji shrink late-game.
+   - Added to published Houou per-rank non-ryanmen baselines (`HOUOU_NON_RYANMEN_BASE_BY_RANK`: `1/9 = 2.6%`, `2/8 = 4.3%`, `3/7 = 5.2%`, `4/5/6 = 3.0%`), matching published mid-game Houou tables at `~12` live suji (`1/9 = 6.3%`, `2/8 = 7.5%`, `3/7 = 9.9%`, `4/5/6 = 11.9%`, katasuji `~8.5%`, double-suji `~3.0%`, suji `2/8 = 4.5%`, suji `3/7 = 5.4%`, one-chance `~7.0–7.6%`).
+3. **Honor Deal-In Rates (`HOUOU_HONOR_DEAL_IN_BY_VISIBLE`):**
+   - Directly from published Houou *kire* tables: `0` visible (`5.55%`), `1` visible (`2.55%`), `2` visible tanki-only (`0.45%`), `3+` visible (`0.0%`), modulated by Yakuhai value (`1.15×` / `0.85×`) and detected flush/dora status.
+4. **Opponent Threat & Flush Detection (`OpponentThreat`):**
+   - Riichi `tenpai_prob = 1.0`, expected cost `6,650` (Ko) / `9,500` (Oya).
+   - Open opponent `tenpai_prob` linearly interpolated from published NPMahjong Houou (2016–2020) Turn 6 / 8 / 12 × 1 / 2 / 3-call tables; base cost `3,788` (Ko) / `5,682` (Oya), scaled for visible meld dora/akadora and detected `Honitsu`/`Chinitsu` flushes.
+5. **Push / Fold Evaluation (`evaluate_push_fold`):**
+   - Compares `net_push_ev = offense_ev − immediate_deal_in_loss − future_push_loss − passive_loss_if_no_win` against `fold_ev = −immediate_loss(d_safe) − passive_loss_on_fold` (including exact seat-dependent Tsumo payment shares and noten bappu expectation), issuing `Push` (`>+150`), `Fold` (`<-150`), or `Borderline` verdicts.
+
 ---
 
 ## 7. Known Modeling Scope & Deliberate Simplifications
 
-While the Phase 1 open-meld solver is now active in `mahjong-core`, the following multi-player effects remain outside solo Realistic Mode until subsequent phases (`safety.rs`, `game4p.rs`, `bot.rs`) land:
+While Phase 1 (open-meld scoring & open-call EV) and Phase 2 (discard safety & push/fold) are now active in `mahjong-core`, the following items remain pending subsequent phases (`game4p.rs`, `bot.rs`, `log.rs`, UI integration):
 
-1. **Opponent Deal-In Risk & Push/Fold:** Solo Realistic Mode measures offensive hand EV (accounting for opponent folding and opponent-win round cutoffs), not live per-tile deal-in loss against an opposing Riichi or open hand (`safety.rs` Phase 2).
-2. **Opponent Kandora / Kan-Uradora Risk on Ankan:** Because Realistic Mode models only *your* hand's expected payout and not opponent deal-in or opponent-Tsumo payouts, flipping a Kandora carries no defensive penalty in the solver.
+1. **Solo Mode Integration:** Solo Realistic Mode's `analyze_discards` still evaluates pure offensive hand EV; live multi-player safety & push/fold coaching activates in Phase 3/5 (`game4p.rs`, `bot.rs`, `Table4pView`, `LogReviewView`).
+2. **Opponent Kandora / Kan-Uradora Risk on Ankan:** Solo Realistic Mode models only *your* hand's expected payout on Ankan, not opponent Kandora buff risk.
 3. **Solo Yaku Odds (`yaku_odds`):** Still models closed (*menzen*) play (plus 3P Kita).
 4. **Honba Counters & Riichi Stick Carryover (`Kyoutaku`):** Solo EV hand scoring assumes `0` honba and `0` prior table Riichi sticks.
 5. **3P Oya vs. Ko Calibration:** 4P applies exact mean-preserving Oya/Ko calibration (`realistic_seat_adjustments`), while 3P Sanma remains seat-agnostic until verified 3P Houou Oya/Ko splits are available.
@@ -299,3 +317,8 @@ While the Phase 1 open-meld solver is now active in `mahjong-core`, the followin
 | `HOUOU_OPEN_TENPAI_PROB_T8` | `[0.0, 0.268, 0.533, 0.885, 0.950]` | `crates/mahjong-core/src/ev/open.rs` | Published Houou Turn-8 open-hand tenpai probability by open meld count (`0..=4`) |
 | `HOUOU_OPEN_TO_RIICHI_VALUE_RATIO` | `3788 / 6650` (`0.5696`) | `crates/mahjong-core/src/ev/open.rs` | Published Houou non-dealer open vs. Riichi average payout ratio used in `effective_k_open` |
 | `DEFAULT_OPEN_CALL_SHRINKAGE_PENALTY` | `[0, 120, 300, 520, 780]` pts | `crates/mahjong-core/src/ev/open.rs` | Cumulative convex hand-shrinkage defense penalty anchored to published Houou `0→2` call Riichi deal-in jump (`8.3%→14.7%`) |
+| `HOUOU_RIICHI_RYANMEN_SHARE` | `0.59` | `crates/mahjong-core/src/safety.rs` | Published Houou fraction of Riichi hands waiting on ryanmen/sanmenchan (renormalized across live suji) |
+| `HOUOU_HONOR_DEAL_IN_BY_VISIBLE` | `[5.55%, 2.55%, 0.45%, 0.0%]` | `crates/mahjong-core/src/safety.rs` | Published Houou honor deal-in rates vs. Riichi by visible copies (`0 / 1 / 2 / 3+`) |
+| `HOUOU_NON_RYANMEN_BASE_BY_RANK` | `2.6% / 4.3% / 5.2% / 3.0%` | `crates/mahjong-core/src/safety.rs` | Published Houou non-ryanmen deal-in baseline by rank (`1/9`, `2/8`, `3/7`, `4/5/6`) |
+| `HOUOU_KO_RIICHI_AVG_COST` / `HOUOU_OYA_RIICHI_AVG_COST` | `6,650` / `9,500` pts | `crates/mahjong-core/src/safety.rs` | Published Houou average Riichi deal-in payouts (non-dealer / dealer) |
+| `HOUOU_KO_OPEN_AVG_COST` / `HOUOU_OYA_OPEN_AVG_COST` | `3,788` / `5,682` pts | `crates/mahjong-core/src/safety.rs` | Published Houou average open-hand payouts (non-dealer / dealer) |

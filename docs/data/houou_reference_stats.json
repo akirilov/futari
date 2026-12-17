@@ -69,6 +69,31 @@
         "cumulative_by_open_melds": [0, 120, 300, 520, 780]
       }
     },
+    "discard_safety_vs_riichi": {
+      "source_note": "Published Tenhou Houou 4P deal-in tables (Miinin Statistical Mahjong, Modern Mahjong Theory, kobalab, gimite, NPMahjong)",
+      "riichi_ryanmen_wait_share": 0.59,
+      "baseline_live_suji_4p": 12.0,
+      "musuji_deal_in_rates": {
+        "1_9_range": [0.06, 0.066],
+        "2_8_range": [0.072, 0.077],
+        "3_7_range": [0.084, 0.115],
+        "4_5_6_range": [0.115, 0.122]
+      },
+      "suji_and_kabe_deal_in_rates": {
+        "katasuji_456_range": [0.083, 0.088],
+        "double_suji_456_range": [0.027, 0.032],
+        "suji_2_8_range": [0.043, 0.048],
+        "suji_3_7_approx": 0.054,
+        "one_chance_range": [0.073, 0.079],
+        "no_chance_kabe_range": [0.027, 0.033]
+      },
+      "honor_deal_in_by_visible_copies": {
+        "0_visible_live_range": [0.051, 0.06],
+        "1_visible_range": [0.023, 0.028],
+        "2_visible_tanki_only_range": [0.003, 0.006],
+        "3_visible_dead": 0.0
+      }
+    },
     "oya_vs_ko": {
       "source_note": "2.5M-hanchan Tenhou Houou Riichi dataset & Houou seat-level win-rate aggregates",
       "oya_overall_win_rate_range": [0.25, 0.28],

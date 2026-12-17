@@ -11,13 +11,15 @@
 //! - `rules`: 4P/3P rule presets (`MahjongSoul`, `Tenhou`, `ClassicHmr`), deck modes, winds.
 //! - `shanten`: MPHF exact shanten & ukeire lookup tables (standard, Chiitoitsu, Kokushi).
 //! - `scoring`: Exact Han/Fu/Yaku/Yakuman scoring and unknown-indicator (uradora/kandora) EV.
-//! - `ev`: Analytical DP EV solver, Riichi vs. Dama / Pure Dama DP, Kita/Ankan, and yaku/wait explanations.
+//! - `ev`: Analytical DP EV solver, Riichi vs. Dama / Pure Dama DP, Kita/Ankan, open-call EV, and yaku/wait explanations.
+//! - `safety`: Deterministic + Tenhou Houou-calibrated Bayesian discard safety & push/fold evaluator.
 //! - `yaku_odds`: CRN Monte Carlo target-yaku probability estimator.
 //! - `sim`: Wall dealing, continuation walls, COM batch simulation, and detailed analytics.
 
 pub mod ev;
 pub mod meld;
 pub mod rules;
+pub mod safety;
 pub mod scoring;
 pub mod shanten;
 pub mod sim;
@@ -43,6 +45,14 @@ pub use ev::{
 };
 pub use meld::{pack_melds_dp_key, CallFrom, CalledMeld};
 pub use rules::{PracticeMode, RulePreset, Rules, Wind};
+pub use safety::{
+    evaluate_push_fold, opponent_genbutsu_mask, FlushBias, HououBayesianSafetyModel,
+    OpponentPublicState, OpponentThreat, PushCandidateInput, PushDiscardEval, PushFoldResult,
+    PushFoldVerdict, RiverDiscard, SafetyCategory, SafetyModel, TableSafetyContext, TileSafety,
+    HOUOU_BASELINE_LIVE_SUJI_4P, HOUOU_HONOR_DEAL_IN_BY_VISIBLE, HOUOU_KO_OPEN_AVG_COST,
+    HOUOU_KO_RIICHI_AVG_COST, HOUOU_NON_RYANMEN_BASE_BY_RANK, HOUOU_OYA_OPEN_AVG_COST,
+    HOUOU_OYA_RIICHI_AVG_COST, HOUOU_RIICHI_RYANMEN_SHARE,
+};
 pub use scoring::{
     count_dora, count_dora_for, count_dora_for_with_ankans, count_dora_for_with_melds,
     expected_score_with_unknown_indicators, expected_score_with_unknown_indicators_and_melds,
