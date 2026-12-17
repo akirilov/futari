@@ -15,12 +15,14 @@
 //! - `safety`: Deterministic + Tenhou Houou-calibrated Bayesian discard safety & push/fold evaluator.
 //! - `game4p`: Deterministic 4-player game & match state machine (136-tile & zero-sum conservation).
 //! - `bot`: Pluggable 4-player bots (`FastBot`, `HououAnalyticalBot`) and 4P self-play simulator.
+//! - `log`: Canonical MJAI log model, Tenhou JSON / `.mjlog` XML importers, replay & branching.
 //! - `yaku_odds`: CRN Monte Carlo target-yaku probability estimator.
 //! - `sim`: Wall dealing, continuation walls, COM batch simulation, and detailed analytics.
 
 pub mod bot;
 pub mod ev;
 pub mod game4p;
+pub mod log;
 pub mod meld;
 pub mod rules;
 pub mod safety;
@@ -55,6 +57,13 @@ pub use game4p::{
     build_safety_context, AbortiveDrawKind, CallAction, MatchLength, MatchState, RiverTile,
     RonWinner, RoundOutcome, RoundPhase, RoundState, SeatState, TurnAction, Wall136,
     DEAD_WALL_SIZE, STARTING_SCORE_4P, TARGET_RETURN_SCORE_4P, WALL_SIZE_4P,
+};
+pub use log::{
+    branch_from_snapshot, mjai_to_tile, parse_game_log, parse_mjai_jsonl, parse_tenhou_json,
+    parse_tenhou_mjlog_xml, play_round_recording_mjai, replay_kyoku_snapshots, rollout_log_branch,
+    serialize_mjai_jsonl, tenhou_136_to_tile, tenhou_json_code_to_tile, tile_to_mjai,
+    BranchRolloutReport, LogFormat, MjaiEvent, ParsedGameLog, ParsedKyoku, SnapshotKind,
+    TurnSnapshot, MAX_LOG_INPUT_BYTES,
 };
 pub use meld::{pack_melds_dp_key, CallFrom, CalledMeld};
 pub use rules::{PracticeMode, RulePreset, Rules, Wind};
