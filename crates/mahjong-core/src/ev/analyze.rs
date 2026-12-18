@@ -3,7 +3,7 @@
 use super::furiten::{
     estimate_1shanten_furiten_prob_with_melds, is_tenpai_furiten_with_melds, root_tegawari_budget,
 };
-use super::open::{CallEvalOptions, OpenEvSolver};
+use super::open::{root_open_tegawari_budget, CallEvalOptions, OpenEvSolver};
 use super::solver::EvSolver;
 use super::{
     AnkanAnalysis, AssistGrade, DiscardAnalysis, EvOptions, HandAnalysisResult, KitaAnalysis,
@@ -176,8 +176,10 @@ pub fn analyze_discards_full(
             }
         }
 
-        // Recover exact gross average win score by adding back the exact tracked Riichi stick cost
-        let gross_ev = ev_val + stick_cost;
+        // Recover exact gross winning hand average score by adding back the exact tracked Riichi
+        // stick cost and subtracting match-aware Dealer renchan equity (if active on a live table).
+        let renchan = solver.renchan_bonus();
+        let gross_ev = ev_val + stick_cost - wp_val * renchan;
         let avg_win_score = if wp_val > 1e-9 {
             (gross_ev / wp_val).max(0.0)
         } else {
@@ -185,43 +187,53 @@ pub fn analyze_discards_full(
         };
 
         // Optional call-enabled open-hand EV alongside closed EV (Realistic mode only; never Classic Solo)
-        let (open_ev_computed, open_ev_val, open_wp_val, open_tp_val, open_avg_val) = if solver
-            .is_realistic()
-            && options.compute_open_ev
-            && locked_ankans.is_empty()
-            && allow_ev
-            && sh13 <= super::DEFAULT_MAX_OPEN_SHANTEN
-            && !solver.is_cancelled()
-        {
-            let mut vis_open = *visible_outside;
-            vis_open[disc.kind as usize] = vis_open[disc.kind as usize].saturating_add(1).min(4);
-            let vis_aka_open = visible_akadora | disc.akadora_bit();
-            let open_opts = CallEvalOptions::default();
-            let mut open_solver = OpenEvSolver::new(
-                rules,
-                options,
-                &open_opts,
-                dora_indicators,
-                &vis_open,
-                vis_aka_open,
-                clamped_kita,
-                0,
-                cancel,
-            );
-            let ovec =
-                open_solver.eval_hand_open(h13, &[], sh13, cand_discarded_mask, clamped_kita);
-            let ote = ovec[rem_draws];
-            let oev = ote.expected_score as f64;
-            let owp = ote.win_prob as f64;
-            let oavg = if owp > 1e-9 {
-                (oev / owp).max(0.0)
+        let (open_ev_computed, open_ev_val, open_wp_val, open_tp_val, open_avg_val, open_cost_val) =
+            if solver.is_realistic()
+                && options.compute_open_ev
+                && locked_ankans.is_empty()
+                && allow_ev
+                && sh13 <= super::DEFAULT_MAX_OPEN_SHANTEN
+                && !solver.is_cancelled()
+            {
+                let mut vis_open = *visible_outside;
+                vis_open[disc.kind as usize] =
+                    vis_open[disc.kind as usize].saturating_add(1).min(4);
+                let vis_aka_open = visible_akadora | disc.akadora_bit();
+                let open_opts = CallEvalOptions::default();
+                let mut open_solver = OpenEvSolver::new(
+                    rules,
+                    options,
+                    &open_opts,
+                    dora_indicators,
+                    &vis_open,
+                    vis_aka_open,
+                    clamped_kita,
+                    0,
+                    cancel,
+                );
+                let ob = root_open_tegawari_budget(options, sh13);
+                let ovec = open_solver.eval_hand_open(
+                    h13,
+                    &[],
+                    sh13,
+                    ob,
+                    cand_discarded_mask,
+                    clamped_kita,
+                );
+                let ote = ovec[rem_draws];
+                let oev = ote.expected_score as f64;
+                let owp = ote.win_prob as f64;
+                let ocost = (ote.riichi_stick_cost as f64).max(0.0);
+                let orenchan = open_solver.renchan_bonus();
+                let oavg = if owp > 1e-9 {
+                    ((oev + ocost - owp * orenchan) / owp).max(0.0)
+                } else {
+                    0.0
+                };
+                (true, oev, owp, ote.tenpai_prob as f64, oavg, ocost)
             } else {
-                0.0
+                (false, 0.0, 0.0, 0.0, 0.0, 0.0)
             };
-            (true, oev, owp, ote.tenpai_prob as f64, oavg)
-        } else {
-            (false, 0.0, 0.0, 0.0, 0.0)
-        };
 
         candidates.push(DiscardAnalysis {
             discard: disc,
@@ -242,6 +254,7 @@ pub fn analyze_discards_full(
             open_win_prob: open_wp_val,
             open_tenpai_prob: open_tp_val,
             open_avg_win_score: open_avg_val,
+            open_call_defense_cost: open_cost_val,
         });
     }
 
@@ -270,6 +283,7 @@ pub fn analyze_discards_full(
                 0,
                 cancel,
             );
+            let k_renchan = k_solver.renchan_bonus();
             // Calling Kita draws a replacement tile IMMEDIATELY on the current turn (does not burn a turn).
             let (k_wall, k_total_unseen) = k_solver.wall_for_hand(&h13_kita);
             let (k_ev, k_wp, k_tp, k_gross_ev) = if k_total_unseen == 0 {
@@ -334,7 +348,7 @@ pub fn analyze_discards_full(
                         {
                             let p = (w as f64) * inv_r;
                             rin_wp += p;
-                            rin_ev += p * pts;
+                            rin_ev += p * (pts + k_renchan);
                         }
                     }
                     win_c[c] -= 1;
@@ -383,7 +397,7 @@ pub fn analyze_discards_full(
                 best_ev = k_ev;
             }
             let k_avg_win = if k_wp > 1e-9 {
-                (k_gross_ev / k_wp).max(0.0)
+                ((k_gross_ev - k_wp * k_renchan) / k_wp).max(0.0)
             } else {
                 0.0
             };
@@ -444,6 +458,7 @@ pub fn analyze_discards_full(
                     1, // 1 unflipped Kandora indicator (flipped immediately on Ankan!)
                     cancel,
                 );
+                let a_renchan = a_solver.renchan_bonus();
                 let (a_wall, a_total_unseen) = a_solver.wall_for_hand(&h_after);
                 let (a_ev, a_wp, a_tp, a_gross_ev) = if a_total_unseen == 0 {
                     (0.0, 0.0, if sh_kan == 0 { 1.0 } else { 0.0 }, 0.0)
@@ -510,7 +525,7 @@ pub fn analyze_discards_full(
                             ) {
                                 let p = (w as f64) * inv_r;
                                 rin_wp += p;
-                                rin_ev += p * ev_pts;
+                                rin_ev += p * (ev_pts + a_renchan);
                             }
                         }
                         win_c[c] -= 1;
@@ -561,7 +576,7 @@ pub fn analyze_discards_full(
                     best_ev = a_ev;
                 }
                 let a_avg_win = if a_wp > 1e-9 {
-                    (a_gross_ev / a_wp).max(0.0)
+                    ((a_gross_ev - a_wp * a_renchan) / a_wp).max(0.0)
                 } else {
                     0.0
                 };

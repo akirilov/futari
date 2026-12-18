@@ -1499,6 +1499,30 @@ impl RoundState {
         } else {
             0.0
         };
+        // Match-aware Dealer renchan continuation equity (+1,000 pts/win in 4P, +1,200 in 3P).
+        // Suppressed for non-dealers, when seat adjustments are disabled, or in All-Last / sudden-death
+        // rounds when the dealer is already sole 1st at or above return_score (`agari-yame`).
+        base.table_renchan_bonus = if base.realistic_seat_adjustments && seat == self.dealer {
+            let last_kyoku = n.saturating_sub(1);
+            let is_all_last_or_sudden_death = matches!(self.round_wind, Wind::West)
+                || (matches!(self.round_wind, Wind::South) && self.kyoku == last_kyoku);
+            let my_score = self.seats[seat as usize].score;
+            let is_sole_first = (0..n as usize)
+                .filter(|&s| s != seat as usize)
+                .all(|s| my_score > self.seats[s].score);
+            let agari_yame = is_all_last_or_sudden_death
+                && is_sole_first
+                && my_score >= self.rules.return_score();
+            if agari_yame {
+                0.0
+            } else if n == 3 {
+                1_200.0
+            } else {
+                1_000.0
+            }
+        } else {
+            0.0
+        };
         base
     }
 
@@ -3249,6 +3273,11 @@ mod tests {
         let classic = round.build_table_ev_options(2, EvOptions::default());
         assert!(classic.table_ron_weights.is_none());
         assert_eq!(classic.table_cutoff_bonus, 0.0);
+        assert_eq!(classic.table_renchan_bonus, 0.0);
+
+        // Classic Solo must also suppress Dealer renchan bonus on Dealer seat 0
+        let classic_dealer = round.build_table_ev_options(0, EvOptions::default());
+        assert_eq!(classic_dealer.table_renchan_bonus, 0.0);
 
         let real_base = EvOptions {
             ev_model: EvModel::Realistic4p,
@@ -3265,6 +3294,71 @@ mod tests {
             w[31]
         );
         assert_eq!(real.table_cutoff_bonus, 0.0);
+        assert_eq!(
+            real.table_renchan_bonus, 0.0,
+            "Non-dealer must receive 0 renchan bonus"
+        );
+
+        // Dealer (Seat 0) in East 1 receives +1,000 renchan equity when seat adjustments are enabled
+        let real_dealer = round.build_table_ev_options(0, real_base.clone());
+        assert_eq!(real_dealer.table_renchan_bonus, 1_000.0);
+        let no_seat_adj = round.build_table_ev_options(
+            0,
+            EvOptions {
+                realistic_seat_adjustments: false,
+                ..real_base.clone()
+            },
+        );
+        assert_eq!(no_seat_adj.table_renchan_bonus, 0.0);
+
+        // All-Last (South 4) sole 1st >= return_score triggers agari-yame (0 renchan bonus);
+        // South 4 chasing from 2nd still retains +1,000 renchan equity.
+        let mut all_last_lead = RoundState::new(
+            Wind::South,
+            3,
+            3,
+            0,
+            0,
+            [22_000, 22_000, 22_000, 34_000],
+            rules,
+            Wall136::from_seed(56, true),
+        );
+        assert_eq!(
+            all_last_lead
+                .build_table_ev_options(3, real_base.clone())
+                .table_renchan_bonus,
+            0.0,
+            "All-Last Dealer leading >= return_score must suppress renchan (agari-yame)"
+        );
+        all_last_lead.seats[3].score = 24_000;
+        all_last_lead.seats[0].score = 32_000;
+        assert_eq!(
+            all_last_lead
+                .build_table_ev_options(3, real_base.clone())
+                .table_renchan_bonus,
+            1_000.0,
+            "All-Last Dealer behind 1st must still receive +1,000 renchan equity"
+        );
+
+        // 3P Sanma Dealer receives +1,200 renchan equity
+        let mut sanma_rules = Rules::mahjong_soul();
+        sanma_rules.sanma = true;
+        let sanma_round = RoundState::new(
+            Wind::East,
+            0,
+            0,
+            0,
+            0,
+            [STARTING_SCORE_3P, STARTING_SCORE_3P, STARTING_SCORE_3P, 0],
+            sanma_rules,
+            Wall136::from_seed(57, false),
+        );
+        assert_eq!(
+            sanma_round
+                .build_table_ev_options(0, real_base.clone())
+                .table_renchan_bonus,
+            1_200.0
+        );
 
         // Now Seat 1 declares Riichi and discards 2m (kind 1) -> 2m becomes genbutsu to Seat 1
         round.seats[1].riichi_turn = Some(6);

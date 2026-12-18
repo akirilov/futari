@@ -1841,7 +1841,7 @@ fn accumulate_dama_tegawari_yaku(
                                     ) {
                                         let p_hit = (uw as f64) * inv_kr;
                                         rin_wp += p_hit;
-                                        rin_ev += p_hit * pts;
+                                        rin_ev += p_hit * (pts + solver.renchan_bonus());
                                         rin_wins.push((p_hit, win_h.counts, ctx_k));
                                     }
                                 }

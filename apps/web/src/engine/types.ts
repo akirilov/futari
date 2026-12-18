@@ -272,6 +272,7 @@ export interface DiscardAnalysis {
   open_win_prob?: number;
   open_tenpai_prob?: number;
   open_avg_win_score?: number;
+  open_call_defense_cost?: number;
 }
 
 export function classifyFuritenRisk(cand?: DiscardAnalysis | null): FuritenRisk | undefined {
@@ -296,6 +297,7 @@ export interface KitaAnalysis {
   open_win_prob?: number;
   open_tenpai_prob?: number;
   open_avg_win_score?: number;
+  open_call_defense_cost?: number;
 }
 
 export interface AnkanAnalysis {
@@ -313,6 +315,7 @@ export interface AnkanAnalysis {
   open_win_prob?: number;
   open_tenpai_prob?: number;
   open_avg_win_score?: number;
+  open_call_defense_cost?: number;
 }
 
 export interface RiichiAnkanDecisionResult {
@@ -1102,6 +1105,7 @@ export interface Coach4pAnalysis {
   remaining_by_kind: number[];
   table_ron_weights?: number[] | null;
   table_cutoff_bonus: number;
+  table_renchan_bonus?: number;
   threats: OpponentThreat[];
   tile_safeties: TileSafety[];
   push_fold: PushFoldResult | null;

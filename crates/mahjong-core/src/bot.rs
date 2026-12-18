@@ -634,12 +634,16 @@ impl BotPolicy for HououAnalyticalBot {
             let sh_after = shanten_with_melds(&h_after.counts, locked);
 
             let (ev_val, wp_val) = if sh_after <= 1 {
+                let mut vis_after = vis_outside;
+                vis_after[tile.kind as usize] =
+                    vis_after[tile.kind as usize].saturating_add(1).min(4);
+                let vis_aka_after = vis_aka | tile.akadora_bit();
                 let summary = evaluate_open_hand(
                     &h_after,
                     &st.melds,
                     &dora_inds,
-                    &vis_outside,
-                    vis_aka,
+                    &vis_after,
+                    vis_aka_after,
                     discarded_mask | (1u64 << tile.kind),
                     turn,
                     kita_dora,

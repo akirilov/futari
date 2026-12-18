@@ -157,6 +157,11 @@ fn sanitize_ev_options(opts: &mut EvOptions) {
     } else {
         DEFAULT_REALISTIC_IPPATSU_KEEP
     };
+    opts.table_renchan_bonus = if opts.table_renchan_bonus.is_finite() {
+        opts.table_renchan_bonus.clamp(0.0, 3_000.0)
+    } else {
+        0.0
+    };
 }
 
 fn kinds_to_discarded_mask(kinds: &[u8]) -> u64 {
@@ -1062,6 +1067,7 @@ struct Coach4pAnalysis {
     remaining_by_kind: Vec<u8>,
     table_ron_weights: Option<Vec<f64>>,
     table_cutoff_bonus: f64,
+    table_renchan_bonus: f64,
     threats: Vec<OpponentThreat>,
     tile_safeties: Vec<TileSafety>,
     push_fold: Option<PushFoldResult>,
@@ -1121,6 +1127,7 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         build_coach_ev_options(round, seat, st.is_open(), req.options, req.max_cache_states);
     let table_ron_weights = ev_opts.table_ron_weights.map(|w| w.to_vec());
     let table_cutoff_bonus = ev_opts.table_cutoff_bonus;
+    let table_renchan_bonus = ev_opts.table_renchan_bonus;
 
     let call_opts = CallEvalOptions {
         max_open_shanten: ev_opts.max_ev_shanten.clamp(-1, 3),
@@ -1227,12 +1234,16 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
                     let mut h_after = st.hand;
                     let _ = h_after.remove_tile(tile);
                     let next_mask = discarded_mask | (1u64 << tile.kind);
+                    let mut vis_after = vis_outside;
+                    vis_after[tile.kind as usize] =
+                        vis_after[tile.kind as usize].saturating_add(1).min(4);
+                    let vis_aka_after = vis_aka | tile.akadora_bit();
                     let sum = evaluate_open_hand(
                         &h_after,
                         &st.melds,
                         &dora_inds,
-                        &vis_outside,
-                        vis_aka,
+                        &vis_after,
+                        vis_aka_after,
                         next_mask,
                         turn,
                         kita_dora,
@@ -1358,6 +1369,7 @@ pub fn get_4p_coach_analysis_js(req_js: JsValue) -> Result<JsValue, JsValue> {
         remaining_by_kind: rem_wall.to_vec(),
         table_ron_weights,
         table_cutoff_bonus,
+        table_renchan_bonus,
         threats,
         tile_safeties,
         push_fold,

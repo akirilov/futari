@@ -642,6 +642,13 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
         }),
       );
     }
+    if ((activeCoach.table_renchan_bonus ?? 0) > 0) {
+      notes.push(
+        t('mahjong:coach_table_renchan_note', {
+          pts: Math.round(activeCoach.table_renchan_bonus ?? 0).toLocaleString(),
+        }),
+      );
+    }
     if (activeThreats.length > 0) {
       notes.push(t('mahjong:coach_net_safety_ev_note'));
     }

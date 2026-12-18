@@ -112,8 +112,9 @@ pub(super) struct TurnEval {
     pub(super) expected_score: f32,
     /// Unconditional probability of reaching tenpai in a furiten state along optimal EV play.
     pub(super) furiten_tenpai_prob: f32,
-    /// Expected forfeited Riichi deposit stick cost (`1000 * P(riichi_and_no_win)`).
-    /// Zero for Classic Solo mode and for Realistic Dama branches.
+    /// Expected forfeited Riichi deposit stick cost (`1000 * P(riichi_and_no_win)`) in closed
+    /// `EvSolver`, or expected cumulative future open-call defense shrinkage cost in `OpenEvSolver`
+    /// (where Riichi is never declared). Zero for Classic Solo mode and for Realistic Dama branches.
     pub(super) riichi_stick_cost: f32,
 }
 
@@ -258,6 +259,13 @@ pub struct EvOptions {
     /// active opponent Riichi or multi-call threats already on the table (ignored in Classic Solo).
     #[serde(default)]
     pub table_cutoff_bonus: f64,
+    /// Optional match-aware Dealer `renchan` continuation equity bonus (pts/win, `0.0` in Solo
+    /// mode and Classic Solo) applied on live 4P/3P tables when the Dealer retains dealership on a
+    /// win (`+1,000` in 4P / `+1,200` in 3P; `0.0` for non-dealers or All-Last sole-1st `agari-yame`).
+    /// Included in DP `expected_score` decisions while keeping `avg_win_score` strictly equal to
+    /// the pure winning hand score.
+    #[serde(default)]
+    pub table_renchan_bonus: f64,
     /// Crate-internal override allowing the Solo COM batch simulator (`sim.rs`) to evaluate
     /// Ankan under Mahjong Soul / Tenhou presets without incurring Realistic Riichi-stick penalties.
     /// Never exposed to serde/WASM callers so player Classic Solo remains strictly HMR-faithful.
@@ -287,6 +295,7 @@ impl Default for EvOptions {
             compute_open_ev: false,
             table_ron_weights: None,
             table_cutoff_bonus: 0.0,
+            table_renchan_bonus: 0.0,
             com_solo_ankan: false,
         }
     }
@@ -359,6 +368,9 @@ pub struct DiscardAnalysis {
     pub open_tenpai_prob: f64,
     #[serde(default)]
     pub open_avg_win_score: f64,
+    /// Expected cumulative future open-call defense shrinkage cost subtracted from `open_expected_score`.
+    #[serde(default)]
+    pub open_call_defense_cost: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

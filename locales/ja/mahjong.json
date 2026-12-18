@@ -714,6 +714,7 @@
   "coach_table_aware_tooltip": "自風の出やすさ・他家立直の現物待ち・生牌ドラ・他家の聴牌脅威をリアルタイムにロン率と流局率へ反映します。",
   "coach_table_jikaze_note": "固有自風のロン率を共通役牌より高く評価中",
   "coach_table_cutoff_note": "他家脅威による流局補正 +{pct}%/巡",
+  "coach_table_renchan_note": "親連荘価値 (+{pts}点/和了)",
   "coach_computing": "場況EV・待ち・安全度を解析中...",
   "coach_waiting_turn": "自家の打牌または鳴き判断を待機中...",
   "coach_open_melds_short": "{count}副露",

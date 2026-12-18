@@ -714,6 +714,7 @@
   "coach_table_aware_tooltip": "Adjusts Ron wait weights & cutoff hazard for live seat wind (jikaze), Riichi genbutsu waits, live dora, and active opponent threats.",
   "coach_table_jikaze_note": "Unique seat wind (jikaze) weighted higher for Ron vs. shared yakuhai",
   "coach_table_cutoff_note": "Active threat cutoff +{pct}%/turn",
+  "coach_table_renchan_note": "Dealer renchan equity (+{pts}/win)",
   "coach_computing": "Analyzing table EV, waits, and safety...",
   "coach_waiting_turn": "Waiting for your turn or call window...",
   "coach_open_melds_short": "{count} open",

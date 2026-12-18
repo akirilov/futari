@@ -1802,6 +1802,7 @@ fn test_classic_solo_bit_for_bit_isolation_from_realistic_options_and_ankan() {
         realistic_wait_weights: true,
         realistic_seat_adjustments: true,
         compute_open_ev: true,
+        table_renchan_bonus: 2_500.0,
         ..EvOptions::default()
     };
     let opts_b = EvOptions {
@@ -1817,6 +1818,7 @@ fn test_classic_solo_bit_for_bit_isolation_from_realistic_options_and_ankan() {
         realistic_wait_weights: false,
         realistic_seat_adjustments: false,
         compute_open_ev: false,
+        table_renchan_bonus: 0.0,
         ..EvOptions::default()
     };
 

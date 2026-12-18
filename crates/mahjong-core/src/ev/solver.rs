@@ -226,6 +226,19 @@ impl<'a> EvSolver<'a> {
         }
     }
 
+    #[inline]
+    pub(super) fn renchan_bonus(&self) -> f64 {
+        match self.model {
+            EvModelConfig::Realistic {
+                seat_adjustments: true,
+                ..
+            } if self.options.table_renchan_bonus.is_finite() => {
+                self.options.table_renchan_bonus.clamp(0.0, 3_000.0)
+            }
+            _ => 0.0,
+        }
+    }
+
     /// Splits `rem_c` unseen draws of `kind` into `[(weight, is_red); 2]` if a red five can still be drawn.
     #[inline]
     pub(super) fn red_five_splits(
@@ -708,6 +721,10 @@ impl<'a> EvSolver<'a> {
                     direct_ev *= scale;
                 }
 
+                // Add renchan bonus ONLY on direct wins; `kita_cont_ev` already includes it via recursion.
+                let renchan = self.renchan_bonus();
+                direct_ev += direct_wp * renchan;
+
                 let win_prob = direct_wp + kita_cont_wp;
                 let ev_score = direct_ev + kita_cont_ev;
 
@@ -1135,6 +1152,10 @@ impl<'a> EvSolver<'a> {
                 direct_wp *= scale;
                 direct_ev *= scale;
             }
+
+            // Add renchan bonus ONLY on direct wins; `kita_cont_ev` already includes it via recursion.
+            let renchan = self.renchan_bonus();
+            direct_ev += direct_wp * renchan;
 
             let win_prob = direct_wp + kita_cont_wp;
             let ev_score = direct_ev + kita_cont_ev;

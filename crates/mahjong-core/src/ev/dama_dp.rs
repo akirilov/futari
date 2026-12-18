@@ -90,6 +90,7 @@ pub(super) fn eval_dama_dp(
     let inv_r = 1.0 / (total_unseen as f64);
     let realistic_ron = solver.use_realistic_ron();
     let use_wait_weights = solver.use_wait_weights();
+    let renchan = solver.renchan_bonus();
     let is_furiten =
         track_fur && is_tenpai_furiten_with_melds(&hand.counts, discarded_mask, solver.ankan_count);
     let opp_surv = if solver.use_cutoff() {
@@ -173,7 +174,7 @@ pub(super) fn eval_dama_dp(
             if u_ron > 0.0 {
                 let p_r_single = (u_ron * inv_r).min(1.0);
                 ron_turn_prob = 1.0 - (1.0 - p_r_single).powf(ron_mult);
-                ron_turn_ev = ron_turn_prob * (weighted_ron_pts / u_ron);
+                ron_turn_ev = ron_turn_prob * (weighted_ron_pts / u_ron + renchan);
             }
         }
     }
@@ -269,7 +270,7 @@ pub(super) fn eval_dama_dp(
                     solver.rules,
                     solver.unknown_dama_indicators(),
                 ) {
-                    let ev_term = (w as f64) * inv_r * pts * dama_win_scale;
+                    let ev_term = (w as f64) * inv_r * (pts + renchan) * dama_win_scale;
                     draw_ev += ev_term;
                     draw_gross_ev += ev_term;
                     draw_wp += (w as f64) * inv_r * dama_win_scale;
@@ -432,7 +433,7 @@ pub(super) fn eval_dama_dp(
                             ) {
                                 let p_hit = (uw as f64) * inv_kr;
                                 rin_wp += p_hit;
-                                rin_ev += p_hit * pts;
+                                rin_ev += p_hit * (pts + renchan);
                             }
                         }
                     }
@@ -587,6 +588,7 @@ pub fn evaluate_riichi_decision_full(
         &mut static_dama_cache,
     );
 
+    let renchan = solver.renchan_bonus();
     let riichi_ev = r_eval.expected_score as f64;
     let riichi_wp = r_eval.win_prob as f64;
     let riichi_stick_cost = (r_eval.riichi_stick_cost as f64).max(0.0);
@@ -599,7 +601,7 @@ pub fn evaluate_riichi_decision_full(
         riichi_ev,
         riichi_win_prob: riichi_wp,
         riichi_avg_win_score: if riichi_wp > 1e-9 {
-            riichi_gross_ev / riichi_wp
+            ((riichi_gross_ev - riichi_wp * renchan) / riichi_wp).max(0.0)
         } else {
             0.0
         },
@@ -607,7 +609,7 @@ pub fn evaluate_riichi_decision_full(
         dama_ev,
         dama_win_prob: dama_wp,
         dama_avg_win_score: if dama_wp > 1e-9 {
-            dama_gross_ev / dama_wp
+            ((dama_gross_ev - dama_wp * renchan) / dama_wp).max(0.0)
         } else {
             0.0
         },
@@ -615,7 +617,7 @@ pub fn evaluate_riichi_decision_full(
         pure_dama_ev,
         pure_dama_win_prob: pure_dama_wp,
         pure_dama_avg_win_score: if pure_dama_wp > 1e-9 {
-            pure_dama_ev / pure_dama_wp
+            ((pure_dama_ev - pure_dama_wp * renchan) / pure_dama_wp).max(0.0)
         } else {
             0.0
         },
@@ -842,12 +844,13 @@ pub fn evaluate_riichi_ankan_decision(
                     ankans: next_ankans,
                     ankan_count: next_ankan_cnt,
                 };
+                let a_renchan = a_solver.renchan_bonus();
                 if let Some(ev_pts) = expected_score_with_unknown_indicators(
                     &win_c, &win_wall, &ctx, rules, unknown_r,
                 ) {
                     let p = (w as f64) * inv_r;
                     rin_wp += p;
-                    rin_ev += p * ev_pts;
+                    rin_ev += p * (ev_pts + a_renchan);
                 }
             }
             win_c[c] -= 1;

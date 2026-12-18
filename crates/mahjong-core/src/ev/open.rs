@@ -13,7 +13,7 @@ use super::calibration::{
     competing_risks_split, effective_cutoff_hazard, furiten_penalty_ratio, wait_ron_weight,
     EvModelConfig,
 };
-use super::furiten::is_tenpai_furiten_with_melds;
+use super::furiten::{connected_tiles_mask, is_tenpai_furiten_with_melds, yaochuu_count};
 use super::solver::{build_base_pool, EvSolver};
 use super::{EvOptions, FuritenMode, TurnEval, ALL_TILES_MASK, MAX_TURNS_CAP};
 use crate::meld::{pack_melds_dp_key, CallFrom, CalledMeld};
@@ -23,7 +23,8 @@ use crate::scoring::{
 };
 use crate::shanten::{shanten_with_melds, ukeire_with_melds};
 use crate::tile::{
-    kind_akadora_bit, tile_rank, HandCounts, Tile, NUM_TILES, TIE_BREAK_ORDER, TILE_NORTH,
+    indicator_to_dora_for, kind_akadora_bit, tile_rank, HandCounts, Tile, NUM_TILES,
+    TIE_BREAK_ORDER, TILE_NORTH,
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,9 @@ pub struct OpenEvalSummary {
     pub win_prob: f64,
     pub tenpai_prob: f64,
     pub avg_win_score: f64,
+    /// Expected cumulative future open-call defense shrinkage cost subtracted from `expected_score`.
+    #[serde(default)]
+    pub call_defense_cost: f64,
     pub is_furiten: bool,
     pub states_visited: usize,
     pub truncated: bool,
@@ -379,6 +383,37 @@ pub fn enumerate_legal_calls(
     out
 }
 
+/// Root same-shanten open-hand tegawari budget (`0..=2`), preserving monotone dominance across
+/// adjacent root shantens (`B_1 >= B_2 + 1`):
+/// - Standard mode: `1` at 1-shanten (allows 1 same-shanten Pon/Chi or connected/Dora draw pivot,
+///   e.g. Ponning `3s` on `44m 223345s 33z + [5z]` to convert a 1-shanten Haku hand into Toitoi),
+///   `0` at 2-shanten.
+/// - Deep Tegawari (`allow_tegawari`): `2` at 1-shanten, `1` at 2-shanten.
+#[inline]
+pub(super) fn root_open_tegawari_budget(options: &EvOptions, cur_sh: i8) -> u8 {
+    match cur_sh {
+        1 => {
+            if options.allow_tegawari {
+                2
+            } else {
+                1
+            }
+        }
+        2 => u8::from(options.allow_tegawari),
+        _ => 0,
+    }
+}
+
+/// Same-shanten tegawari budget carried across a shanten advance (`cur_sh -> target_sh`).
+#[inline]
+fn advance_open_tegawari_budget(options: &EvOptions, target_sh: i8, cur_budget: u8) -> u8 {
+    if target_sh == 1 && options.allow_tegawari {
+        cur_budget.min(1)
+    } else {
+        0
+    }
+}
+
 /// Core open-hand DP solver supporting `0..=4` called melds and future Pon/Chi transitions.
 pub(super) struct OpenEvSolver<'a> {
     rules: &'a Rules,
@@ -392,6 +427,7 @@ pub(super) struct OpenEvSolver<'a> {
     max_turns: usize,
     max_open_shanten: i8,
     max_cache_states: usize,
+    defense_penalty_override: Option<f64>,
     cache: FxHashMap<(u128, u64, u64), [TurnEval; MAX_TURNS_CAP + 1]>,
     cancel: Option<&'a AtomicBool>,
     pub(super) truncated: bool,
@@ -423,10 +459,34 @@ impl<'a> OpenEvSolver<'a> {
             max_turns,
             max_open_shanten: call_opts.max_open_shanten.clamp(0, 2),
             max_cache_states: call_opts.max_open_states.max(1_000),
+            defense_penalty_override: call_opts.defense_penalty_override,
             cache: FxHashMap::default(),
             cancel,
             truncated: false,
         }
+    }
+
+    #[inline]
+    pub(super) fn renchan_bonus(&self) -> f64 {
+        match self.model {
+            EvModelConfig::Realistic {
+                seat_adjustments: true,
+                ..
+            } if self.options.table_renchan_bonus.is_finite() => {
+                self.options.table_renchan_bonus.clamp(0.0, 3_000.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    #[inline]
+    fn next_call_defense_penalty(&self, existing_open_melds: usize) -> f64 {
+        let opts = CallEvalOptions {
+            max_open_shanten: self.max_open_shanten,
+            max_open_states: self.max_cache_states,
+            defense_penalty_override: self.defense_penalty_override,
+        };
+        marginal_call_defense_penalty(existing_open_melds, &opts)
     }
 
     #[inline]
@@ -787,10 +847,13 @@ impl<'a> OpenEvSolver<'a> {
                 ev *= scale;
             }
 
+            let renchan = self.renchan_bonus();
+            let total_ev = ev + wp * renchan;
+
             *slot = TurnEval {
                 tenpai_prob: 1.0,
                 win_prob: wp as f32,
-                expected_score: ev as f32,
+                expected_score: total_ev as f32,
                 furiten_tenpai_prob: if is_furiten { 1.0 } else { 0.0 },
                 riichi_stick_cost: 0.0,
             };
@@ -800,13 +863,15 @@ impl<'a> OpenEvSolver<'a> {
     }
 
     /// Evaluates a `(13 - 3 * called_melds.len())`-tile hand allowing future open calls
-    /// (Pon from any opponent, Chi from Kamicha in 4P) and normal draws, returning the exact
-    /// vectorized `TurnEval` curve over `0..=max_turns`.
+    /// (Pon from any opponent, Chi from Kamicha in 4P), bounded same-shanten tegawari
+    /// (`tegawari_budget`), and normal draws, deducting marginal multi-meld defense shrinkage
+    /// (`marginal_call_defense_penalty`) on every future open call transition.
     pub(super) fn eval_hand_open(
         &mut self,
         closed_hand: HandCounts,
         called_melds: &[CalledMeld],
         cur_shanten: i8,
+        tegawari_budget: u8,
         discarded_mask: u64,
         kita_dora: u8,
     ) -> [TurnEval; MAX_TURNS_CAP + 1] {
@@ -823,11 +888,8 @@ impl<'a> OpenEvSolver<'a> {
         } else {
             0
         };
-        let key = (
-            closed_hand.to_u128_key(kita_dora & 0x07),
-            melds_key,
-            mask_key,
-        );
+        let extra_tag = (kita_dora & 0x07) | ((tegawari_budget & 0x03) << 3);
+        let key = (closed_hand.to_u128_key(extra_tag), melds_key, mask_key);
         if let Some(&cached) = self.cache.get(&key) {
             return cached;
         }
@@ -837,6 +899,8 @@ impl<'a> OpenEvSolver<'a> {
         }
 
         let locked_cnt = called_melds.len() as u8;
+        let existing_open_cnt = called_melds.iter().filter(|m| m.is_open()).count();
+        let next_call_pen = self.next_call_defense_penalty(existing_open_cnt) as f32;
         let (wall, total_unseen) = self.wall_for_state(&closed_hand, called_melds, kita_dora);
         if total_unseen == 0 {
             return [TurnEval::default(); MAX_TURNS_CAP + 1];
@@ -844,22 +908,83 @@ impl<'a> OpenEvSolver<'a> {
 
         let uk = ukeire_with_melds(&closed_hand.counts, &wall, locked_cnt);
         let target_sh = cur_shanten - 1;
+        let adv_budget = advance_open_tegawari_budget(self.options, target_sh, tegawari_budget);
 
-        // 1. Precompute self-draw continuation vectors for every shanten-reducing draw
+        // Build draw masks so every unseen tile kind `c` is evaluated at most once in self-draw:
+        // advancing draws (`uk.tiles`) PLUS connected / Dora / red-5 same-shanten tegawari draws.
+        let mut eff_mask = 0u64;
+        for ut in &uk.tiles {
+            if ut.remaining > 0 {
+                eff_mask |= 1u64 << ut.kind;
+            }
+        }
+        let mut tegawari_draw_mask = 0u64;
+        if tegawari_budget > 0 && cur_shanten <= 2 {
+            tegawari_draw_mask = connected_tiles_mask(&closed_hand.counts, cur_shanten);
+            for &ind in self.dora_indicators {
+                let dk = indicator_to_dora_for(ind as usize, self.rules.sanma);
+                if dk < NUM_TILES {
+                    tegawari_draw_mask |= 1u64 << dk;
+                }
+            }
+            if self.rules.akadora {
+                for aka_k in [4usize, 13, 22] {
+                    if self.rules.allows_akadora(aka_k) {
+                        tegawari_draw_mask |= 1u64 << aka_k;
+                    }
+                }
+            }
+        }
+        let active_draw_mask = eff_mask | tegawari_draw_mask;
+
+        // Baseline hand features for lightweight dominance filtering on deep open tegawari
+        // (`tegawari_budget >= 2 || cur_shanten >= 2`); single-step 1-shanten tegawari is exact.
+        let use_deep_filter = tegawari_budget >= 2 || cur_shanten >= 2;
+        let base_dora = if tegawari_budget > 0 && use_deep_filter {
+            count_dora_for_with_melds(
+                &closed_hand.counts,
+                called_melds,
+                self.dora_indicators,
+                self.rules.sanma,
+                kita_dora,
+            ) + closed_hand.akadora_count()
+        } else {
+            0
+        };
+        let base_pairs_trips = if tegawari_budget > 0 && use_deep_filter {
+            count_pairs_and_triplets(&closed_hand.counts)
+        } else {
+            (0, 0)
+        };
+        let base_yaochuu = if tegawari_budget > 0 && use_deep_filter {
+            yaochuu_count(&closed_hand.counts)
+        } else {
+            0
+        };
+        let base_min_off_suit = if tegawari_budget > 0 && use_deep_filter {
+            min_off_suit_count(&closed_hand.counts, called_melds)
+        } else {
+            0
+        };
+
+        // 1. Precompute self-draw continuation vectors (advancing + bounded same-shanten tegawari)
         struct DrawBranch {
             weight: f32,
             candidates: Vec<[TurnEval; MAX_TURNS_CAP + 1]>,
         }
-        let mut draw_branches: Vec<DrawBranch> = Vec::with_capacity(uk.tiles.len() + 2);
+        let mut draw_branches: Vec<DrawBranch> = Vec::with_capacity(uk.tiles.len() + 8);
         let mut eff_weight_sum = 0u32;
 
-        for ut in &uk.tiles {
-            let c = ut.kind as usize;
-            let rem_c = ut.remaining;
+        for c in 0..NUM_TILES {
+            if (active_draw_mask & (1u64 << c)) == 0 {
+                continue;
+            }
+            let rem_c = wall[c];
             if rem_c == 0 {
                 continue;
             }
-            eff_weight_sum += rem_c as u32;
+            let is_adv = (eff_mask & (1u64 << c)) != 0;
+            let is_teg = tegawari_budget > 0 && (tegawari_draw_mask & (1u64 << c)) != 0;
             let splits = self.red_five_splits(&closed_hand, called_melds, c, rem_c);
             for &(w_u8, is_red) in &splits {
                 if w_u8 == 0 {
@@ -880,19 +1005,62 @@ impl<'a> OpenEvSolver<'a> {
                     let disc_tile = Tile::new(dk_u8, disc_red);
                     let mut h13 = h14;
                     let _ = h13.remove_tile(disc_tile);
-                    if shanten_with_melds(&h13.counts, locked_cnt) != target_sh {
-                        continue;
+                    let sh_after = shanten_with_melds(&h13.counts, locked_cnt);
+                    if is_adv && sh_after == target_sh {
+                        let next_mask = if self.tracks_furiten() {
+                            discarded_mask | (1u64 << dk)
+                        } else {
+                            0
+                        };
+                        let vec = self.eval_hand_open(
+                            h13,
+                            called_melds,
+                            target_sh,
+                            adv_budget,
+                            next_mask,
+                            kita_dora,
+                        );
+                        candidates.push(vec);
+                    } else if is_teg && sh_after == cur_shanten && dk != c {
+                        if use_deep_filter {
+                            let dora_after = count_dora_for_with_melds(
+                                &h13.counts,
+                                called_melds,
+                                self.dora_indicators,
+                                self.rules.sanma,
+                                kita_dora,
+                            ) + h13.akadora_count();
+                            let pt_after = count_pairs_and_triplets(&h13.counts);
+                            let keep = dora_after > base_dora
+                                || pt_after.1 > base_pairs_trips.1
+                                || pt_after.0 > base_pairs_trips.0
+                                || yaochuu_count(&h13.counts) < base_yaochuu
+                                || min_off_suit_count(&h13.counts, called_melds)
+                                    < base_min_off_suit
+                                || ukeire_with_melds(&h13.counts, &wall, locked_cnt).total_count
+                                    >= uk.total_count;
+                            if !keep {
+                                continue;
+                            }
+                        }
+                        let next_mask = if self.tracks_furiten() {
+                            discarded_mask | (1u64 << dk)
+                        } else {
+                            0
+                        };
+                        let vec = self.eval_hand_open(
+                            h13,
+                            called_melds,
+                            cur_shanten,
+                            tegawari_budget - 1,
+                            next_mask,
+                            kita_dora,
+                        );
+                        candidates.push(vec);
                     }
-                    let next_mask = if self.tracks_furiten() {
-                        discarded_mask | (1u64 << dk)
-                    } else {
-                        0
-                    };
-                    let vec =
-                        self.eval_hand_open(h13, called_melds, target_sh, next_mask, kita_dora);
-                    candidates.push(vec);
                 }
                 if !candidates.is_empty() {
+                    eff_weight_sum += w_u8 as u32;
                     draw_branches.push(DrawBranch {
                         weight: w_u8 as f32,
                         candidates,
@@ -978,16 +1146,26 @@ impl<'a> OpenEvSolver<'a> {
                                     && rem_hand.counts[dk] == 1;
                                 let mut h_after = rem_hand;
                                 let _ = h_after.remove_tile(Tile::new(dk_u8, disc_red));
-                                if shanten_with_melds(&h_after.counts, next_locked) != target_sh {
+                                let sh_after = shanten_with_melds(&h_after.counts, next_locked);
+                                let next_budget = if sh_after == target_sh {
+                                    adv_budget
+                                } else if tegawari_budget > 0 && sh_after == cur_shanten {
+                                    tegawari_budget - 1
+                                } else {
                                     continue;
-                                }
+                                };
                                 let next_mask = if self.tracks_furiten() {
                                     discarded_mask | (1u64 << dk)
                                 } else {
                                     0
                                 };
                                 let v = self.eval_hand_open(
-                                    h_after, next_melds, target_sh, next_mask, kita_dora,
+                                    h_after,
+                                    next_melds,
+                                    sh_after,
+                                    next_budget,
+                                    next_mask,
+                                    kita_dora,
                                 );
                                 pon_vecs.push(v);
                             }
@@ -1021,16 +1199,26 @@ impl<'a> OpenEvSolver<'a> {
                                     && rem_hand.counts[dk] == 1;
                                 let mut h_after = rem_hand;
                                 let _ = h_after.remove_tile(Tile::new(dk_u8, disc_red));
-                                if shanten_with_melds(&h_after.counts, next_locked) != target_sh {
+                                let sh_after = shanten_with_melds(&h_after.counts, next_locked);
+                                let next_budget = if sh_after == target_sh {
+                                    adv_budget
+                                } else if tegawari_budget > 0 && sh_after == cur_shanten {
+                                    tegawari_budget - 1
+                                } else {
                                     continue;
-                                }
+                                };
                                 let next_mask = if self.tracks_furiten() {
                                     discarded_mask | (1u64 << dk)
                                 } else {
                                     0
                                 };
                                 let v = self.eval_hand_open(
-                                    h_after, next_melds, target_sh, next_mask, kita_dora,
+                                    h_after,
+                                    next_melds,
+                                    sh_after,
+                                    next_budget,
+                                    next_mask,
+                                    kita_dora,
                                 );
                                 chi_vecs.push(v);
                             }
@@ -1073,19 +1261,21 @@ impl<'a> OpenEvSolver<'a> {
                 1.0f32
             };
 
-            // Substep 4: Self Draw
+            // Substep 4: Self Draw (always permits tsumogiri `stay_eval` so tegawari is strictly monotone)
             let stay_eval = out[prev_rem];
             let mut sum_tp = non_eff_w * stay_eval.tenpai_prob;
             let mut sum_wp = non_eff_w * stay_eval.win_prob;
             let mut sum_ev = non_eff_w * stay_eval.expected_score;
             let mut sum_ftp = non_eff_w * stay_eval.furiten_tenpai_prob;
+            let mut sum_cost = non_eff_w * stay_eval.riichi_stick_cost;
 
             for br in &draw_branches {
-                let best_eval = pick_best_turn_eval(&br.candidates, prev_rem);
+                let best_eval = pick_best_turn_eval(&br.candidates, prev_rem, stay_eval);
                 sum_tp += br.weight * best_eval.tenpai_prob;
                 sum_wp += br.weight * best_eval.win_prob;
                 sum_ev += br.weight * best_eval.expected_score;
                 sum_ftp += br.weight * best_eval.furiten_tenpai_prob;
+                sum_cost += br.weight * best_eval.riichi_stick_cost;
             }
 
             let mut cur_val = TurnEval {
@@ -1093,7 +1283,7 @@ impl<'a> OpenEvSolver<'a> {
                 win_prob: sum_wp * opp_surv * inv_r,
                 expected_score: sum_ev * opp_surv * inv_r,
                 furiten_tenpai_prob: sum_ftp * opp_surv * inv_r,
-                riichi_stick_cost: 0.0,
+                riichi_stick_cost: sum_cost * opp_surv * inv_r,
             };
 
             // Substep 3: Kamicha discard (Pon + Chi in 4P; Pon only in 3P)
@@ -1103,12 +1293,19 @@ impl<'a> OpenEvSolver<'a> {
                     &offers,
                     prev_rem,
                     opp_surv,
+                    next_call_pen,
                     !self.rules.sanma,
                 );
                 // Substeps 2 & 1: Toimen (4P) + Shimocha (4P/3P) discards (Pon only)
                 for _ in 0..opp_pon_only_steps {
-                    cur_val =
-                        apply_opponent_call_substep(cur_val, &offers, prev_rem, opp_surv, false);
+                    cur_val = apply_opponent_call_substep(
+                        cur_val,
+                        &offers,
+                        prev_rem,
+                        opp_surv,
+                        next_call_pen,
+                        false,
+                    );
                 }
             }
 
@@ -1120,6 +1317,49 @@ impl<'a> OpenEvSolver<'a> {
         }
         out
     }
+}
+
+/// Counts `(pairs_or_more, triplets_or_more)` in closed tiles for Toitoi tegawari retention.
+#[inline]
+fn count_pairs_and_triplets(counts: &[u8; NUM_TILES]) -> (u8, u8) {
+    let mut pairs = 0u8;
+    let mut trips = 0u8;
+    for &c in counts {
+        if c >= 2 {
+            pairs += 1;
+        }
+        if c >= 3 {
+            trips += 1;
+        }
+    }
+    (pairs, trips)
+}
+
+/// Counts minimum suited tiles outside the dominant suit (including existing melds) for Honitsu retention.
+#[inline]
+fn min_off_suit_count(counts: &[u8; NUM_TILES], called_melds: &[CalledMeld]) -> u8 {
+    let mut suit_cnt = [0u8; 3];
+    for (s, slot) in suit_cnt.iter_mut().enumerate() {
+        let base = s * 9;
+        let mut sum = 0u8;
+        for &c in &counts[base..base + 9] {
+            sum += c;
+        }
+        *slot = sum;
+    }
+    let mut meld_counts = [0u8; NUM_TILES];
+    for m in called_melds {
+        m.add_tile_counts(&mut meld_counts);
+    }
+    for (s, slot) in suit_cnt.iter_mut().enumerate() {
+        let base = s * 9;
+        for &c in &meld_counts[base..base + 9] {
+            *slot = slot.saturating_add(c);
+        }
+    }
+    let total_suited = suit_cnt[0] + suit_cnt[1] + suit_cnt[2];
+    let best_suit = suit_cnt[0].max(suit_cnt[1]).max(suit_cnt[2]);
+    total_suited.saturating_sub(best_suit)
 }
 
 #[inline]
@@ -1157,14 +1397,16 @@ fn is_better_turn_eval(cand: TurnEval, best: TurnEval) -> bool {
 }
 
 #[inline]
-fn pick_best_turn_eval(candidates: &[[TurnEval; MAX_TURNS_CAP + 1]], rem: usize) -> TurnEval {
-    let mut best = TurnEval::default();
-    let mut has_best = false;
+fn pick_best_turn_eval(
+    candidates: &[[TurnEval; MAX_TURNS_CAP + 1]],
+    rem: usize,
+    stay_eval: TurnEval,
+) -> TurnEval {
+    let mut best = stay_eval;
     for vec in candidates {
         let e = vec[rem];
-        if !has_best || is_better_turn_eval(e, best) {
+        if is_better_turn_eval(e, best) {
             best = e;
-            has_best = true;
         }
     }
     best
@@ -1177,17 +1419,21 @@ fn scale_turn_eval(e: TurnEval, s: f32) -> TurnEval {
         win_prob: e.win_prob * s,
         expected_score: e.expected_score * s,
         furiten_tenpai_prob: e.furiten_tenpai_prob * s,
-        riichi_stick_cost: 0.0,
+        riichi_stick_cost: e.riichi_stick_cost * s,
     }
 }
 
 /// Applies one opponent discard substep using exact Bellman optimality:
-/// `V_before = (1 - sum_{beneficial} p_k) * V_pass + sum_{beneficial} p_k * (V_call(k) * opp_surv)`.
+/// `V_before = (1 - sum_{beneficial} p_k) * V_pass + sum_{beneficial} p_k * ((V_call(k) - pen) * opp_surv)`,
+/// deducting marginal hand-shrinkage defense cost `next_call_pen` on every future open call while
+/// tracking the exact expected defense cost in `riichi_stick_cost` so gross hand `avg_win_score`
+/// stays algebraically exact.
 fn apply_opponent_call_substep(
     pass_val: TurnEval,
     offers: &[OfferEntry],
     prev_rem: usize,
     opp_surv: f32,
+    next_call_pen: f32,
     allow_chi: bool,
 ) -> TurnEval {
     let mut p_taken = 0.0f64;
@@ -1195,12 +1441,16 @@ fn apply_opponent_call_substep(
     let mut add_wp = 0.0f64;
     let mut add_ev = 0.0f64;
     let mut add_ftp = 0.0f64;
+    let mut add_cost = 0.0f64;
+    let scaled_pen = next_call_pen * opp_surv;
 
     for offer in offers {
         let mut best_call = pass_val;
         let mut improved = false;
         for vec in &offer.pon_vecs {
-            let e = scale_turn_eval(vec[prev_rem], opp_surv);
+            let mut e = scale_turn_eval(vec[prev_rem], opp_surv);
+            e.expected_score -= scaled_pen;
+            e.riichi_stick_cost += scaled_pen;
             if is_better_turn_eval(e, best_call) {
                 best_call = e;
                 improved = true;
@@ -1208,7 +1458,9 @@ fn apply_opponent_call_substep(
         }
         if allow_chi {
             for vec in &offer.chi_vecs {
-                let e = scale_turn_eval(vec[prev_rem], opp_surv);
+                let mut e = scale_turn_eval(vec[prev_rem], opp_surv);
+                e.expected_score -= scaled_pen;
+                e.riichi_stick_cost += scaled_pen;
                 if is_better_turn_eval(e, best_call) {
                     best_call = e;
                     improved = true;
@@ -1222,6 +1474,7 @@ fn apply_opponent_call_substep(
             add_wp += p * (best_call.win_prob as f64);
             add_ev += p * (best_call.expected_score as f64);
             add_ftp += p * (best_call.furiten_tenpai_prob as f64);
+            add_cost += p * (best_call.riichi_stick_cost as f64);
         }
     }
 
@@ -1234,7 +1487,7 @@ fn apply_opponent_call_substep(
         win_prob: (p_pass * (pass_val.win_prob as f64) + add_wp) as f32,
         expected_score: (p_pass * (pass_val.expected_score as f64) + add_ev) as f32,
         furiten_tenpai_prob: (p_pass * (pass_val.furiten_tenpai_prob as f64) + add_ftp) as f32,
-        riichi_stick_cost: 0.0,
+        riichi_stick_cost: (p_pass * (pass_val.riichi_stick_cost as f64) + add_cost) as f32,
     }
 }
 
@@ -1274,6 +1527,7 @@ pub fn evaluate_open_hand(
             win_prob: 0.0,
             tenpai_prob: 0.0,
             avg_win_score: 0.0,
+            call_defense_cost: 0.0,
             is_furiten,
             states_visited: 0,
             truncated: false,
@@ -1293,11 +1547,26 @@ pub fn evaluate_open_hand(
     );
     let turn = turn.max(1);
     let rem_draws = (solver.max_turns.saturating_sub(turn as usize)).min(MAX_TURNS_CAP);
-    let vec = solver.eval_hand_open(*closed_hand, called_melds, cur_sh, river_mask, clamped_kita);
+    let root_budget = root_open_tegawari_budget(options, cur_sh);
+    let vec = solver.eval_hand_open(
+        *closed_hand,
+        called_melds,
+        cur_sh,
+        root_budget,
+        river_mask,
+        clamped_kita,
+    );
     let te = vec[rem_draws];
     let ev = te.expected_score as f64;
     let wp = te.win_prob as f64;
-    let avg = if wp > 1e-9 { (ev / wp).max(0.0) } else { 0.0 };
+    let call_defense_cost = (te.riichi_stick_cost as f64).max(0.0);
+    let renchan = solver.renchan_bonus();
+    let gross_hand_ev = ev + call_defense_cost - wp * renchan;
+    let avg = if wp > 1e-9 {
+        (gross_hand_ev / wp).max(0.0)
+    } else {
+        0.0
+    };
 
     OpenEvalSummary {
         ev_computed: true,
@@ -1306,6 +1575,7 @@ pub fn evaluate_open_hand(
         win_prob: wp,
         tenpai_prob: te.tenpai_prob as f64,
         avg_win_score: avg,
+        call_defense_cost,
         is_furiten,
         states_visited: solver.states_visited(),
         truncated: solver.truncated,
@@ -1397,7 +1667,8 @@ pub fn evaluate_call_decision(
         let te = vec[rem_draws];
         let net = te.expected_score as f64;
         let wp = te.win_prob as f64;
-        let gross = net + (te.riichi_stick_cost as f64);
+        let renchan = closed_solver.renchan_bonus();
+        let gross = net + (te.riichi_stick_cost as f64) - wp * renchan;
         let avg = if wp > 1e-9 {
             (gross / wp).max(0.0)
         } else {
@@ -1477,8 +1748,9 @@ pub fn evaluate_call_decision(
                 cancel,
             );
             let (k_wall, k_total) = kan_solver.wall_for_state(&rem_hand, next_melds, clamped_kita);
-            let (raw_ev, wp, tp) = if k_total == 0 {
-                (0.0, 0.0, if sh_kan == 0 { 1.0 } else { 0.0 })
+            let kan_renchan = kan_solver.renchan_bonus();
+            let (raw_ev, wp, tp, future_cost) = if k_total == 0 {
+                (0.0, 0.0, if sh_kan == 0 { 1.0 } else { 0.0 }, 0.0)
             } else if sh_kan == 0 {
                 // Immediate Rinshan Tsumo (+1 han RinshanKaihou) or continue from tenpai
                 let uk_k = ukeire_with_melds(&rem_hand.counts, &k_wall, next_locked);
@@ -1539,7 +1811,7 @@ pub fn evaluate_call_decision(
                         ) {
                             let p = (w_u8 as f64) * inv_r;
                             rin_wp += p;
-                            rin_ev += p * pts;
+                            rin_ev += p * (pts + kan_renchan);
                         }
                     }
                     win_c[c] -= 1;
@@ -1552,6 +1824,7 @@ pub fn evaluate_call_decision(
                     rin_ev + p_miss * (cont_te.expected_score as f64),
                     rin_wp + p_miss * (cont_te.win_prob as f64),
                     1.0,
+                    p_miss * (cont_te.riichi_stick_cost as f64),
                 )
             } else {
                 // Non-tenpai Daiminkan: draw 1 immediate replacement tile + discard -> `rem_draws`
@@ -1561,7 +1834,10 @@ pub fn evaluate_call_decision(
                 let mut sum_ev = 0.0f64;
                 let mut sum_wp = 0.0f64;
                 let mut sum_tp = 0.0f64;
+                let mut sum_cost = 0.0f64;
                 let target_sh = sh_kan - 1;
+                let target_budget = root_open_tegawari_budget(options, target_sh);
+                let stay_budget = root_open_tegawari_budget(options, sh_kan);
                 for ut in &uk_k.tiles {
                     let c = ut.kind as usize;
                     let rem_c = ut.remaining;
@@ -1593,6 +1869,7 @@ pub fn evaluate_call_decision(
                                 h13,
                                 next_melds,
                                 target_sh,
+                                target_budget,
                                 next_mask,
                                 clamped_kita,
                             );
@@ -1607,6 +1884,7 @@ pub fn evaluate_call_decision(
                             sum_ev += p * (best_e.expected_score as f64);
                             sum_wp += p * (best_e.win_prob as f64);
                             sum_tp += p * (best_e.tenpai_prob as f64);
+                            sum_cost += p * (best_e.riichi_stick_cost as f64);
                         }
                     }
                 }
@@ -1615,6 +1893,7 @@ pub fn evaluate_call_decision(
                     rem_hand,
                     next_melds,
                     sh_kan,
+                    stay_budget,
                     river_mask,
                     clamped_kita,
                 );
@@ -1623,12 +1902,14 @@ pub fn evaluate_call_decision(
                     sum_ev + miss_p * (se.expected_score as f64),
                     sum_wp + miss_p * (se.win_prob as f64),
                     sum_tp + miss_p * (se.tenpai_prob as f64),
+                    sum_cost + miss_p * (se.riichi_stick_cost as f64),
                 )
             };
 
             let net_ev = raw_ev - defense_penalty;
+            let gross_hand_ev = raw_ev + future_cost - wp * kan_renchan;
             let avg = if wp > 1e-9 {
-                (raw_ev / wp).max(0.0)
+                (gross_hand_ev / wp).max(0.0)
             } else {
                 0.0
             };
@@ -1699,10 +1980,12 @@ pub fn evaluate_call_decision(
                     0,
                     cancel,
                 );
+                let disc_budget = root_open_tegawari_budget(options, sh_after);
                 let v = disc_solver.eval_hand_open(
                     h_after,
                     next_melds,
                     sh_after,
+                    disc_budget,
                     next_mask,
                     clamped_kita,
                 );
@@ -1711,9 +1994,12 @@ pub fn evaluate_call_decision(
                 let raw_ev = te.expected_score as f64;
                 let wp = te.win_prob as f64;
                 let tp = te.tenpai_prob as f64;
+                let future_cost = (te.riichi_stick_cost as f64).max(0.0);
+                let disc_renchan = disc_solver.renchan_bonus();
                 let net_ev = raw_ev - defense_penalty;
+                let gross_hand_ev = raw_ev + future_cost - wp * disc_renchan;
                 let avg = if wp > 1e-9 {
-                    (raw_ev / wp).max(0.0)
+                    (gross_hand_ev / wp).max(0.0)
                 } else {
                     0.0
                 };
@@ -1995,13 +2281,195 @@ mod tests {
         assert!(res.tenpai_prob >= 0.0 && res.tenpai_prob <= 1.0 + 1e-6);
         assert!(res.win_prob >= 0.0 && res.win_prob <= res.tenpai_prob + 1e-6);
         assert!(res.expected_score > 0.0);
-        // Accounting identity: win_prob * avg_win_score == expected_score (no Riichi stick in open hands!)
-        let prod = res.win_prob * res.avg_win_score;
+        // Accounting identity: win_prob * avg_win_score - call_defense_cost == expected_score
+        let net_check = res.win_prob * res.avg_win_score - res.call_defense_cost;
         assert!(
-            (prod - res.expected_score).abs() < 1e-3,
-            "Open accounting mismatch: {:.4} vs {:.4}",
-            prod,
-            res.expected_score
+            (net_check - res.expected_score).abs() < 1e-2,
+            "Open accounting mismatch: {:.4} vs {:.4} (cost={:.2})",
+            net_check,
+            res.expected_score,
+            res.call_defense_cost
+        );
+    }
+
+    #[test]
+    fn test_open_defense_shrinkage_tegawari_and_dealer_renchan_on_4s_vs_2m_case() {
+        // Exact user-reported East 1 Dealer position (Turn 5, Dora indicator 2m -> 3m Dora):
+        // Open [5z5z5z] (Haku Pon), Closed 11 tiles: 244m 223345s 33z.
+        // Compares cutting 4s (2-shanten Toitoi chase) vs 1-shanten discards (4m, 2s, 5s, 2m).
+        let mut rules = Rules::mahjong_soul();
+        rules.round_wind = Wind::East;
+        rules.seat_wind = Wind::East; // Dealer
+        let pon_haku = CalledMeld::Pon {
+            tile: 31,
+            from: CallFrom::Toimen,
+            red_count: 0,
+        };
+        let dora_inds = [1u8]; // 2m -> 3m Dora
+                               // Rivers from `#t4=1&w=e1&sc=250,250,250,250&d=2m&h=244m22345s33z3s&r0=7z9m19p&m0=p5z-a&r1=2z9s1z9p&r2=9m15z~9p&r3=6z7s3p`
+        let mut vis_base = [0u8; NUM_TILES];
+        for k in [
+            1usize, // dora indicator 2m
+            33, 8, 9, 17, // r0: 7z 9m 1p 9p
+            28, 26, 27, 17, // r1: 2z 9s 1z 9p
+            8, 27, 17, // r2: 9m 1z 9p (5z is inside own meld!)
+            32, 24, 11, // r3: 6z 7s 3p
+        ] {
+            vis_base[k] += 1;
+        }
+        let river_mask = (1u64 << 33) | (1u64 << 8) | (1u64 << 9) | (1u64 << 17);
+
+        let eval_cut =
+            |hand_mpsz: &str, cut_kind: usize, opts: &EvOptions, call_opts: &CallEvalOptions| {
+                let h = HandCounts::from_mpsz(hand_mpsz).unwrap();
+                let mut vis = vis_base;
+                vis[cut_kind] = vis[cut_kind].saturating_add(1).min(4);
+                evaluate_open_hand(
+                    &h,
+                    &[pon_haku],
+                    &dora_inds,
+                    &vis,
+                    0,
+                    river_mask | (1u64 << cut_kind),
+                    5,
+                    0,
+                    &rules,
+                    opts,
+                    call_opts,
+                    None,
+                )
+            };
+
+        let std_no_renchan = realistic_opts();
+        let deep_no_renchan = EvOptions {
+            allow_tegawari: true,
+            ..realistic_opts()
+        };
+        let std_dealer_renchan = EvOptions {
+            table_renchan_bonus: 1_000.0,
+            ..realistic_opts()
+        };
+        let zero_pen_call = CallEvalOptions {
+            defense_penalty_override: Some(0.0),
+            ..CallEvalOptions::default()
+        };
+        let default_call = CallEvalOptions::default();
+
+        // 1. Multi-meld defense shrinkage penalty strictly lowers 2-shanten Toitoi (`4s`) EV
+        let cut_4s_zero_pen = eval_cut("244m22335s33z", 21, &std_no_renchan, &zero_pen_call);
+        let cut_4s_pen = eval_cut("244m22335s33z", 21, &std_no_renchan, &default_call);
+        assert!(
+            cut_4s_pen.call_defense_cost > 100.0,
+            "2-shanten open Toitoi chase must incur material future multi-meld defense cost, got {:.2}",
+            cut_4s_pen.call_defense_cost
+        );
+        assert!(
+            cut_4s_pen.expected_score < cut_4s_zero_pen.expected_score - 100.0,
+            "Multi-meld defense shrinkage must meaningfully lower 4s EV ({:.1} vs zero-pen {:.1})",
+            cut_4s_pen.expected_score,
+            cut_4s_zero_pen.expected_score
+        );
+        assert!(!cut_4s_pen.truncated);
+
+        // 2. Bounded same-shanten open tegawari is strictly monotone and improves 1-shanten `2m`
+        //    (`44m 223345s 33z` can Pon `3s` or draw Dora `3m` without breaking 1-shanten!)
+        let cut_2m_std = eval_cut("44m223345s33z", 1, &std_no_renchan, &default_call);
+        let cut_2m_deep = eval_cut("44m223345s33z", 1, &deep_no_renchan, &default_call);
+        let mut s_no_teg = OpenEvSolver::new(
+            &rules,
+            &std_no_renchan,
+            &default_call,
+            &dora_inds,
+            &{
+                let mut v = vis_base;
+                v[1] += 1;
+                v
+            },
+            0,
+            0,
+            0,
+            None,
+        );
+        let h_2m = HandCounts::from_mpsz("44m223345s33z").unwrap();
+        let rem5 = (rules.effective_max_turns() as usize).saturating_sub(5);
+        let no_teg_ev =
+            s_no_teg.eval_hand_open(h_2m, &[pon_haku], 1, 0, river_mask | (1u64 << 1), 0)[rem5]
+                .expected_score as f64;
+        assert!(
+            cut_2m_std.expected_score > no_teg_ev + 50.0,
+            "Same-shanten open tegawari (Pon 3s / Dora 3m) must improve 2m cut ({:.1} > no-teg {:.1})",
+            cut_2m_std.expected_score,
+            no_teg_ev
+        );
+        assert!(
+            cut_2m_deep.expected_score >= cut_2m_std.expected_score - 1e-2,
+            "Deep Tegawari must be monotone vs Standard ({:.1} >= {:.1})",
+            cut_2m_deep.expected_score,
+            cut_2m_std.expected_score
+        );
+        assert!(!cut_2m_std.truncated);
+        assert!(!cut_2m_deep.truncated);
+
+        // 3. Match-aware Dealer renchan equity (+1,000/win) preserves exact pure hand avg_win_score
+        //    and exact accounting identity, and lifts fast 1-shanten Dealer discards above 2-shanten `4s`!
+        let cut_4s_ren = eval_cut("244m22335s33z", 21, &std_dealer_renchan, &default_call);
+        let cut_4m_ren = eval_cut("24m223345s33z", 3, &std_dealer_renchan, &default_call);
+        let cut_2s_ren = eval_cut("244m23345s33z", 19, &std_dealer_renchan, &default_call);
+        let cut_2m_ren = eval_cut("44m223345s33z", 1, &std_dealer_renchan, &default_call);
+
+        for (label, r_no_ren, r_ren) in [
+            (
+                "4s",
+                eval_cut("244m22335s33z", 21, &std_no_renchan, &default_call),
+                cut_4s_ren,
+            ),
+            (
+                "4m",
+                eval_cut("24m223345s33z", 3, &std_no_renchan, &default_call),
+                cut_4m_ren,
+            ),
+            (
+                "2s",
+                eval_cut("244m23345s33z", 19, &std_no_renchan, &default_call),
+                cut_2s_ren,
+            ),
+            ("2m", cut_2m_std, cut_2m_ren),
+        ] {
+            let expected_identity =
+                r_ren.win_prob * (r_ren.avg_win_score + 1_000.0) - r_ren.call_defense_cost;
+            assert!(
+                (expected_identity - r_ren.expected_score).abs() < 1.0,
+                "Exact Dealer renchan + defense accounting failed on {}: {:.2} vs {:.2}",
+                label,
+                expected_identity,
+                r_ren.expected_score
+            );
+            // Dealer renchan bonus must NOT artificially inflate pure hand avg_win_score by +1000
+            assert!(
+                r_ren.avg_win_score <= r_no_ren.avg_win_score + 100.0,
+                "Dealer renchan bonus must not inflate pure hand avg_win_score on {} (ren={:.1} vs no_ren={:.1})",
+                label,
+                r_ren.avg_win_score,
+                r_no_ren.avg_win_score
+            );
+        }
+        assert!(
+            cut_4m_ren.expected_score > cut_4s_ren.expected_score + 500.0,
+            "1-shanten 4m ({:.1}) keeping Dora 3m + Souzu Honitsu must decisively beat 2-shanten 4s ({:.1})",
+            cut_4m_ren.expected_score,
+            cut_4s_ren.expected_score
+        );
+        assert!(
+            cut_2m_ren.expected_score > cut_4s_ren.expected_score + 500.0,
+            "1-shanten 2m ({:.1}) keeping Souzu Honitsu + Toitoi backup must decisively beat 2-shanten 4s ({:.1})",
+            cut_2m_ren.expected_score,
+            cut_4s_ren.expected_score
+        );
+        assert!(
+            cut_4m_ren.expected_score > cut_2s_ren.expected_score + 500.0,
+            "Shedding manzu (4m={:.1}) must decisively beat breaking Souzu Honitsu (2s={:.1})",
+            cut_4m_ren.expected_score,
+            cut_2s_ren.expected_score
         );
     }
 
@@ -2039,10 +2507,12 @@ mod tests {
         for c in &computed_open {
             assert!(c.open_tenpai_prob >= 0.0 && c.open_tenpai_prob <= 1.0 + 1e-6);
             assert!(c.open_win_prob >= 0.0 && c.open_win_prob <= c.open_tenpai_prob + 1e-6);
-            let prod = c.open_win_prob * c.open_avg_win_score;
+            let net_check = c.open_win_prob * c.open_avg_win_score - c.open_call_defense_cost;
             assert!(
-                (prod - c.open_expected_score).abs() < 1e-2,
-                "open_win_prob * open_avg_win_score must match open_expected_score"
+                (net_check - c.open_expected_score).abs() < 1e-1,
+                "open_win_prob * open_avg_win_score - open_call_defense_cost must match open_expected_score ({:.2} vs {:.2})",
+                net_check,
+                c.open_expected_score
             );
         }
 
