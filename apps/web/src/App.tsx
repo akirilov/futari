@@ -26,6 +26,7 @@ import { initSwUpdater, type SwUpdaterController } from './pwa/swUpdate';
 import { getEngine } from './engine/adapter';
 import { buildAnkanQuad } from './engine/handUtils';
 import { getModeCapabilities, isKindAllowedInDeck } from './engine/modeCapabilities';
+import { parseTableHash } from './engine/tableUrl';
 import { claimActivePopover } from './components/popoverState';
 import { preloadTileSet } from './components/tilePreload';
 import {
@@ -46,9 +47,14 @@ import {
 } from './storage/db';
 import { applyLanguageAndTerminology, initI18n } from './i18n/i18n';
 import { PlayView } from './features/PlayView';
-import { Table4pView, type BranchedRoundLaunch } from './features/Table4pView';
+import {
+  Table4pView,
+  type BranchedRoundLaunch,
+  type LiveTableScenario,
+} from './features/Table4pView';
 import { LogReviewView } from './features/LogReviewView';
 import { HandEditorView } from './features/HandEditorView';
+import type { TableEditorInitialContext } from './features/TablePositionEditor';
 import { DetailedAnalysisView } from './features/DetailedAnalysisView';
 import { SimulationView } from './features/SimulationView';
 import { SettingsView } from './features/SettingsView';
@@ -94,6 +100,11 @@ export const App: React.FC = () => {
   const [statsRefreshToken, setStatsRefreshToken] = useState(0);
   const [playResetNonce, setPlayResetNonce] = useState(0);
   const [livePlayScenario, setLivePlayScenario] = useState<CustomScenario | null>(null);
+  const [liveTableScenario, setLiveTableScenario] = useState<LiveTableScenario | null>(null);
+  const [editorTableOverride, setEditorTableOverride] = useState<TableEditorInitialContext | null>(
+    null,
+  );
+  const [lastPlayContext, setLastPlayContext] = useState<'solo' | 'table'>('solo');
   const [lastSavedRecord, setLastSavedRecord] = useState<HandRecord | null>(null);
   const [reviewState, setReviewState] = useState<{
     record: HandRecord;
@@ -294,6 +305,38 @@ export const App: React.FC = () => {
 
   const applyQuizHash = useCallback(
     async (hash: string, baseSettings: AppSettings): Promise<boolean> => {
+      // 1. Check 4P/3P Table Position / Quiz hash (`#t4=1&...`)
+      const tableShare = parseTableHash(hash);
+      if (tableShare) {
+        const reqSeq = ++hashSeqRef.current;
+        try {
+          const builtRound = await engine.buildCustomTableRound({
+            spec: tableShare.spec,
+            seed: Math.floor(Math.random() * 1_000_000_000) + 1,
+          });
+          if (hashSeqRef.current !== reqSeq) return false;
+          setReviewState(null);
+          setLastPlayContext('table');
+          setBranchedLaunch({
+            round: builtRound,
+            humanSeat: tableShare.spec.active_seat,
+            label: tableShare.quiz
+              ? t('mahjong:table_editor_quiz_badge')
+              : t('mahjong:table_editor_shared_badge'),
+            quizMode: tableShare.quiz,
+            nonce: nextScenarioNonce(),
+          });
+          setRoute('table4p');
+          return true;
+        } catch {
+          if (hashSeqRef.current === reqSeq) {
+            notify(t('common:toast_invalid_quiz_url'));
+          }
+          return false;
+        }
+      }
+
+      // 2. Standard Solo Position / Quiz hash (`#h=...`)
       const hashQuiz = parseQuizHash(hash);
       if (!hashQuiz) return false;
       const reqSeq = ++hashSeqRef.current;
@@ -422,6 +465,17 @@ export const App: React.FC = () => {
     },
     [engine, nextScenarioNonce, notify, t],
   );
+
+  // Track whether the user most recently played Solo vs. vs. COM / Log Review so Hand Editor opens in the matching mode
+  useEffect(() => {
+    if (route === 'play') {
+      setLastPlayContext('solo');
+      setEditorTableOverride(null);
+    } else if (route === 'table4p' || route === 'log_review') {
+      setLastPlayContext('table');
+      setEditorTableOverride(null);
+    }
+  }, [route]);
 
   const applyQuizHashRef = useRef(applyQuizHash);
   applyQuizHashRef.current = applyQuizHash;
@@ -717,14 +771,15 @@ export const App: React.FC = () => {
             onLiveStateChange={setLivePlayScenario}
           />
         </div>
-        {/* Mount HandEditorView fresh on visit so it snapshots the live Play state and discards uncommitted edits on tab leave */}
-        {!reviewState && route === 'table4p' && (
+        {/* Keep Table4pView mounted across tab visits so ongoing matches & previous rounds stay intact */}
+        <div className={!reviewState && route === 'table4p' ? 'block' : 'hidden'}>
           <Table4pView
             settings={settings}
             onUpdateSettings={updateSettings}
-            isActive={noGlobalModalOpen}
+            isActive={!reviewState && route === 'table4p' && noGlobalModalOpen}
             branchedLaunch={branchedLaunch}
             onClearBranchedLaunch={() => setBranchedLaunch(null)}
+            onLiveTableChange={setLiveTableScenario}
             onReviewLog={(log, kyokuIndex) => {
               setExternalGameLog({
                 log,
@@ -736,7 +791,7 @@ export const App: React.FC = () => {
             }}
             onNotify={notify}
           />
-        )}
+        </div>
         {!reviewState && route === 'log_review' && (
           <LogReviewView
             settings={settings}
@@ -752,6 +807,11 @@ export const App: React.FC = () => {
               });
               setRoute('table4p');
             }}
+            onEditInEditor={(round, humanSeat, label) => {
+              setEditorTableOverride({ round, humanSeat, sourceLabel: label });
+              setLastPlayContext('table');
+              setRoute('editor');
+            }}
             onOpenSoloHistory={() => {
               setAnalysisSource('player');
               setRoute('analysis');
@@ -759,13 +819,31 @@ export const App: React.FC = () => {
             onNotify={notify}
           />
         )}
+        {/* Mount HandEditorView fresh on visit so it snapshots the live Solo or vs. COM state cleanly */}
         {!reviewState && route === 'editor' && (
           <HandEditorView
             isActive={noGlobalModalOpen}
             initialScenario={livePlayScenario}
+            initialTableContext={
+              editorTableOverride ??
+              (liveTableScenario
+                ? {
+                    round: liveTableScenario.matchState.round,
+                    humanSeat: liveTableScenario.humanSeat,
+                    liveScenario: liveTableScenario,
+                  }
+                : null)
+            }
+            initialEditorMode={editorTableOverride ? 'table' : lastPlayContext}
             settings={settings}
             onNotify={notify}
             onLoadScenario={(scenario, quizMode) => loadExternalScenario(scenario, quizMode)}
+            onLaunchTable={(launch) => {
+              setEditorTableOverride(null);
+              setLastPlayContext('table');
+              setBranchedLaunch({ ...launch, nonce: nextScenarioNonce() });
+              setRoute('table4p');
+            }}
           />
         )}
 

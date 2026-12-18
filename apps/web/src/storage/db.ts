@@ -13,6 +13,7 @@ import type {
   MatchLength,
   ParsedGameLog,
   Rules,
+  TableScoreMode,
   TerminologyPreset,
   ThemeId,
   TileBackId,
@@ -102,6 +103,22 @@ export interface AppSettings {
   realisticBannerDismissed: boolean;
   windMode: WindProgressionMode;
   windKyokuIndex: number;
+  /** Independent `vs. COM` starting wind & progression mode (`tonpuu | hanchan | random | fixed`). */
+  table4pWindMode: WindProgressionMode;
+  /** Independent `vs. COM` starting score mode (`standard | simulated | custom`). */
+  table4pScoreMode: TableScoreMode;
+  /** Fixed starting round wind when `table4pWindMode === 'fixed'`. */
+  table4pFixedRoundWind: 'east' | 'south';
+  /** Fixed starting kyoku index (`0..3` in 4P, `0..2` in 3P) when `table4pWindMode === 'fixed'`. */
+  table4pFixedKyoku: number;
+  /** Fixed human seat index (`0..3` in 4P, `0..2` in 3P) when `table4pWindMode === 'fixed'`. */
+  table4pFixedHumanSeat: number;
+  /** Fixed starting honba (`0..8`) when `table4pWindMode === 'fixed'`. */
+  table4pFixedHonba: number;
+  /** Fixed starting riichi sticks (`0..8`) when `table4pWindMode === 'fixed'`. */
+  table4pFixedRiichiSticks: number;
+  /** Custom per-seat scores when `table4pScoreMode === 'custom'`. */
+  table4pCustomScores: [number, number, number, number];
   showChangelogOnUpdate: boolean;
   lastSeenVersion: string;
 }
@@ -141,6 +158,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   realisticBannerDismissed: false,
   windMode: 'random',
   windKyokuIndex: 0,
+  table4pWindMode: 'tonpuu',
+  table4pScoreMode: 'standard',
+  table4pFixedRoundWind: 'east',
+  table4pFixedKyoku: 0,
+  table4pFixedHumanSeat: 0,
+  table4pFixedHonba: 0,
+  table4pFixedRiichiSticks: 0,
+  table4pCustomScores: [25_000, 25_000, 25_000, 25_000],
   showChangelogOnUpdate: true,
   lastSeenVersion: APP_VERSION,
 };

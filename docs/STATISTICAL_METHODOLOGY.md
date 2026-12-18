@@ -351,3 +351,10 @@ While Solo Trainer (`EvModel::Solo` / Realistic solo) uses static tile-class Ron
 
 - Supports strictly local client-side parsing of **MJAI JSONL** (both 4P and 3P with `nukidora` Kita events), **Tenhou JSON (`tenhou.net/6` / Mahjong Soul converter format)**, and **Tenhou `.mjlog` XML** (no scraping or third-party archive redistribution).
 - Reconstructs exact `Wall136` snapshots (`136` tiles in 4P, `108` tiles in 3P) at every decision point (`replay_kyoku_snapshots`), overlays the full Solo-parity `TableCoachPanel` (including `MoveComparisonPopover`, `AvgWinPopover`, `TenpaiWaitPopover`, and `UkeirePopover`), supports interactive branching into `Table4pView` (preserving original wall OR deterministically reshuffling only unseen wall tiles), and runs N-trial empirical Monte Carlo rollouts (`rollout_log_branch`).
+
+### 9.5 Plausible Preceding-Round Score Simulator (`simulate_preceding_rounds`)
+
+When starting a `vs. COM` practice round past East 1 (e.g., `Random` or `Fixed` wind mode with `Simulated` scores), `game4p::simulate_preceding_rounds` rapidly generates a plausible score, `honba`, and `riichi_sticks` table state from East 1 to the target kyoku in `< 5 µs` without dealing full walls:
+- **Outcome shares (Tenhou Houou 4P / 3P):** 4P uses `84%` Win (`60%` Ron / `40%` Tsumo), `15%` Exhaustive Draw (`0..=4` tenpai weighted `[10, 38, 36, 14, 2]`), and `1%` Abortive Draw. 3P Sanma uses `87%` Win (`47%` Ron / `53%` Tsumo with exact 3P Tsumo-loss), `12.5%` Exhaustive Draw (`0..=3` tenpai weighted `[14, 46, 34, 6]`), and `0.5%` Abortive Draw.
+- **Oya weighting & score brackets:** Current dealer wins at `1.25×` per-seat Ko rate (matching Houou `oya_vs_ko` ~26.5% vs. ~18.5%), settles exact Oya `1.5×` payouts across 7 empirical base-point brackets (`240..=4000`, `1,000`–`16,000` Ko / `1,500`–`24,000` Oya), and advances `renchan` / `honba` (capped at 3 consecutive repeats per kyoku) and `riichi_sticks` carryover on draws.
+- **Strict conservation & tobi guard:** Retries if any seat busts below `0` before reaching the target kyoku and guarantees `sum(scores[..n]) + riichi_sticks * 1,000 == N * starting_score` on every generated state.

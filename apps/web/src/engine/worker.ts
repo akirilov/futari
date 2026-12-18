@@ -9,6 +9,7 @@ import initWasm, {
   analyze_discards_js,
   apply_4p_turn_action_js,
   branch_log_snapshot_js,
+  build_custom_table_round_js,
   check_riichi_ankan_js,
   compute_detailed_analysis_js,
   compute_shanten_js,
@@ -33,6 +34,7 @@ import initWasm, {
   score_hand_js,
   simulate_4p_chunk_js,
   simulate_chunk_js,
+  simulate_preceding_rounds_js,
   start_4p_match_js,
   step_4p_bot_js,
 } from '../wasm/mahjong_wasm.js';
@@ -43,6 +45,7 @@ import type {
   CallAction4p,
   Coach4pAnalysis,
   CustomScenario,
+  CustomTableSpec4p,
   DealtHand,
   DetailedAnalysisReport,
   DiscardYakuBreakdown,
@@ -52,6 +55,7 @@ import type {
   HandRecord,
   Match4pStepOutput,
   MatchLength,
+  MatchStartConfig4p,
   MatchState4p,
   ParsedGameLog,
   ParsedKyoku,
@@ -61,9 +65,11 @@ import type {
   Rules,
   ScoreResult,
   Sim4pReport,
+  SimulatedTableSituation,
   Tile,
   TurnAction4p,
   TurnSnapshot,
+  Wind,
   YakuOddsResult,
 } from './types';
 
@@ -314,9 +320,28 @@ const workerApi = {
     rules: Rules;
     seed: number;
     human_seat?: number;
+    start_config?: MatchStartConfig4p;
   }): Promise<Match4pStepOutput> {
     await ensureReady();
     return start_4p_match_js(params) as Match4pStepOutput;
+  },
+
+  async simulatePrecedingRounds(params: {
+    round_wind: Wind;
+    kyoku: number;
+    rules: Rules;
+    seed: number;
+  }): Promise<SimulatedTableSituation> {
+    await ensureReady();
+    return simulate_preceding_rounds_js(params) as SimulatedTableSituation;
+  },
+
+  async buildCustomTableRound(params: {
+    spec: CustomTableSpec4p;
+    seed: number;
+  }): Promise<RoundState4p> {
+    await ensureReady();
+    return build_custom_table_round_js(params) as RoundState4p;
   },
 
   async apply4pTurnAction(params: {

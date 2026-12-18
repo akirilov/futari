@@ -21,12 +21,17 @@ import {
 } from '../engine/types';
 import { effectiveEvModel, type AppSettings } from '../storage/db';
 import { TileView } from '../components/TileView';
+import { TablePositionEditor, type TableEditorInitialContext } from './TablePositionEditor';
+import type { BranchedRoundLaunch } from './Table4pView';
 
 interface HandEditorViewProps {
   isActive?: boolean;
   initialScenario?: CustomScenario | null;
+  initialTableContext?: TableEditorInitialContext | null;
+  initialEditorMode?: 'solo' | 'table';
   settings: AppSettings;
   onLoadScenario: (scenario: CustomScenario, quizMode: boolean) => void;
+  onLaunchTable?: (launch: Omit<BranchedRoundLaunch, 'nonce'>) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -121,11 +126,15 @@ function validateTilePool(
 export const HandEditorView: React.FC<HandEditorViewProps> = ({
   isActive = true,
   initialScenario = null,
+  initialTableContext = null,
+  initialEditorMode = 'solo',
   settings,
   onLoadScenario,
+  onLaunchTable,
   onNotify,
 }) => {
   const { t } = useTranslation(['mahjong', 'common']);
+  const [editorMode, setEditorMode] = useState<'solo' | 'table'>(initialEditorMode);
   const engine = useMemo(() => getEngine(), []);
   const [isSanma, setIsSanma] = useState<boolean>(
     () => initialScenario?.sanma ?? Boolean(settings.rules.sanma),
@@ -616,8 +625,67 @@ export const HandEditorView: React.FC<HandEditorViewProps> = ({
 
   const isLight = settings.theme === 'light';
 
+  const modeSwitcher = (
+    <div className="futari-panel flex flex-wrap items-center justify-between gap-2 p-3">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <h2 className="text-base font-bold">{t('mahjong:editor_title')}</h2>
+        <div
+          role="group"
+          aria-label={t('mahjong:editor_mode_toggle_aria')}
+          className={`inline-flex h-7 items-stretch overflow-hidden rounded-lg border p-0.5 text-xs ${
+            isLight ? 'border-slate-900/15 bg-slate-900/5' : 'border-white/15 bg-black/25'
+          }`}
+        >
+          <button
+            type="button"
+            aria-pressed={editorMode === 'solo'}
+            onClick={() => setEditorMode('solo')}
+            className={`inline-flex cursor-pointer items-center rounded-md px-2.5 font-bold leading-none transition ${
+              editorMode === 'solo'
+                ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                : isLight
+                  ? 'text-slate-700 hover:bg-slate-900/10'
+                  : 'text-slate-200/80 hover:bg-white/10'
+            }`}
+          >
+            {t('mahjong:editor_mode_solo')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={editorMode === 'table'}
+            onClick={() => setEditorMode('table')}
+            className={`inline-flex cursor-pointer items-center rounded-md px-2.5 font-bold leading-none transition ${
+              editorMode === 'table'
+                ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                : isLight
+                  ? 'text-slate-700 hover:bg-slate-900/10'
+                  : 'text-slate-200/80 hover:bg-white/10'
+            }`}
+          >
+            {t('mahjong:editor_mode_table')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (editorMode === 'table' && onLaunchTable) {
+    return (
+      <div className="space-y-4">
+        {modeSwitcher}
+        <TablePositionEditor
+          settings={settings}
+          initialContext={initialTableContext}
+          onLaunchTable={onLaunchTable}
+          onNotify={onNotify}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-5xl space-y-4">
+      {modeSwitcher}
       <div className="futari-panel p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">

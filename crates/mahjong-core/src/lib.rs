@@ -54,8 +54,9 @@ pub use ev::{
     RIICHI_STICK_COST,
 };
 pub use game4p::{
-    build_safety_context, AbortiveDrawKind, CallAction, MatchLength, MatchState, RiverTile,
-    RonWinner, RoundOutcome, RoundPhase, RoundState, SeatState, TurnAction, Wall136,
+    build_safety_context, simulate_preceding_rounds, AbortiveDrawKind, CallAction, CustomSeatSpec,
+    CustomTableSpec, MatchLength, MatchStartConfig, MatchState, RiverTile, RonWinner, RoundOutcome,
+    RoundPhase, RoundState, SeatState, SimulatedTableSituation, TurnAction, Wall136,
     DEAD_WALL_SIZE, STARTING_SCORE_3P, STARTING_SCORE_4P, TARGET_RETURN_SCORE_3P,
     TARGET_RETURN_SCORE_4P, WALL_SIZE_3P, WALL_SIZE_4P,
 };

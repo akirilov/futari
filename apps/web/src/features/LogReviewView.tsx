@@ -23,6 +23,7 @@ import {
   GitBranch,
   History,
   Loader2,
+  Pencil,
   Play,
   Trash2,
   Upload,
@@ -69,6 +70,7 @@ interface LogReviewViewProps {
     nonce: number;
   } | null;
   onBranchToTable: (round: RoundState4p, humanSeat: number, label: string) => void;
+  onEditInEditor?: (round: RoundState4p, humanSeat: number, label: string) => void;
   onOpenSoloHistory?: () => void;
   onNotify: (msg: string) => void;
 }
@@ -107,6 +109,7 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
   isActive,
   externalLog,
   onBranchToTable,
+  onEditInEditor,
   onOpenSoloHistory,
   onNotify,
 }) => {
@@ -838,6 +841,25 @@ export const LogReviewView: React.FC<LogReviewViewProps> = ({
                   )}
                   {t('mahjong:log_compare_rollouts')}
                 </button>
+                {onEditInEditor && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onEditInEditor(
+                        activeSnap.round_state,
+                        activeSnap.actor,
+                        t('mahjong:log_branch_badge', {
+                          turn: activeSnap.turn_index + 1,
+                          wall: t('mahjong:log_wall_reshuffled'),
+                        }),
+                      )
+                    }
+                    className="futari-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    {t('mahjong:log_edit_in_editor')}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void handlePlayOutFromHere()}

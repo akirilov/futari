@@ -16,14 +16,18 @@ import {
   FileText,
   Flame,
   GitBranch,
+  Link2,
   Loader2,
   RefreshCw,
+  Share2,
+  SlidersHorizontal,
   Sparkles,
   Trophy,
 } from 'lucide-react';
 import { getEngine, isAnalysisCancelledError } from '../engine/adapter';
 import { LiveRoundRecorder } from '../engine/mjaiRecorder';
 import { buildHandTileAssistMap, shortSafetyTagKey } from '../engine/tableCoachUtils';
+import { encodeTableUrl, roundStateToCustomTableSpec } from '../engine/tableUrl';
 import {
   calledMeldToTiles,
   handCountsToTiles,
@@ -40,6 +44,7 @@ import {
   type ExplainActionKind,
   type Match4pStepOutput,
   type MatchLength,
+  type MatchStartConfig4p,
   type MatchState4p,
   type ParsedGameLog,
   type ParsedKyoku,
@@ -49,6 +54,7 @@ import {
   type TileSafety,
   type TurnAction4p,
   type Wind,
+  type WindProgressionMode,
 } from '../engine/types';
 import {
   buildTableEvOptions,
@@ -58,12 +64,29 @@ import {
 } from '../storage/db';
 import { TileView } from '../components/TileView';
 import { TableCoachPanel } from '../components/TableCoachPanel';
+import { TableStartSetupPopover } from '../components/TableStartSetupPopover';
+
+export interface LiveTableScenario {
+  matchState: MatchState4p;
+  humanSeat: number;
+  botKind: BotKind;
+  completedKyokus: ParsedKyoku[];
+  gameId?: string;
+  createdAt?: number;
+}
 
 export interface BranchedRoundLaunch {
   round: RoundState4p;
   humanSeat: number;
   label: string;
   nonce: number;
+  /** Optional spoiler-free Quiz lock (e.g. `#t4=...&quiz=1` shared links). */
+  quizMode?: boolean;
+  /** When resuming an edited live match from Hand Editor, preserve prior match metadata & completed rounds. */
+  preserveMatchState?: MatchState4p;
+  preserveCompletedKyokus?: ParsedKyoku[];
+  preserveGameId?: string;
+  preserveCreatedAt?: number;
 }
 
 interface Table4pViewProps {
@@ -72,6 +95,7 @@ interface Table4pViewProps {
   isActive: boolean;
   branchedLaunch: BranchedRoundLaunch | null;
   onClearBranchedLaunch: () => void;
+  onLiveTableChange?: (scenario: LiveTableScenario | null) => void;
   onReviewLog?: (log: ParsedGameLog, kyokuIndex?: number) => void;
   onNotify: (msg: string) => void;
 }
@@ -120,6 +144,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   isActive,
   branchedLaunch,
   onClearBranchedLaunch,
+  onLiveTableChange,
   onReviewLog,
   onNotify,
 }) => {
@@ -128,10 +153,13 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const isLight = settings.theme === 'light';
 
   const [isSanmaTable, setIsSanmaTable] = useState<boolean>(Boolean(settings.rules.sanma));
-  const [matchLength, setMatchLength] = useState<MatchLength>('east_only');
+  const tableWindMode: WindProgressionMode = settings.table4pWindMode ?? 'tonpuu';
+  const matchLength: MatchLength = tableWindMode === 'hanchan' ? 'hanchan' : 'east_only';
   const [botKind, setBotKind] = useState<BotKind>('houou_analytical');
   const [humanSeat, setHumanSeat] = useState<number>(0);
   const [branchLabel, setBranchLabel] = useState<string | null>(null);
+  const [quizLocked, setQuizLocked] = useState<boolean>(false);
+  const [setupOpen, setSetupOpen] = useState<boolean>(false);
 
   const [stepData, setStepData] = useState<Match4pStepOutput | null>(null);
   const [riichiArmed, setRiichiArmed] = useState<boolean>(false);
@@ -229,23 +257,69 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   );
 
   const startFreshMatch = useCallback(
-    async (len = matchLength, sanma = isSanmaTable) => {
+    async (sanma = isSanmaTable, overrideSettings?: Partial<AppSettings>) => {
+      const eff: AppSettings = overrideSettings ? { ...settings, ...overrideSettings } : settings;
+      const mode: WindProgressionMode = eff.table4pWindMode ?? 'tonpuu';
+      const scoreMode = eff.table4pScoreMode ?? 'standard';
+      const len: MatchLength = mode === 'hanchan' ? 'hanchan' : 'east_only';
+      const n = sanma ? 3 : 4;
+
       setBusy(true);
       setRiichiArmed(false);
       setManualEvDecisionKey(null);
       setBranchLabel(null);
+      setQuizLocked(false);
       setCoach(null);
       onClearBranchedLaunch();
       try {
         const seed = Math.floor(Math.random() * 1_000_000_000) + 1;
+        let targetHumanSeat = 0;
+        let startConfig: MatchStartConfig4p | undefined;
+
+        if (mode === 'random') {
+          const rWind: Wind = Math.random() < 0.5 ? 'east' : 'south';
+          const rKyoku = Math.floor(Math.random() * n);
+          targetHumanSeat = Math.floor(Math.random() * n);
+          startConfig = {
+            round_wind: rWind,
+            kyoku: rKyoku,
+            honba: 0,
+            riichi_sticks: 0,
+            scores: scoreMode === 'custom' ? eff.table4pCustomScores : null,
+            simulate_scores: scoreMode === 'simulated',
+          };
+        } else if (mode === 'fixed') {
+          const fWind: Wind = eff.table4pFixedRoundWind === 'south' ? 'south' : 'east';
+          const fKyoku = (eff.table4pFixedKyoku ?? 0) % n;
+          targetHumanSeat = (eff.table4pFixedHumanSeat ?? 0) % n;
+          startConfig = {
+            round_wind: fWind,
+            kyoku: fKyoku,
+            honba: eff.table4pFixedHonba ?? 0,
+            riichi_sticks: eff.table4pFixedRiichiSticks ?? 0,
+            scores: scoreMode === 'custom' ? eff.table4pCustomScores : null,
+            simulate_scores: scoreMode === 'simulated',
+          };
+        } else if (scoreMode === 'custom') {
+          startConfig = {
+            round_wind: 'east',
+            kyoku: 0,
+            honba: 0,
+            riichi_sticks: 0,
+            scores: eff.table4pCustomScores,
+            simulate_scores: false,
+          };
+        }
+
         const out = await engine.start4pMatch({
           length: len,
-          rules: { ...settings.rules, sanma, mode: 'normal' },
+          rules: { ...eff.rules, sanma, mode: 'normal' },
           seed,
-          human_seat: 0,
+          human_seat: targetHumanSeat,
+          start_config: startConfig,
         });
-        setHumanSeat(0);
-        initMatchRecording(out.match_state, 0, botKind);
+        setHumanSeat(targetHumanSeat);
+        initMatchRecording(out.match_state, targetHumanSeat, botKind);
         setStepData(out);
       } catch (err) {
         onNotify(String(err));
@@ -253,26 +327,17 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         setBusy(false);
       }
     },
-    [
-      botKind,
-      engine,
-      initMatchRecording,
-      isSanmaTable,
-      matchLength,
-      onClearBranchedLaunch,
-      onNotify,
-      settings.rules,
-    ],
+    [botKind, engine, initMatchRecording, isSanmaTable, onClearBranchedLaunch, onNotify, settings],
   );
 
   // Boot initial match on first visit
   useEffect(() => {
     if (isActive && !stepData && !branchedLaunch) {
-      void startFreshMatch(matchLength, isSanmaTable);
+      void startFreshMatch(isSanmaTable);
     }
-  }, [branchedLaunch, isActive, isSanmaTable, matchLength, startFreshMatch, stepData]);
+  }, [branchedLaunch, isActive, isSanmaTable, startFreshMatch, stepData]);
 
-  // Accept branched round launched from LogReviewView
+  // Accept branched / edited / URL-shared round launched into Table4pView
   useEffect(() => {
     if (!branchedLaunch || branchedLaunch.nonce === lastBranchNonceRef.current) return;
     lastBranchNonceRef.current = branchedLaunch.nonce;
@@ -280,34 +345,82 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     const n = branchedSanma ? 3 : 4;
     const hs = branchedLaunch.humanSeat % n;
     setIsSanmaTable(branchedSanma);
-    const ms: MatchState4p = {
-      length: 'east_only',
-      rules: branchedLaunch.round.rules,
-      round_wind: branchedLaunch.round.round_wind,
-      kyoku: branchedLaunch.round.kyoku,
-      dealer: branchedLaunch.round.dealer,
-      honba: branchedLaunch.round.honba,
-      riichi_sticks: branchedLaunch.round.riichi_sticks,
-      scores: [
-        branchedLaunch.round.seats[0].score,
-        branchedLaunch.round.seats[1].score,
-        branchedLaunch.round.seats[2].score,
-        branchedLaunch.round.seats[3].score,
-      ],
-      round_number: 1,
-      base_seed: branchedLaunch.round.wall.seed,
-      match_over: false,
-      round: branchedLaunch.round,
-    };
+    const preserved = branchedLaunch.preserveMatchState;
+    const ms: MatchState4p = preserved
+      ? {
+          ...preserved,
+          rules: branchedLaunch.round.rules,
+          round_wind: branchedLaunch.round.round_wind,
+          kyoku: branchedLaunch.round.kyoku,
+          dealer: branchedLaunch.round.dealer,
+          honba: branchedLaunch.round.honba,
+          riichi_sticks: branchedLaunch.round.riichi_sticks,
+          scores: [
+            branchedLaunch.round.seats[0].score,
+            branchedLaunch.round.seats[1].score,
+            branchedLaunch.round.seats[2].score,
+            branchedLaunch.round.seats[3].score,
+          ],
+          match_over: false,
+          round: branchedLaunch.round,
+        }
+      : {
+          length: matchLength,
+          rules: branchedLaunch.round.rules,
+          round_wind: branchedLaunch.round.round_wind,
+          kyoku: branchedLaunch.round.kyoku,
+          dealer: branchedLaunch.round.dealer,
+          honba: branchedLaunch.round.honba,
+          riichi_sticks: branchedLaunch.round.riichi_sticks,
+          scores: [
+            branchedLaunch.round.seats[0].score,
+            branchedLaunch.round.seats[1].score,
+            branchedLaunch.round.seats[2].score,
+            branchedLaunch.round.seats[3].score,
+          ],
+          round_number: 1,
+          base_seed: branchedLaunch.round.wall.seed,
+          match_over: false,
+          round: branchedLaunch.round,
+        };
     setHumanSeat(hs);
-    setBranchLabel(branchedLaunch.label);
+    setBranchLabel(branchedLaunch.label || null);
+    setQuizLocked(Boolean(branchedLaunch.quizMode));
     setRiichiArmed(false);
     setManualEvDecisionKey(null);
-    // Branched rounds are temporary what-if playouts — do not overwrite saved match history
-    gameMetaRef.current = null;
-    recorderRef.current = null;
-    prevRoundRef.current = null;
-    setRecordedLog(null);
+    if (preserved) {
+      // Resuming an edited match: preserve previous rounds & match recording metadata!
+      const priorKyokus = branchedLaunch.preserveCompletedKyokus ?? [];
+      gameMetaRef.current = {
+        id:
+          branchedLaunch.preserveGameId ??
+          `game-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`,
+        createdAt: branchedLaunch.preserveCreatedAt ?? Date.now(),
+        sanma: branchedSanma,
+        length: ms.length,
+        botKind,
+        humanSeat: hs,
+        completedKyokus: [...priorKyokus],
+      };
+      recorderRef.current = new LiveRoundRecorder(ms.round, priorKyokus.length);
+      prevRoundRef.current = ms.round;
+      if (priorKyokus.length > 0) {
+        const names: [string, string, string, string] = ['COM 1', 'COM 2', 'COM 3', 'COM 4'];
+        names[hs % n] = t('mahjong:table4p_you');
+        setRecordedLog({
+          format: 'futari_recorded',
+          player_names: names,
+          rules: ms.rules,
+          kyokus: [...priorKyokus],
+        });
+      }
+    } else {
+      // Branched/URL rounds are standalone playouts — do not overwrite saved match history
+      gameMetaRef.current = null;
+      recorderRef.current = null;
+      prevRoundRef.current = null;
+      setRecordedLog(null);
+    }
     // Query exact legal actions via no-op bot step when human acts (or step if bot acts)
     void (async () => {
       setBusy(true);
@@ -324,13 +437,31 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
         setBusy(false);
       }
     })();
-  }, [botKind, branchedLaunch, engine, onNotify]);
+  }, [botKind, branchedLaunch, engine, matchLength, onNotify, t]);
 
   const matchState = stepData?.match_state ?? null;
   const round = matchState?.round ?? null;
   const phase = round?.phase ?? null;
   const activeSanma = Boolean(round?.rules.sanma ?? isSanmaTable);
   const playerCount = activeSanma ? 3 : 4;
+
+  // Publish live match + previous rounds to App so opening Hand Editor snapshots the exact state
+  useEffect(() => {
+    if (!onLiveTableChange) return;
+    if (!matchState) {
+      onLiveTableChange(null);
+      return;
+    }
+    const meta = gameMetaRef.current;
+    onLiveTableChange({
+      matchState,
+      humanSeat,
+      botKind,
+      completedKyokus: meta ? [...meta.completedKyokus] : [],
+      gameId: meta?.id,
+      createdAt: meta?.createdAt,
+    });
+  }, [botKind, humanSeat, matchState, onLiveTableChange]);
 
   const isHumanTurn = Boolean(
     phase && phase.phase === 'awaiting_turn_action' && phase.seat === humanSeat,
@@ -398,7 +529,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
   const isManualEvReveal = Boolean(
     decisionKey && manualEvDecisionKey && manualEvDecisionKey === decisionKey,
   );
-  const effectiveShowCoach = showHints || isManualEvReveal;
+  const effectiveShowCoach = !quizLocked && (showHints || isManualEvReveal);
 
   const toggleShowCoach = useCallback(() => {
     if (effectiveShowCoach) {
@@ -506,6 +637,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
       if (!matchState || busy) return;
       setBusy(true);
       setRiichiArmed(false);
+      setQuizLocked(false);
       try {
         const out = await engine.apply4pTurnAction({
           match_state: matchState,
@@ -528,6 +660,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     async (action: CallAction4p) => {
       if (!matchState || busy) return;
       setBusy(true);
+      setQuizLocked(false);
       try {
         const out = await engine.resolve4pCalls({
           match_state: matchState,
@@ -548,6 +681,11 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
 
   const handleAdvanceRound = useCallback(async () => {
     if (!matchState || busy) return;
+    // In Random / Fixed practice modes, Next Round starts a freshly rolled/fixed situational hand
+    if (tableWindMode === 'random' || tableWindMode === 'fixed') {
+      void startFreshMatch(activeSanma);
+      return;
+    }
     setBusy(true);
     setCoach(null);
     setCoachLoading(false);
@@ -593,7 +731,18 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [busy, engine, humanSeat, matchState, onNotify, recordedLog, settings.activeProfileId]);
+  }, [
+    activeSanma,
+    busy,
+    engine,
+    humanSeat,
+    matchState,
+    onNotify,
+    recordedLog,
+    settings.activeProfileId,
+    startFreshMatch,
+    tableWindMode,
+  ]);
 
   const safetyByKind = useMemo(() => {
     const map = new Map<number, TileSafety>();
@@ -847,6 +996,25 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
     }
   }, [engine, humanTiles, onNotify, t]);
 
+  const handleShareTableUrl = useCallback(
+    async (quiz: boolean) => {
+      if (!round) return;
+      const spec = roundStateToCustomTableSpec(round, humanSeat, false);
+      const url = encodeTableUrl({
+        spec,
+        preset: settings.rules.preset,
+        quiz,
+      });
+      try {
+        await navigator.clipboard.writeText(url);
+        onNotify(quiz ? t('common:copied_quiz_toast') : t('common:copied_position_toast'));
+      } catch {
+        onNotify(url);
+      }
+    },
+    [humanSeat, onNotify, round, settings.rules.preset, t],
+  );
+
   // Keyboard shortcuts matching Solo Trainer (`H` Coach, `R`/↑ Riichi, `K` Kita, `Space` Tsumogiri,
   // `Enter` Tsumo/Ron/Next, `Esc` Cancel/Pass, `1-9,0,-,=,Backspace` quick discards)
   useEffect(() => {
@@ -1095,7 +1263,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                 aria-pressed={!activeSanma}
                 onClick={() => {
                   setIsSanmaTable(false);
-                  void startFreshMatch(matchLength, false);
+                  void startFreshMatch(false);
                 }}
                 className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
                   !activeSanma
@@ -1112,7 +1280,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                 aria-pressed={activeSanma}
                 onClick={() => {
                   setIsSanmaTable(true);
-                  void startFreshMatch(matchLength, true);
+                  void startFreshMatch(true);
                 }}
                 className={`inline-flex items-center rounded-md px-2 text-xs font-extrabold leading-none transition cursor-pointer ${
                   activeSanma
@@ -1131,34 +1299,71 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
               aria-hidden="true"
             />
 
-            {/* East Only | Hanchan Segmented Toggle */}
+            {/* Tonpuu | Hanchan | Random | Fixed Progression Toggle */}
             <div
               className={`inline-flex h-7 items-stretch overflow-hidden rounded-lg border p-0.5 text-xs ${
                 isLight ? 'border-slate-900/15 bg-slate-900/5' : 'border-white/15 bg-black/25'
               }`}
             >
-              {(['east_only', 'hanchan'] as MatchLength[]).map((len) => (
+              {(
+                [
+                  { id: 'tonpuu', label: t('mahjong:table4p_east_only') },
+                  { id: 'hanchan', label: t('mahjong:table4p_hanchan') },
+                  { id: 'random', label: t('mahjong:wind_mode_random') },
+                  { id: 'fixed', label: t('mahjong:wind_mode_fixed') },
+                ] as { id: WindProgressionMode; label: string }[]
+              ).map((opt) => (
                 <button
-                  key={len}
+                  key={opt.id}
                   type="button"
+                  aria-pressed={tableWindMode === opt.id}
                   onClick={() => {
-                    setMatchLength(len);
-                    void startFreshMatch(len, activeSanma);
+                    const nextScoreMode =
+                      opt.id === 'random' && settings.table4pScoreMode === 'standard'
+                        ? 'simulated'
+                        : (opt.id === 'tonpuu' || opt.id === 'hanchan') &&
+                            settings.table4pScoreMode === 'simulated'
+                          ? 'standard'
+                          : settings.table4pScoreMode;
+                    const patch: Partial<AppSettings> = {
+                      table4pWindMode: opt.id,
+                      table4pScoreMode: nextScoreMode,
+                    };
+                    onUpdateSettings?.(patch);
+                    if (opt.id === 'fixed') {
+                      setSetupOpen(true);
+                    } else {
+                      void startFreshMatch(activeSanma, patch);
+                    }
                   }}
                   className={`inline-flex items-center rounded-md px-2 font-bold leading-none transition cursor-pointer ${
-                    matchLength === len
+                    tableWindMode === opt.id
                       ? 'bg-emerald-500 text-slate-950 shadow-sm'
                       : isLight
                         ? 'text-slate-700 hover:bg-slate-900/10'
                         : 'text-slate-200/80 hover:bg-white/10'
                   }`}
                 >
-                  {len === 'east_only'
-                    ? t('mahjong:table4p_east_only')
-                    : t('mahjong:table4p_hanchan')}
+                  {opt.label}
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setSetupOpen(true)}
+              title={t('mahjong:table4p_setup_title')}
+              className="futari-btn-secondary inline-flex h-7 items-center gap-1 px-2 text-xs font-semibold"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>
+                {settings.table4pScoreMode === 'simulated'
+                  ? t('mahjong:table4p_score_simulated_short')
+                  : settings.table4pScoreMode === 'custom'
+                    ? t('mahjong:table4p_score_custom')
+                    : t('mahjong:table4p_score_standard_short')}
+              </span>
+            </button>
 
             {/* Bot Selector */}
             <div
@@ -1206,6 +1411,26 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
               <Copy className="h-3.5 w-3.5" />
               <span>{t('common:btn_copy_mpsz')}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => void handleShareTableUrl(false)}
+              disabled={!round}
+              title={t('common:btn_share_position')}
+              className="futari-btn-secondary inline-flex h-7 items-center gap-1 px-2 text-xs disabled:opacity-40"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              <span>{t('common:btn_share_position')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleShareTableUrl(true)}
+              disabled={!round}
+              title={t('common:btn_share_quiz')}
+              className="futari-btn-secondary inline-flex h-7 items-center gap-1 px-2 text-xs disabled:opacity-40"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>{t('common:btn_share_quiz')}</span>
+            </button>
             {recordedLog && onReviewLog && (
               <button
                 type="button"
@@ -1219,11 +1444,15 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void startFreshMatch(matchLength, activeSanma)}
+              onClick={() => void startFreshMatch(activeSanma)}
               className="futari-btn-primary inline-flex h-7 items-center gap-1.5 px-2.5 text-xs font-bold"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-              <span>{t('mahjong:table4p_new_match')}</span>
+              <span>
+                {tableWindMode === 'random' || tableWindMode === 'fixed'
+                  ? t('mahjong:table4p_new_round')
+                  : t('mahjong:table4p_new_match')}
+              </span>
             </button>
           </div>
         </div>
@@ -1240,7 +1469,12 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
               {/* Unified Table Status Header: Round, Shanten, Live Wall, Sticks, Dora */}
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-black/35 px-3 py-1 text-xs font-bold tracking-wide tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => setSetupOpen(true)}
+                    title={t('mahjong:table4p_setup_title')}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/35 px-3 py-1 text-xs font-bold tracking-wide tabular-nums transition hover:border-emerald-300/60 hover:bg-black/50"
+                  >
                     <span>
                       {t(WIND_KEYS[round.round_wind])} {round.kyoku + 1}
                     </span>
@@ -1249,7 +1483,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                         · {t('mahjong:table4p_honba', { count: round.honba })}
                       </span>
                     )}
-                  </span>
+                  </button>
                   {currentShanten !== null && (
                     <span className="rounded-full border border-emerald-400/35 bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-200">
                       {currentShanten === -1
@@ -1404,7 +1638,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
                       {matchState?.match_over ? (
                         <button
                           type="button"
-                          onClick={() => void startFreshMatch(matchLength, activeSanma)}
+                          onClick={() => void startFreshMatch(activeSanma)}
                           className="futari-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
@@ -1918,6 +2152,7 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           coach={coach}
           loading={coachLoading}
           showEvPanel={effectiveShowCoach}
+          quizLocked={quizLocked}
           onToggleShowEvPanel={toggleShowCoach}
           respectAssistThreshold
           contextKey={coachContextKey}
@@ -1971,6 +2206,19 @@ export const Table4pView: React.FC<Table4pViewProps> = ({
           emptyMessage={t('mahjong:table4p_coach_waiting')}
         />
       </div>
+
+      {setupOpen && onUpdateSettings && (
+        <TableStartSetupPopover
+          settings={settings}
+          sanma={activeSanma}
+          onUpdateSettings={onUpdateSettings}
+          onApplyAndDeal={(patch) => {
+            onUpdateSettings(patch);
+            void startFreshMatch(activeSanma, patch);
+          }}
+          onClose={() => setSetupOpen(false)}
+        />
+      )}
     </div>
   );
 };

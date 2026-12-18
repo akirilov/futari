@@ -1031,6 +1031,44 @@ export interface Match4pStepOutput {
   acted_summary: string | null;
 }
 
+export type TableScoreMode = 'standard' | 'simulated' | 'custom';
+
+export interface MatchStartConfig4p {
+  round_wind: Wind;
+  kyoku: number;
+  honba?: number;
+  riichi_sticks?: number;
+  scores?: [number, number, number, number] | null;
+  simulate_scores?: boolean;
+}
+
+export interface SimulatedTableSituation {
+  scores: [number, number, number, number];
+  honba: number;
+  riichi_sticks: number;
+  rounds_simulated: number;
+}
+
+export interface CustomSeatSpec4p {
+  hand: Tile[] | null;
+  melds: CalledMeld[];
+  river: RiverTile4p[];
+  kita_count: number;
+  score: number;
+}
+
+export interface CustomTableSpec4p {
+  rules: Rules;
+  round_wind: Wind;
+  kyoku: number;
+  honba: number;
+  riichi_sticks: number;
+  active_seat: number;
+  dora_indicators: Tile[];
+  seats: CustomSeatSpec4p[];
+  call_window_discarder: number | null;
+}
+
 export interface OpenDiscardCoachRow {
   discard: Tile;
   shanten: number;

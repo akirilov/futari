@@ -16,16 +16,17 @@ use mahjong_core::{
     is_tenpai_furiten_with_melds, is_valid_riichi_ankan, make_bot, pack_ankans, parse_game_log,
     parse_mpsz_tiles, parse_scenario_text, play_round_recording_mjai, replay_kyoku_snapshots,
     rollout_log_branch, run_batch_simulation, score_hand, score_hand_counts_with_melds,
-    shanten_with_melds, simulate_4p_matches, simulate_4p_rounds, simulate_single_hand,
-    ukeire_from_hand_with_melds, ukeire_with_melds, wait_ron_weight, AnalysisFilter, AssistGrade,
-    BotConfig, BotKind, BotPolicy, CallAction, CallDecisionResult, CallEvalOptions, CallFrom,
-    DiscardYakuBreakdown, EvModel, EvOptions, ExplainActionKind, HandAnalysisResult, HandCounts,
-    HandRecord, HououBayesianSafetyModel, MatchLength, MatchState, OpponentThreat, ParsedKyoku,
-    PushCandidateInput, PushFoldResult, RiichiDecisionResult, RoundPhase, RoundState, Rules,
-    SafetyModel, Sim4pReport, SimulationConfig, Tile, TileSafety, TurnAction, TurnSnapshot,
-    UkeireTile, WaitBreakdownItem, Wall136, WinContext, Wind, Yaku, YakuBreakdownItem,
-    YakuOddsRequest, AKA_MAN, AKA_PIN, AKA_SOU, DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP,
-    DEFAULT_REALISTIC_K_DAMA, DEFAULT_REALISTIC_K_RIICHI, NUM_TILES,
+    shanten_with_melds, simulate_4p_matches, simulate_4p_rounds, simulate_preceding_rounds,
+    simulate_single_hand, ukeire_from_hand_with_melds, ukeire_with_melds, wait_ron_weight,
+    AnalysisFilter, AssistGrade, BotConfig, BotKind, BotPolicy, CallAction, CallDecisionResult,
+    CallEvalOptions, CallFrom, CustomTableSpec, DiscardYakuBreakdown, EvModel, EvOptions,
+    ExplainActionKind, HandAnalysisResult, HandCounts, HandRecord, HououBayesianSafetyModel,
+    MatchLength, MatchStartConfig, MatchState, OpponentThreat, ParsedKyoku, PushCandidateInput,
+    PushFoldResult, RiichiDecisionResult, RoundPhase, RoundState, Rules, SafetyModel, Sim4pReport,
+    SimulationConfig, Tile, TileSafety, TurnAction, TurnSnapshot, UkeireTile, WaitBreakdownItem,
+    Wall136, WinContext, Wind, Yaku, YakuBreakdownItem, YakuOddsRequest, AKA_MAN, AKA_PIN, AKA_SOU,
+    DEFAULT_FURITEN_K, DEFAULT_REALISTIC_IPPATSU_KEEP, DEFAULT_REALISTIC_K_DAMA,
+    DEFAULT_REALISTIC_K_RIICHI, NUM_TILES,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -741,6 +742,22 @@ pub struct Start4pMatchRequest {
     pub seed: f64,
     #[serde(default)]
     pub human_seat: u8,
+    #[serde(default)]
+    pub start_config: Option<MatchStartConfig>,
+}
+
+#[derive(Deserialize)]
+pub struct SimulatePrecedingRoundsRequest {
+    pub round_wind: Wind,
+    pub kyoku: u8,
+    pub rules: Rules,
+    pub seed: f64,
+}
+
+#[derive(Deserialize)]
+pub struct BuildCustomTableRequest {
+    pub spec: CustomTableSpec,
+    pub seed: f64,
 }
 
 #[derive(Serialize)]
@@ -771,14 +788,46 @@ fn build_match_step_output(
     }
 }
 
-/// Starts a new deterministic 4-player or 3-player (Sanma) match (`EastOnly` or `Hanchan`)
+/// Starts a new deterministic 4-player or 3-player (Sanma) match (`EastOnly` or `Hanchan`),
+/// optionally starting at a custom wind/kyoku with manual or fast Houou-simulated scores,
 /// and returns the initial `MatchState` plus legal actions for `human_seat`.
 #[wasm_bindgen]
 pub fn start_4p_match_js(req_js: JsValue) -> Result<JsValue, JsValue> {
     let mut req: Start4pMatchRequest = from_js(req_js)?;
     req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
-    let ms = MatchState::new(req.length, req.rules, sanitize_seed(req.seed));
+    let seed = sanitize_seed(req.seed);
+    let ms = if let Some(cfg) = req.start_config {
+        MatchState::new_with_config(req.length, req.rules, seed, cfg)
+    } else {
+        MatchState::new(req.length, req.rules, seed)
+    };
     to_js(&build_match_step_output(ms, req.human_seat, None, None))
+}
+
+/// Rapidly generates plausible preceding-round scores, honba, and riichi sticks from East 1
+/// up to `(round_wind, kyoku)` using published Houou outcome & Oya payout distributions.
+#[wasm_bindgen]
+pub fn simulate_preceding_rounds_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: SimulatePrecedingRoundsRequest = from_js(req_js)?;
+    req.rules.max_turns = req.rules.max_turns.clamp(1, 24);
+    let out = simulate_preceding_rounds(
+        req.round_wind,
+        req.kyoku,
+        req.rules,
+        sanitize_seed(req.seed),
+    );
+    to_js(&out)
+}
+
+/// Validates and constructs a strictly tile-conserving 4P/3P `RoundState` from a user-edited or
+/// URL-shared `CustomTableSpec`, filling unspecified opponent hands & wall from unseen tiles.
+#[wasm_bindgen]
+pub fn build_custom_table_round_js(req_js: JsValue) -> Result<JsValue, JsValue> {
+    let mut req: BuildCustomTableRequest = from_js(req_js)?;
+    req.spec.rules.max_turns = req.spec.rules.max_turns.clamp(1, 24);
+    let round = RoundState::from_custom_table(req.spec, sanitize_seed(req.seed))
+        .map_err(|e| JsValue::from_str(&e))?;
+    to_js(&round)
 }
 
 #[derive(Deserialize)]

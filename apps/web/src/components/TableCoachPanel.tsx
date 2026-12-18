@@ -58,6 +58,8 @@ export interface TableCoachPanelProps {
   loading: boolean;
   /** Controls visibility of the EV/Coach contents without unmounting the panel shell (matching `DiscardTablePanel`). */
   showEvPanel?: boolean;
+  /** Spoiler-free Quiz Mode lock: hides Coach contents until the player picks their move (matching `DiscardTablePanel`). */
+  quizLocked?: boolean;
   /** Toggles `showEvPanel` via the header `Hide Hints (H)` / `Show Hints (H)` button. */
   onToggleShowEvPanel?: () => void;
   /** Unique cache key prefix for the current round/turn state (invalidates popover caches on step). */
@@ -446,6 +448,7 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
   coach,
   loading,
   showEvPanel = true,
+  quizLocked = false,
   onToggleShowEvPanel,
   contextKey,
   onExplainYaku,
@@ -916,7 +919,11 @@ export const TableCoachPanel: React.FC<TableCoachPanelProps> = ({
         )}
       </div>
 
-      {!showEvPanel ? (
+      {quizLocked ? (
+        <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-sm opacity-75">
+          {t('mahjong:editor_quiz_banner')}
+        </div>
+      ) : !showEvPanel ? (
         <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-sm opacity-65">
           {respectAssistThreshold && settings.assistEnabled
             ? t('mahjong:ev_panel_hidden_precompute_body')

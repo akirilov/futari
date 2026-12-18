@@ -192,6 +192,14 @@ export function getEngine(): EngineAdapter {
       return interactive.proxy.start4pMatch(params);
     },
 
+    simulatePrecedingRounds(params) {
+      return interactive.proxy.simulatePrecedingRounds(params);
+    },
+
+    buildCustomTableRound(params) {
+      return interactive.proxy.buildCustomTableRound(params);
+    },
+
     apply4pTurnAction(params) {
       return interactive.proxy.apply4pTurnAction(params);
     },
